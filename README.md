@@ -9,7 +9,7 @@ One native macOS app for the things macOS should do already: a useful notch, a b
 
 ## Install
 
-Needs macOS 15 or later, an Apple silicon Mac and Xcode.
+Needs macOS 15 or later, an Apple silicon Mac and Xcode 27.
 
 ```sh
 git clone https://github.com/SkillzNoLogic/The-BIG-QoL-App.git

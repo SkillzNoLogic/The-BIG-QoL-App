@@ -70,7 +70,10 @@ import QoLCore
         if let img = ImageRenderer(content: FoldView(s: fs, image: nil).frame(width: 600, height: 400)).cgImage {
             try NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("y-fold.png"))
         }
-        let items = (1...7).map { WindowItem(id: UInt32($0), pid: 1, app: "Safari", bundleID: "com.apple.Safari", title: "Window number \($0) with a title", minimized: $0 == 3, otherSpace: $0 == 4) }
+        let items: [WindowItem] = (1...7).map { (n: Int) -> WindowItem in
+            let title = "Window number \(n) with a title"
+            return WindowItem(id: UInt32(n), pid: 1, app: "Safari", bundleID: "com.apple.Safari", title: title, minimized: n == 3, otherSpace: n == 4)
+        }
         let s = WindowSwitcherFeature(); s.model = SwitcherModel(items: items, frontID: 1)
         try render(SwitcherView(f: s, thumbs: s.thumbs), "x-switcher", CGSize(width: 860, height: 440), dir)
         try render(FoldView(s: { let x = FoldState(); x.progress = 0.5; return x }(), image: nil), "x-fold", CGSize(width: 600, height: 400), dir)
