@@ -1,0 +1,142 @@
+import SwiftUI
+import QoLCore
+
+@MainActor final class StartupManager: Feature {
+    @Setting("startup-manager.apps") var delayed: [DelayedApp] = []
+    @Setting("startup-manager.last") var lastLogin: TimeInterval = 0
+    @Published private(set) var items: [StartupItem] = []
+    @Published private(set) var background: [StartupScan.BackgroundItem] = []
+    @Published private(set) var loginItems: [String]?
+    @Published private(set) var busy = false
+    @Published var sort = "Impact"
+    @Published var message: String?
+    private var sequence: Task<Void, Never>?
+    private lazy var window = CareWindow()
+
+    init() { super.init(FeatureInfo(id: "startup-manager", title: "Startup Manager", summary: "Shows what starts by itself, turns it on or off, and opens your own apps in order after login.", icon: "power", category: .system, risk: .caution, keywords: ["login items", "launch agents", "startup", "background items", "autostart", "boot"],
+        limitations: "Items that apps register with macOS can only be switched in Login Items & Extensions; this app lists them after you enter your password. Items for all users need your password. The impact is an estimate from what an item uses now. The ordered list works when this app itself opens at login.")) }
+    override func start() throws { guard !Settings.isTesting else { return }; runSequence() }
+    override func stop() { sequence?.cancel(); sequence = nil; items = []; background = []; loginItems = nil; window.close() }
+
+    private func runSequence() {
+        let login = LaunchSequence.loginTime()
+        guard !delayed.isEmpty, LaunchSequence.shouldRun(login: login, last: lastLogin, now: Date().timeIntervalSince1970) else { return }
+        lastLogin = login ?? 0
+        launch(delayed)
+    }
+    func launch(_ apps: [DelayedApp]) {
+        sequence?.cancel()
+        sequence = Task { [weak self] in
+            var failed: [String] = []
+            for a in apps {
+                try? await Task.sleep(for: .seconds(max(0, a.delay))); guard !Task.isCancelled else { return }
+                if NSWorkspace.shared.runningApplications.contains(where: { $0.bundleURL?.path == a.path }) { continue }
+                let c = NSWorkspace.OpenConfiguration(); c.activates = false; c.hides = a.hidden
+                do { _ = try await NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: a.path), configuration: c) } catch { failed.append(a.name) }
+            }
+            if !failed.isEmpty { self?.message = "Could not open: \(failed.joined(separator: ", "))." }
+        }
+    }
+    func refresh() {
+        guard !busy else { return }; busy = true
+        Task { [weak self] in
+            let l = await Task.detached(priority: .userInitiated) { () -> [StartupItem] in
+                let lc = "/bin/launchctl", u = Shell.runSync(lc, ["print-disabled", "gui/\(getuid())"], timeout: 10).stdout, s = Shell.runSync(lc, ["print-disabled", "system"], timeout: 10).stdout
+                return StartupScan.scan(StartupScan.roots(), userOverrides: StartupScan.parseOverrides(u), systemOverrides: StartupScan.parseOverrides(s), running: StartupScan.parseRunning(Shell.runSync(lc, ["list"], timeout: 10).stdout), procs: Procs.list())
+            }.value
+            guard let self else { return }; self.items = l; self.busy = false
+        }
+    }
+    var sorted: [StartupItem] {
+        items.sorted {
+            switch sort {
+            case "Name": $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            case "Developer": ($0.developer, $0.name) < ($1.developer, $1.name)
+            case "Kind": ($0.kind.rawValue, $0.name) < ($1.kind.rawValue, $1.name)
+            default: ($0.impact, $0.memory, $1.name) > ($1.impact, $1.memory, $0.name)
+            }
+        }
+    }
+    func set(_ i: StartupItem, _ on: Bool) {
+        let warn = i.isApple ? "This one belongs to macOS. Turning it off can break parts of the system.\n\n" : ""
+        guard confirm(on ? "Turn on “\(i.name)”?" : "Turn off “\(i.name)”?", warn + (on ? "It will start again by itself." : "It stops now and does not start by itself any more. Features of its app that rely on it, such as updates or syncing, stop working. The file stays in place, so you can turn it on again.") + "\n\n\(i.label)\n\(i.plist)", button: on ? "Turn On" : "Turn Off", destructive: i.isApple) else { objectWillChange.send(); return }
+        message = nil
+        let cmds = StartupScan.commands(i, enable: on, uid: getuid())
+        Task { [weak self] in
+            var error: String?
+            if i.kind == .daemon {
+                let r = await Shell.runAsAdmin(cmds, prompt: "BIG QoL wants to turn \(on ? "on" : "off") \(i.label).")
+                if !r.ok { error = CareText.firstLine(r.stderr) }
+            } else {
+                let r = await Shell.run(cmds[0][0], Array(cmds[0].dropFirst()), timeout: 15)
+                if r.ok { _ = await Shell.run(cmds[1][0], Array(cmds[1].dropFirst()), timeout: 15) } else { error = CareText.firstLine(r.stderr) }
+            }
+            // The second command fails harmlessly when the job is already (un)loaded, so macOS's own record decides.
+            let now = StartupScan.parseOverrides(await Shell.run("/bin/launchctl", ["print-disabled", i.domain(getuid())], timeout: 10).stdout)
+            if now[i.label] == on { error = nil } else if error == nil { error = "macOS kept the old setting." }
+            guard let self else { return }
+            if let error { self.message = "Could not change “\(i.name)”: \(error)" }
+            self.refresh()
+        }
+    }
+    func loadBackground() {
+        Task { [weak self] in
+            let r = await Shell.runAsAdmin([["/usr/bin/sfltool", "dumpbtm"]], prompt: "BIG QoL wants to read the list of background items.")
+            guard let self else { return }
+            if r.ok { self.background = StartupScan.parseBTM(r.stdout, uid: getuid()); if self.background.isEmpty { self.message = "macOS returned no background items in a form this app can read." } } else { self.message = "Could not read background items: \(CareText.firstLine(r.stderr))" }
+        }
+    }
+    /// Asks for permission to control System Events the first time.
+    func loadLoginItems() {
+        Task { [weak self] in
+            let r = await Shell.appleScript("tell application \"System Events\" to get the name of every login item")
+            guard let self else { return }
+            if r.ok { self.loginItems = r.stdout.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: ", ").filter { !$0.isEmpty } } else { self.message = "Could not read login items: \(CareText.firstLine(r.stderr))" }
+        }
+    }
+    override var settingsView: AnyView? { AnyView(StartupView(f: self)) }
+    override var commands: [QoLCommand] { [
+        QoLCommand(id: "startup-manager.open", title: "Show Startup Items", icon: "power") { [weak self] in guard let self else { return }; self.window.show("Startup Manager") { StartupView(f: self) }; self.refresh() },
+        QoLCommand(id: "startup-manager.launch", title: "Open My Startup Apps Now", icon: "play.rectangle.on.rectangle") { [weak self] in guard let self else { return }; self.launch(self.delayed) }] }
+}
+
+struct StartupView: View {
+    @ObservedObject var f: StartupManager
+    var body: some View {
+        SettingsGroup("Agents and daemons") {
+            HStack {
+                Picker("Sort by", selection: $f.sort) { ForEach(["Impact", "Name", "Developer", "Kind"], id: \.self) { Text($0) } }.fixedSize(); Spacer()
+                if f.busy { ProgressView().controlSize(.small) }; Button("Refresh") { f.refresh() }.disabled(f.busy || !f.isRunning)
+            }
+            if let m = f.message { Label(m, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+            if f.items.isEmpty, !f.busy { Text("Press Refresh to list them.").foregroundStyle(.secondary) }
+            ForEach(f.sorted) { i in
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 6) { Text(i.name).lineLimit(1); if i.isApple { Text("Apple").font(.caption2).padding(.horizontal, 5).background(.orange.opacity(0.25), in: .capsule) }; if i.pid != nil { Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(.green).accessibilityLabel("Running") } }
+                        Text([i.kind.rawValue, i.starts, i.developer].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(i.programMissing ? Color.orange : .secondary).lineLimit(1)
+                    }.help(i.label)
+                    Spacer(); VStack(alignment: .trailing) { Text(i.impact.text).font(.callout); if i.memory > 0 { Text(i.memory.fileSize).font(.caption).foregroundStyle(.secondary) } }
+                    Button { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: i.plist)]) } label: { Image(systemName: "folder") }.buttonStyle(.borderless).accessibilityLabel("Show in Finder")
+                    Toggle("\(i.name) starts by itself", isOn: Binding(get: { i.enabled }, set: { f.set(i, $0) })).labelsHidden().toggleStyle(.switch).disabled(!f.isRunning)
+                }
+            }
+        }
+        SettingsGroup("Login items and background items", footer: "macOS lets only its own settings page switch these.") {
+            HStack { Button("Open Login Items Settings") { openSettings(Pane.loginItems) }; Button("List Login Items") { f.loadLoginItems() }; Button("List Background Items…") { f.loadBackground() } }.disabled(!f.isRunning)
+            if let l = f.loginItems { Text(l.isEmpty ? "No login items." : l.joined(separator: ", ")) }
+            ForEach(f.background) { b in HStack { VStack(alignment: .leading) { Text(b.name.isEmpty ? b.identifier : b.name); Text([b.type, b.developer].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }; Spacer(); Text(b.enabled && b.allowed ? "On" : "Off").foregroundStyle(.secondary) } }
+        }
+        SettingsGroup("Open in order after login", footer: "Each app waits for its own delay after the one before. Turn off the app's own “open at login” so that it does not start twice.") {
+            ForEach($f.delayed) { $a in
+                HStack {
+                    Text(a.name).lineLimit(1); Spacer(); Stepper("wait \(Int(a.delay)) s", value: $a.delay, in: 0...300, step: 5).fixedSize(); Toggle("Hidden", isOn: $a.hidden)
+                    Button { move(a, -1) } label: { Image(systemName: "arrow.up") }.accessibilityLabel("Move \(a.name) up"); Button { move(a, 1) } label: { Image(systemName: "arrow.down") }.accessibilityLabel("Move \(a.name) down")
+                    Button { f.delayed.removeAll { $0.id == a.id } } label: { Image(systemName: "minus.circle") }.accessibilityLabel("Remove \(a.name)")
+                }.buttonStyle(.borderless)
+            }
+            HStack { Button("Add App…") { if let u = pickApplication() { f.delayed.append(DelayedApp(path: u.path)) } }; Button("Sort by Name") { f.delayed.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }.disabled(f.delayed.count < 2) }
+        }
+    }
+    private func move(_ a: DelayedApp, _ by: Int) { guard let i = f.delayed.firstIndex(where: { $0.id == a.id }), f.delayed.indices.contains(i + by) else { return }; f.delayed.swapAt(i, i + by) }
+}

@@ -1,0 +1,99 @@
+import SwiftUI
+import QoLCore
+
+struct BatteryReading: Identifiable, Equatable, Sendable {
+    let name: String; var percent: Int; var charging = false; var isMac = false
+    var cycles: Int?, health: Int?, temperature: Double?
+    var id: String { name }
+}
+enum BatteryParser {
+    /// Properties of `AppleSmartBattery`. Newer systems moved some into `BatteryData`.
+    static func mac(_ p: [String: Any]) -> BatteryReading? {
+        let d = p["BatteryData"] as? [String: Any] ?? [:]
+        func n(_ k: String) -> Int? { (p[k] as? NSNumber)?.intValue ?? (d[k] as? NSNumber)?.intValue }
+        guard let cur = n("CurrentCapacity"), let max = n("MaxCapacity"), max > 0 else { return nil }
+        var r = BatteryReading(name: "This Mac", percent: min(100, Swift.max(0, cur * 100 / max)), charging: (p["IsCharging"] as? NSNumber)?.boolValue ?? false, isMac: true)
+        r.cycles = n("CycleCount")
+        if let full = n("NominalChargeCapacity") ?? n("AppleRawMaxCapacity"), let design = n("DesignCapacity"), design > 0 { r.health = min(100, full * 100 / design) }
+        if let t = n("Temperature"), t > 0 { r.temperature = Double(t) / 100 }
+        return r
+    }
+    /// `system_profiler SPBluetoothDataType -json`: connected devices only.
+    static func bluetooth(_ data: Data) -> [BatteryReading] {
+        guard let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let c = j["SPBluetoothDataType"] as? [[String: Any]] else { return [] }
+        func pct(_ v: Any?) -> Int? { (v as? String).flatMap { Int($0.trimmingCharacters(in: CharacterSet(charactersIn: "% "))) }.flatMap { (0...100).contains($0) ? $0 : nil } }
+        return c.flatMap { ($0["device_connected"] as? [[String: Any]]) ?? [] }.flatMap { $0 }.flatMap { name, v -> [BatteryReading] in
+            guard let d = v as? [String: Any] else { return [] }
+            return [("device_batteryLevelMain", ""), ("device_batteryLevel", ""), ("device_batteryLevelLeft", " (left)"), ("device_batteryLevelRight", " (right)"), ("device_batteryLevelCase", " (case)")].compactMap { k, s in pct(d[k]).map { BatteryReading(name: name + s, percent: $0) } }
+        }
+    }
+    static func merge(_ lists: [[BatteryReading]]) -> [BatteryReading] { var seen = Set<String>(); return lists.flatMap { $0 }.filter { seen.insert($0.name).inserted } }
+    static func read() -> [BatteryReading] {
+        var mac: [BatteryReading] = [], hid: [BatteryReading] = []
+        StatsSampler.services(IOServiceMatching("AppleSmartBattery")) { e in var p: Unmanaged<CFMutableDictionary>?; if IORegistryEntryCreateCFProperties(e, &p, kCFAllocatorDefault, 0) == KERN_SUCCESS, let d = p?.takeRetainedValue() as? [String: Any], let b = Self.mac(d) { mac.append(b) } }
+        StatsSampler.services(IOServiceMatching("AppleDeviceManagementHIDEventService")) { e in if let b = (StatsSampler.property(e, "BatteryPercent") as? NSNumber)?.intValue, let n = StatsSampler.property(e, "Product") as? String, (0...100).contains(b) { hid.append(.init(name: n, percent: b)) } }
+        return merge([mac, hid, bluetooth(Data(Shell.runSync("/usr/sbin/system_profiler", ["SPBluetoothDataType", "-json"], timeout: 30).stdout.utf8)).sorted { $0.name < $1.name }])
+    }
+}
+/// One message per crossing, with a gap so that a level hovering at the limit does not repeat it.
+struct BatteryAlerts {
+    private var low = Set<String>(), high = Set<String>()
+    mutating func check(_ b: [BatteryReading], low l: Int, high h: Int?) -> [String] {
+        var out: [String] = []
+        for r in b {
+            if r.percent <= l, !r.charging { if low.insert(r.id).inserted { out.append("\(r.name): \(r.percent)% left") } } else if r.percent > l + 5 || r.charging { low.remove(r.id) }
+            guard r.isMac, let h else { continue }
+            if r.percent >= h, r.charging { if high.insert(r.id).inserted { out.append("\(r.name) is at \(r.percent)%. Unplug it to go easy on the battery.") } } else if r.percent < h - 5 { high.remove(r.id) }
+        }
+        return out
+    }
+}
+@MainActor final class Batteries: Feature {
+    @Setting("batteries.low") var low = 15.0
+    @Setting("batteries.high-on") var highOn = false
+    @Setting("batteries.high") var high = 80.0
+    @Published private(set) var readings: [BatteryReading] = []
+    private let ticker = Ticker(); private var alerts = BatteryAlerts(), busy = false
+    init() { super.init(FeatureInfo(id: "batteries", title: "Batteries", summary: "Charge of your Mac and Bluetooth devices, battery health, and a warning before one runs out.", icon: "battery.75percent", category: .system, keywords: ["battery", "airpods", "mouse", "charge", "cycles", "health"],
+        limitations: "Only connected devices that report a level to macOS are shown. Health is computed from the battery's own figures and can differ slightly from System Settings. This app cannot stop charging; macOS has a charge limit in Battery settings on supported Macs.")) }
+    override func start() throws { guard !Settings.isTesting else { return }; refresh(); ticker.start(every: 300) { [weak self] in self?.refresh() } }
+    override func stop() { ticker.stop(); readings = []; alerts = BatteryAlerts() }
+    func refresh() {
+        guard !busy else { return }; busy = true
+        Task { [weak self] in
+            let r = await Task.detached(priority: .utility) { BatteryParser.read() }.value
+            guard let self else { return }; self.busy = false; guard self.isRunning else { return }
+            self.readings = r
+            let m = self.alerts.check(r, low: Int(self.low), high: self.highOn ? Int(self.high) : nil); if !m.isEmpty { Toast.show(m.joined(separator: "\n"), icon: "battery.25percent") }
+        }
+    }
+    func show(_ r: [BatteryReading]) { readings = r }
+    override var settingsView: AnyView? { AnyView(BatteryView(f: self)) }
+    override var commands: [QoLCommand] { [QoLCommand(id: "batteries.refresh", title: "Check Batteries", icon: "battery.75percent") { [weak self] in guard let self else { return }; self.refresh(); if !self.readings.isEmpty { Toast.show(self.readings.prefix(4).map { "\($0.name) \($0.percent)%" }.joined(separator: " · "), icon: "battery.75percent") } }] }
+    override var notchWidgets: [NotchWidget] { [NotchWidget(id: "batteries.tile", title: "Batteries", icon: "battery.75percent", size: .small) { BatteryTile(f: self) }] }
+}
+struct BatteryTile: View {
+    @ObservedObject var f: Batteries
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if f.readings.isEmpty { Text("No batteries found").font(.caption).foregroundStyle(.secondary) }
+            ForEach(f.readings.prefix(4)) { r in HStack(spacing: 4) { Text(r.name).lineLimit(1); Spacer(minLength: 2); if r.charging { Image(systemName: "bolt.fill").accessibilityLabel("Charging") }; Text("\(r.percent)%").monospacedDigit().foregroundStyle(r.percent <= Int(f.low) ? Color.red : .secondary) }.font(.caption) }
+        }.padding(10).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+struct BatteryView: View {
+    @ObservedObject var f: Batteries
+    var body: some View {
+        SettingsGroup("Now") {
+            if f.readings.isEmpty { Text(f.isRunning ? "No batteries found yet." : "Turn the feature on to see readings.").foregroundStyle(.secondary) }
+            ForEach(f.readings) { r in SettingsRow(r.name, detail: [r.charging ? "Charging" : nil, r.health.map { "Health \($0)%" }, r.cycles.map { "\($0) cycles" }, r.temperature.map { String(format: "%.0f °C", $0) }].compactMap { $0 }.joined(separator: " · ")) { HStack { ProgressView(value: Double(r.percent), total: 100).frame(width: 120).tint(r.percent <= Int(f.low) ? .red : .green); Text("\(r.percent)%").monospacedDigit().frame(width: 44, alignment: .trailing) } } }
+            HStack { Spacer(); Button("Refresh") { f.refresh() }.disabled(!f.isRunning) }
+        }
+        SettingsGroup("Warnings") {
+            SliderRow("Warn below", value: $f.low, in: 5...50) { "\(Int($0))%" }
+            SettingsRow("Remind me to unplug", detail: "When the Mac charges above the level below.") { Toggle("Remind me to unplug", isOn: $f.highOn).toggleStyle(.switch) }
+            if f.highOn { SliderRow("Unplug at", value: $f.high, in: 50...100) { "\(Int($0))%" } }
+            SettingsRow("Charge limit", detail: "macOS can stop charging early by itself on supported Macs.") { Button("Battery Settings") { openSettings(Pane.battery) } }
+        }
+    }
+}

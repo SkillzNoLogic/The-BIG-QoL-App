@@ -168,7 +168,7 @@ struct FeaturePage: View {
                     }
                 }
                 if let l = feature.info.limitations { SettingsGroup("Good to know") { Text(l).fixedSize(horizontal: false, vertical: true) } }
-                if let v = feature.settingsView { v }
+                if let v = feature.settingsView { VStack(alignment: .leading, spacing: 16) { v } }
                 if !feature.commands.isEmpty {
                     SettingsGroup("Shortcuts") {
                         ForEach(feature.commands) { c in CommandRow(command: c) }

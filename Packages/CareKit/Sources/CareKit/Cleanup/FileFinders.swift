@@ -1,0 +1,224 @@
+import SwiftUI
+import CryptoKit
+import QoLCore
+
+/// Walks user folders for ordinary files. Libraries, packages, hidden files and ~/Library are never entered.
+enum UserFiles {
+    struct Entry: Sendable, Hashable { let path: String; let bytes: Int64; let length: Int64; let modified: Date; let accessed: Date; let inode: UInt64; let device: Int32 }
+    static let skippedFolders: Set<String> = ["node_modules", "venv", "__pycache__", "DerivedData", "Pods"]
+    static func walk(_ roots: [URL], home: URL = FileManager.default.homeDirectoryForCurrentUser, _ visit: (Entry) -> Void) {
+        let library = home.appendingPathComponent("Library").path
+        for r in roots {
+            DiskScan.walk(r.path) { e, info in
+                if Task.isCancelled { return false }
+                let name = (DiskScan.path(e) as NSString).lastPathComponent
+                if info == FTS_D {
+                    let top = e.pointee.fts_level == 0
+                    if !top, name.hasPrefix(".") || DiskScan.packageExtensions.contains((name as NSString).pathExtension.lowercased()) || skippedFolders.contains(name) || DiskScan.path(e) == library { DiskScan.skip(e) }
+                    return true
+                }
+                guard info == FTS_F, !name.hasPrefix(".") else { return true }
+                let s = e.pointee.fts_statp.pointee
+                visit(Entry(path: DiskScan.path(e), bytes: Int64(s.st_blocks) * 512, length: Int64(s.st_size), modified: Date(timeIntervalSince1970: TimeInterval(s.st_mtimespec.tv_sec)),
+                            accessed: Date(timeIntervalSince1970: TimeInterval(s.st_atimespec.tv_sec)), inode: s.st_ino, device: s.st_dev))
+                return true
+            }
+        }
+    }
+    static func largeFiles(_ roots: [URL], minBytes: Int64, olderThan: TimeInterval, now: Date = Date(), limit: Int = 500) -> [CareItem] {
+        var out: [CareItem] = []
+        walk(roots) { f in
+            let used = max(f.modified, f.accessed)
+            guard f.bytes >= minBytes, now.timeIntervalSince(used) >= olderThan else { return }
+            out.append(CareItem(url: URL(fileURLWithPath: f.path), group: kind(f.path), why: "Last opened or changed \(used.formatted(date: .abbreviated, time: .omitted)).", size: f.bytes, modified: f.modified))
+        }
+        return Array(out.sorted { $0.size > $1.size }.prefix(limit))
+    }
+    static func kind(_ path: String) -> String {
+        switch (path as NSString).pathExtension.lowercased() {
+        case "mov", "mp4", "mkv", "avi", "m4v", "webm": "Videos"
+        case "zip", "rar", "7z", "gz", "tar", "bz2", "xz", "tgz": "Archives"
+        case "dmg", "pkg", "iso", "xip", "ipsw", "img": "Installers and disk images"
+        case "jpg", "jpeg", "png", "heic", "tiff", "psd", "raw", "dng", "cr2", "nef", "gif", "svg": "Images"
+        case "mp3", "wav", "aiff", "flac", "m4a": "Audio"
+        case "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "txt", "csv": "Documents"
+        default: "Other"
+        }
+    }
+}
+
+struct FolderPicker: View {
+    @Binding var paths: [String]
+    var body: some View {
+        ForEach(paths, id: \.self) { p in
+            HStack { Image(systemName: "folder").accessibilityHidden(true); Text((p as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle); Spacer()
+                Button { paths.removeAll { $0 == p } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).accessibilityLabel("Remove \(p)") }
+        }
+        Button("Add Folder…") { if let u = pickFolder() { if !paths.contains(u.path) { paths.append(u.path) } } }
+    }
+}
+@MainActor func pickFolder(start: URL? = nil) -> URL? {
+    let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; p.prompt = "Choose"; p.directoryURL = start
+    NSApp.activate(); return p.runModal() == .OK ? p.url : nil
+}
+
+@MainActor final class LargeFiles: Feature {
+    @Setting("large-files.folders") var folders: [String] = [NSHomeDirectory()]
+    @Setting("large-files.megabytes") var megabytes = 100.0
+    @Setting("large-files.days") var days = 0.0
+    let review = ReviewModel()
+    private let window = CareWindow()
+    init() {
+        super.init(FeatureInfo(id: "large-files", title: "Large and Old Files", summary: "Lists your biggest files, and those you have not opened for a long time.", icon: "doc.badge.ellipsis", category: .cleanup,
+            risk: .caution, keywords: ["big files", "disk space", "old files"], limitations: "Photo, music and video libraries, apps, hidden files and ~/Library are left out. Files kept only in iCloud take no space here and are not listed. macOS may ask for access to Desktop, Documents and Downloads."))
+    }
+    override func stop() { review.reset(); window.close() }
+    func scan() {
+        let roots = folders.map { URL(fileURLWithPath: $0) }, m = Int64(megabytes) * 1_000_000, d = days * 86_400
+        review.scan("Measuring files…") { (UserFiles.largeFiles(roots, minBytes: m, olderThan: d), []) }
+    }
+    override var settingsView: AnyView? { AnyView(LargeFilesView(f: self)) }
+    override var commands: [QoLCommand] { [QoLCommand(id: "large-files.scan", title: "Find Large Files", icon: "doc.badge.ellipsis") { [weak self] in
+        guard let self else { return }; self.window.show("Large and Old Files") { LargeFilesView(f: self) }; self.scan() }] }
+}
+struct LargeFilesView: View {
+    @ObservedObject var f: LargeFiles
+    @ObservedObject private var review: ReviewModel
+    init(f: LargeFiles) { self.f = f; review = f.review }
+    var body: some View {
+        SettingsGroup("Search") {
+            FolderPicker(paths: $f.folders)
+            SliderRow("At least", value: $f.megabytes, in: 10...2000) { "\(Int($0)) MB" }
+            SliderRow("Not opened for", value: $f.days, in: 0...730) { $0 < 1 ? "any" : "\(Int($0)) d" }
+            HStack { Spacer(); Button("Search") { f.scan() }.disabled(review.busy != nil || f.folders.isEmpty || !f.isRunning) }
+        }
+        SettingsGroup("Files") { ReviewList(model: f.review, empty: "No files match.", confirmTitle: "Move these files to the Trash?", maxHeight: 420) }
+    }
+}
+
+// MARK: - Duplicates
+
+enum Duplicates {
+    struct Group: Sendable { let hash: String; let files: [UserFiles.Entry] }
+
+    /// size → first and last 64 KB → whole file. Hard links to one file count as one.
+    static func find(_ roots: [URL], minBytes: Int64) -> [Group] {
+        var bySize: [Int64: [UserFiles.Entry]] = [:], paths = Set<String>()
+        UserFiles.walk(roots) { f in if f.length >= minBytes, f.bytes > 0, paths.insert(f.path).inserted { bySize[f.length, default: []].append(f) } }
+        var out: [Group] = []
+        for (_, files) in bySize where files.count > 1 {
+            var ids = Set<String>()
+            let distinct = files.sorted { $0.path < $1.path }.filter { ids.insert("\($0.device)/\($0.inode)").inserted }
+            guard distinct.count > 1 else { continue }
+            for part in split(distinct, by: quickHash) { for g in split(part, by: { fullHash($0) }) { out.append(Group(hash: fullKey(g[0]), files: g.sorted { $0.modified < $1.modified })) } }
+            if Task.isCancelled { return [] }
+        }
+        return out.sorted { $0.files[0].bytes * Int64($0.files.count - 1) > $1.files[0].bytes * Int64($1.files.count - 1) }
+    }
+    private static func fullKey(_ e: UserFiles.Entry) -> String { "\(e.device)-\(e.inode)" }
+    private static func split(_ f: [UserFiles.Entry], by key: (String) -> String?) -> [[UserFiles.Entry]] {
+        var m: [String: [UserFiles.Entry]] = [:]
+        for e in f { if Task.isCancelled { return [] }; if let k = key(e.path) { m[k, default: []].append(e) } } // unreadable files drop out
+        return m.values.filter { $0.count > 1 }
+    }
+    static func quickHash(_ path: String) -> String? {
+        guard let h = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? h.close() }
+        var s = SHA256()
+        guard let a = try? h.read(upToCount: 65_536), let end = try? h.seekToEnd() else { return nil }
+        s.update(data: a)
+        if end > 131_072 { guard (try? h.seek(toOffset: end - 65_536)) != nil, let b = try? h.read(upToCount: 65_536) else { return nil }; s.update(data: b) }
+        return hex(s.finalize())
+    }
+    static func fullHash(_ path: String) -> String? {
+        guard let h = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? h.close() }
+        var s = SHA256()
+        while true {
+            if Task.isCancelled { return nil }
+            guard let more = autoreleasepool(invoking: { () -> Bool? in guard let d = try? h.read(upToCount: 1 << 20) ?? Data() else { return nil }; s.update(data: d); return !d.isEmpty }) else { return nil }
+            if !more { break }
+        }
+        return hex(s.finalize())
+    }
+    static func hex<D: Sequence>(_ d: D) -> String where D.Element == UInt8 { d.map { String(format: "%02x", $0) }.joined() }
+
+    /// Bytes that deleting this one file would give back: less than its size when it shares blocks with an APFS clone. nil when unknown.
+    static func privateSize(_ path: String) -> Int64? {
+        var l = attrlist(); l.bitmapcount = u_short(ATTR_BIT_MAP_COUNT); l.forkattr = attrgroup_t(0x8) // ATTR_CMNEXT_PRIVATESIZE
+        var buf = [UInt8](repeating: 0, count: 16)
+        guard getattrlist(path, &l, &buf, buf.count, UInt32(FSOPT_ATTR_CMN_EXTENDED | FSOPT_NOFOLLOW)) == 0 else { return nil }
+        return buf.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 0, as: UInt32.self) >= 12 ? $0.loadUnaligned(fromByteOffset: 4, as: Int64.self) : nil }
+    }
+    static func items(_ groups: [Group]) -> [CareItem] {
+        groups.enumerated().flatMap { n, g -> [CareItem] in
+            let title = "\(n + 1). \((g.files[0].path as NSString).lastPathComponent) · \(g.files.count) copies"
+            return g.files.enumerated().map { i, f in
+                let frees = privateSize(f.path) ?? f.bytes
+                return CareItem(url: URL(fileURLWithPath: f.path), group: title, why: (i == 0 ? "Oldest copy. " : "Identical copy. ") + (frees < f.bytes / 2 ? "Shares its storage with another copy, so removing it frees only \(frees.fileSize)." : "Same contents, checked byte for byte."),
+                                size: min(frees, f.bytes), modified: f.modified)
+            }
+        }
+    }
+    /// Keeps at least one verified copy of every group, whatever was ticked.
+    static func recheck(_ chosen: [CareItem], groups: [String: [String]]) -> (ok: [CareItem], dropped: [String]) {
+        var ok: [CareItem] = [], dropped: [String] = []
+        for (g, items) in Dictionary(grouping: chosen, by: \.group) {
+            let picked = Set(items.map(\.id)), kept = (groups[g] ?? []).filter { !picked.contains($0) }
+            // The kept copy must still be there and still be the same.
+            guard let k = kept.lazy.compactMap({ p in fullHash(p).map { (p, $0) } }).first else {
+                dropped.append("Kept all of “\(g)”: no other copy would be left."); continue
+            }
+            for i in items {
+                var a = stat(), b = stat()
+                if lstat(i.id, &a) == 0, lstat(k.0, &b) == 0, a.st_ino == b.st_ino, a.st_dev == b.st_dev { dropped.append("Kept \(i.url.lastPathComponent): it is the same file as the kept copy."); continue }
+                if fullHash(i.id) == k.1 { ok.append(i) } else { dropped.append("Kept \(i.url.lastPathComponent): it changed since the scan.") }
+            }
+        }
+        return (ok, dropped)
+    }
+}
+
+@MainActor final class DuplicateFinder: Feature {
+    @Setting("duplicate-finder.folders") var folders: [String] = [NSHomeDirectory() + "/Downloads"]
+    @Setting("duplicate-finder.megabytes") var megabytes = 1.0
+    let review = ReviewModel()
+    private let window = CareWindow()
+    private final class Members: @unchecked Sendable { let lock = NSLock(); private var v: [String: [String]] = [:]; var value: [String: [String]] { get { lock.withLock { v } } set { lock.withLock { v = newValue } } } }
+    private let members = Members()
+    init() {
+        super.init(FeatureInfo(id: "duplicate-finder", title: "Duplicate Finder", summary: "Finds files with identical contents. At least one copy is always kept.", icon: "doc.on.doc", category: .cleanup, risk: .caution, keywords: ["duplicates", "same files", "copies"],
+            limitations: "Compares whole files: similar photos are not duplicates. Copies made by Finder on the same disk share storage, so removing them frees little; the list shows the real amount."))
+        let m = members
+        review.recheck = { Duplicates.recheck($0, groups: m.value) }
+    }
+    override func stop() { review.reset(); window.close(); members.value = [:] }
+    func scan() {
+        let roots = folders.map { URL(fileURLWithPath: $0) }, b = Int64(max(0.1, megabytes) * 1_000_000), m = members
+        review.scan("Comparing files…") {
+            let i = Duplicates.items(Duplicates.find(roots, minBytes: b))
+            m.value = Dictionary(grouping: i, by: \.group).mapValues { $0.map(\.id) }
+            return (i, [])
+        }
+    }
+    func selectExtras() { review.selected = Set(review.groups.flatMap { $0.items.dropFirst() }.map(\.id)) }
+    override var settingsView: AnyView? { AnyView(DuplicatesView(f: self)) }
+    override var commands: [QoLCommand] { [QoLCommand(id: "duplicate-finder.open", title: "Find Duplicate Files", icon: "doc.on.doc") { [weak self] in
+        guard let self else { return }; self.window.show("Duplicate Finder") { DuplicatesView(f: self) } }] }
+}
+struct DuplicatesView: View {
+    @ObservedObject var f: DuplicateFinder
+    @ObservedObject private var review: ReviewModel
+    init(f: DuplicateFinder) { self.f = f; review = f.review }
+    var body: some View {
+        SettingsGroup("Search") {
+            FolderPicker(paths: $f.folders)
+            SliderRow("Ignore files under", value: $f.megabytes, in: 0.1...100) { String(format: "%.1f MB", $0) }
+            HStack { Spacer(); Button("Search") { f.scan() }.disabled(review.busy != nil || f.folders.isEmpty || !f.isRunning) }
+        }
+        SettingsGroup("Duplicates") {
+            if !review.items.isEmpty { HStack { Text("Nothing is ticked until you choose.").foregroundStyle(.secondary); Spacer(); Button("Tick All but the Oldest") { f.selectExtras() } } }
+            ReviewList(model: review, empty: "No duplicates found.", confirmTitle: "Move these duplicates to the Trash?", maxHeight: 420)
+        }
+    }
+}
