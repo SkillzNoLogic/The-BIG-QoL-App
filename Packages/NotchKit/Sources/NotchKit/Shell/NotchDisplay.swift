@@ -1,0 +1,117 @@
+import SwiftUI
+import AppKit
+import Combine
+import QoLCore
+
+/// State of the notch on one display. Views observe this; it never touches windows.
+@MainActor
+final class NotchDisplay: ObservableObject {
+    static let homeTab = "home"
+    unowned let feature: NotchFeature
+    @Published var layout: NotchLayout
+    @Published private(set) var phase = NotchPhase.closed
+    @Published var tab = homeTab
+    @Published var editing = false
+    @Published var dropTargeted = false
+    private(set) var machine = NotchMachine()
+    /// Injected in tests and previews.
+    var widgetSource: @MainActor () -> [NotchWidget] = { FeatureRegistry.shared.notchWidgets }
+
+    init(feature: NotchFeature, layout: NotchLayout) { self.feature = feature; self.layout = layout }
+
+    func handle(_ e: NotchMachine.Event) -> [NotchMachine.Effect] {
+        let fx = machine.handle(e, feature.machineConfig)
+        if machine.phase != phase {
+            withAnimation(Motion.phase(opening: machine.phase > phase)) { phase = machine.phase }
+            if phase != .expanded, editing { editing = false }
+        }
+        return fx
+    }
+
+    // MARK: Content
+
+    var tiles: [NotchWidget] { widgetSource().filter { $0.size != .page } }
+    var pages: [NotchWidget] { widgetSource().filter { $0.size == .page } }
+    var visibleTiles: [NotchWidget] { pick(tiles, feature.home.visible(tiles.map(\.id))) }
+    var visiblePages: [NotchWidget] { pick(pages, feature.tabs.visible(pages.map(\.id))) }
+    private func pick(_ w: [NotchWidget], _ ids: [String]) -> [NotchWidget] {
+        let by = Dictionary(w.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return ids.compactMap { by[$0] }
+    }
+    /// Falls back to Home when a tab's feature was switched off.
+    var selectedPage: NotchWidget? { tab == Self.homeTab ? nil : pages.first { $0.id == tab } }
+    var tabIDs: [String] { [Self.homeTab] + visiblePages.map(\.id) }
+    func stepTab(_ d: Int) {
+        let t = tabIDs, i = t.firstIndex(of: selectedPage?.id ?? Self.homeTab) ?? 0
+        let j = min(max(i + d, 0), t.count - 1)
+        if j != i { withAnimation(Motion.content) { tab = t[j]; editing = false } }
+    }
+
+    var activities: [LiveActivity] { LiveActivities.shared.ranked(hiding: feature.hiddenActivities) }
+    var activity: LiveActivity? { activities.first }
+
+    // MARK: Size of the visible shape
+
+    static func units(_ w: NotchWidget) -> Int { w.size == .medium ? 2 : 1 }
+    var homeRows: Int { GridPacker.rows(units: visibleTiles.map(Self.units), columns: layout.size.columns).count }
+    var homeContentHeight: CGFloat {
+        let rows = CGFloat(min(2, max(1, homeRows)))
+        return rows * NotchLayout.cell.height + (rows - 1) * NotchLayout.gap + (editing ? 46 : 0)
+    }
+    func closedSize(withDetail: Bool = true) -> CGSize {
+        guard let a = activity else { return layout.idleSize() }
+        if let i = a.inline, !layout.hasHardwareNotch { return layout.activitySize(leading: i.width - 20, trailing: 0, detail: nil) }
+        return layout.activitySize(leading: a.leadingWidth, trailing: a.trailingWidth, detail: withDetail ? a.detailSize : nil)
+    }
+    var shapeSize: CGSize {
+        switch phase {
+        case .closed: return closedSize()
+        case .peek:
+            let s = layout.peekSize(closed: closedSize(withDetail: false))
+            // Date and time fit in one row where no camera is in the way.
+            return activity == nil && !layout.hasHardwareNotch ? CGSize(width: s.width, height: layout.stripHeight + 16) : s
+        case .expanded:
+            if selectedPage != nil { return layout.expandedSize(contentHeight: NotchLayout.pageHeight, width: layout.pageWidth) }
+            let units = visibleTiles.map(Self.units).reduce(0, +)
+            return layout.expandedSize(contentHeight: homeContentHeight, width: layout.homeWidth(units: editing ? layout.size.columns : units))
+        }
+    }
+    var shoulder: CGFloat { layout.isFloating ? 0 : phase == .expanded ? 14 : phase == .peek ? 9 : min(6, shapeSize.height / 2) }
+    var radius: CGFloat {
+        switch phase {
+        case .expanded: return layout.cornerRadius
+        case .peek: return min(layout.cornerRadius, 18)
+        case .closed:
+            let s = shapeSize
+            if layout.isFloating { return s.height > layout.stripHeight ? 18 : s.height / 2 }
+            return s.height > layout.stripHeight ? 16 : min(10, s.height * 0.6)
+        }
+    }
+}
+
+enum Motion {
+    @MainActor static var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    @MainActor static func phase(opening: Bool) -> Animation {
+        if reduced { return .easeOut(duration: 0.12) }
+        return opening ? .spring(response: 0.40, dampingFraction: 0.78) : .spring(response: 0.34, dampingFraction: 0.92)
+    }
+    @MainActor static var content: Animation { reduced ? .easeOut(duration: 0.12) : .spring(response: 0.36, dampingFraction: 0.84) }
+}
+
+/// Colour around the notch, driven by the Fringe feature.
+@MainActor
+final class NotchGlow: ObservableObject {
+    static let shared = NotchGlow()
+    @Published var color: Color?
+    /// 0...1
+    @Published var strength = 0.0
+}
+
+/// What to do with things dropped on the notch. Set by the file shelf while it runs.
+@MainActor
+enum NotchDrop {
+    static var types: [NSPasteboard.PasteboardType] = []
+    static var tab = ""
+    static var accept: ((NSPasteboard) -> Bool)? { didSet { NotificationCenter.default.post(name: changed, object: nil) } }
+    static let changed = Notification.Name("notch.dropHandlerChanged")
+}
