@@ -1,0 +1,200 @@
+import SwiftUI
+import AVFoundation
+import ScreenCaptureKit
+import QoLCore
+
+final class ScreenRecorder: Feature {
+    enum Phase: Equatable { case idle, starting, recording, paused, finishing }
+    @Setting("screen-recorder.folder") var folder = NSHomeDirectory() + "/Movies/Recordings"
+    @Setting("screen-recorder.fps") var fps = 60
+    @Setting("screen-recorder.hevc") var hevc = true
+    @Setting("screen-recorder.audio") var systemAudio = true
+    @Setting("screen-recorder.mic") var microphone = false
+    @Setting("screen-recorder.cursor") var cursor = true
+    @Setting("screen-recorder.gif-fps") var gifFPS = 12
+    @Setting("screen-recorder.gif-width") var gifWidth = 800
+    @Published private(set) var phase = Phase.idle
+    @Published private(set) var elapsed = 0.0
+    @Published private(set) var lastFile: URL?
+    @Published private(set) var exportingGIF = false
+    private var session: RecordingSession?
+    private var timer: Timer?
+    private var bar: FloatingPanel?, result: FloatingPanel?
+    private var gif: Task<Void, Never>?
+    private var queue: Task<Void, Never>?
+    /// Pause, resume and stop run strictly one after another.
+    private func enqueue(_ f: @escaping @MainActor () async -> Void) { let before = queue; queue = Task { await before?.value; await f() } }
+
+    init() {
+        super.init(FeatureInfo(id: "screen-recorder", title: "Screen Recorder", summary: "Record a screen, window or area to MP4, with sound and GIF export.",
+            icon: "record.circle", category: .capture, maturity: .beta, permissions: [.screenRecording], keywords: ["video", "gif", "mp4", "screencast", "microphone"],
+            limitations: "Protected video appears black. Before macOS 27, the microphone and the system sound are separate audio tracks in the file."))
+    }
+    override var requiredPermissions: [Permission] { [.screenRecording] + (microphone ? [.microphone] : []) }
+    override func stop() {
+        gif?.cancel(); gif = nil; result?.orderOut(nil); result = nil
+        if phase == .recording || phase == .paused { enqueue { await self.finish() } } // the recording is saved, not lost
+        else if phase != .finishing { cleanup() }
+    }
+    override func finishBeforeQuit() async {
+        while phase != .idle { try? await Task.sleep(for: .milliseconds(100)) }
+    }
+    private func cleanup() { timer?.invalidate(); timer = nil; bar?.orderOut(nil); bar = nil; session = nil; phase = .idle; elapsed = 0 }
+
+    override var commands: [QoLCommand] {
+        if phase == .recording || phase == .paused {
+            return [QoLCommand(id: "screen-recorder.toggle", title: "Stop Recording", icon: "stop.circle") { [weak self] in self?.stopRecording() },
+                    QoLCommand(id: "screen-recorder.pause", title: phase == .paused ? "Resume Recording" : "Pause Recording", icon: phase == .paused ? "play.circle" : "pause.circle") { [weak self] in self?.togglePause() }]
+        }
+        return [QoLCommand(id: "screen-recorder.toggle", title: "Record Screen", icon: "record.circle", keywords: ["video"]) { [weak self] in self?.begin(.screen) },
+                QoLCommand(id: "screen-recorder.area", title: "Record Area", icon: "rectangle.dashed.badge.record", keywords: ["video"]) { [weak self] in self?.begin(.area) },
+                QoLCommand(id: "screen-recorder.window", title: "Record Window", icon: "macwindow.badge.plus", keywords: ["video"]) { [weak self] in self?.begin(.window) }]
+    }
+    enum Target { case screen, area, window }
+    func begin(_ t: Target) {
+        guard isRunning, phase == .idle, !Settings.isTesting else { return }
+        if microphone, !Permissions.shared.isGranted(.microphone) { Permissions.shared.request(.microphone); Toast.show("Allow the microphone, then start again", icon: "mic"); return }
+        phase = .starting
+        Task {
+            do { try await start(t) }
+            catch is CancellationError { cleanup() }
+            catch { cleanup(); Toast.show("Recording failed: \(error.localizedDescription)", icon: "exclamationmark.triangle") }
+        }
+    }
+    private func start(_ t: Target) async throws {
+        _ = try ShotFolder.ensure(folder) // find out now, not after an hour of recording
+        var screen = NSScreen.underMouse, area: CGRect?, window: CGWindowID?
+        if t != .screen {
+            switch await Selector.pick(t == .area ? .area : .window, allowsSwitch: false, hint: t == .area ? "Drag to choose what to record" : "Click a window to record") {
+            case .area(let r, let s): area = r; screen = s
+            case .window(let id): window = id
+            case nil: throw CancellationError()
+            }
+        }
+        guard isRunning else { throw CancellationError() }
+        guard let s = screen else { throw FeatureError("No display is connected.") }
+        showBar(on: s)
+        let mine = CGWindowID(bar?.windowNumber ?? 0)
+        let c = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let o = RecordingOptions(fps: fps, hevc: hevc, systemAudio: systemAudio, microphone: microphone, cursor: cursor)
+        let new: RecordingSession
+        if let window {
+            guard let w = c.windows.first(where: { $0.windowID == window }) else { throw FeatureError("The window has closed.") }
+            let f = SCContentFilter(desktopIndependentWindow: w)
+            new = RecordingSession(filter: f, source: nil, points: f.contentRect.size, scale: CGFloat(f.pointPixelScale), options: o)
+        } else {
+            guard let d = c.displays.first(where: { $0.displayID == s.displayID }) else { throw FeatureError("The display is no longer available.") }
+            let r = area.map { ShotMath.sourceRect($0, screen: s.frame, scale: s.backingScaleFactor) }
+            new = RecordingSession(filter: SCContentFilter(display: d, excludingWindows: c.windows.filter { $0.windowID == mine }), source: r, points: r?.size ?? s.frame.size, scale: s.backingScaleFactor, options: o)
+        }
+        new.onFailure = { [weak self] e in
+            guard let self, self.phase == .recording || self.phase == .paused else { return }
+            Toast.show("Recording stopped: \(e.localizedDescription)", icon: "exclamationmark.triangle"); self.enqueue { await self.finish() }
+        }
+        session = new
+        try await new.start()
+        guard isRunning else { await finish(); return }
+        phase = .recording
+        let tick = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { if let s = self?.session { self?.elapsed = s.elapsed } } }
+        RunLoop.main.add(tick, forMode: .common); timer = tick
+    }
+    func togglePause() {
+        enqueue { [self] in
+            guard let s = session, phase == .recording || phase == .paused else { return }
+            let pausing = phase == .recording; phase = pausing ? .paused : .recording
+            do { pausing ? try await s.pause() : try await s.resume() }
+            catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle"); await finish() }
+        }
+    }
+    func stopRecording() { enqueue { await self.finish() } }
+    private func finish() async {
+        guard let s = session, phase != .finishing else { return }
+        phase = .finishing; timer?.invalidate(); timer = nil
+        await s.stop()
+        do {
+            let u = try await s.export(to: try ShotFolder.ensure(folder))
+            lastFile = u; cleanup(); if isRunning { showResult(u) }
+        } catch { cleanup(); Toast.show("Not saved: \(error.localizedDescription)", icon: "exclamationmark.triangle") }
+    }
+    func exportGIF(_ u: URL) {
+        guard !exportingGIF else { return }
+        exportingGIF = true
+        let fps = Double(gifFPS), w = CGFloat(gifWidth)
+        gif = Task {
+            let out = FinderFiles.uniqueURL(in: u.deletingLastPathComponent(), base: u.deletingPathExtension().lastPathComponent, ext: "gif") { FileManager.default.fileExists(atPath: $0.path) }
+            do { try await GIFExporter.export(u, to: out, fps: fps, maxWidth: w); NSWorkspace.shared.activateFileViewerSelecting([out]) }
+            catch is CancellationError {} catch { Toast.show("GIF failed: \(error.localizedDescription)", icon: "exclamationmark.triangle") }
+            exportingGIF = false
+        }
+    }
+    private func showBar(on s: NSScreen) {
+        let p = FloatingPanel(size: CGSize(width: 190, height: 44), level: .statusBar) { RecordingBar(f: self) }
+        p.setFrameOrigin(CGPoint(x: s.visibleFrame.midX - 95, y: s.visibleFrame.minY + 24)); p.orderFrontRegardless(); bar = p
+    }
+    private func showResult(_ u: URL) {
+        result?.orderOut(nil)
+        let p = FloatingPanel(size: CGSize(width: 330, height: 92), level: .statusBar) {
+            RecordingResult(f: self, url: u) { [weak self] in self?.result?.orderOut(nil); self?.result = nil }
+        }
+        if let v = NSScreen.main?.visibleFrame { p.setFrameOrigin(CGPoint(x: v.maxX - 350, y: v.minY + 20)) }
+        p.hasShadow = true; p.orderFrontRegardless(); result = p
+    }
+    override var settingsView: AnyView? { AnyView(ScreenRecorderView(f: self)) }
+}
+
+struct RecordingBar: View {
+    @ObservedObject var f: ScreenRecorder
+    var body: some View {
+        HStack(spacing: 10) {
+            Circle().fill(f.phase == .recording ? .red : .orange).frame(width: 10, height: 10).accessibilityHidden(true)
+            Text(f.phase == .starting ? "Starting…" : f.phase == .finishing ? "Saving…" : VideoMath.clock(f.elapsed)).monospacedDigit().frame(minWidth: 60, alignment: .leading)
+            Button { f.togglePause() } label: { Image(systemName: f.phase == .paused ? "play.fill" : "pause.fill") }.accessibilityLabel(f.phase == .paused ? "Resume" : "Pause").disabled(f.phase != .recording && f.phase != .paused)
+            Button { f.stopRecording() } label: { Image(systemName: "stop.fill").foregroundStyle(.red) }.accessibilityLabel("Stop recording").disabled(f.phase != .recording && f.phase != .paused)
+        }.padding(.horizontal, 14).frame(maxWidth: .infinity, maxHeight: .infinity).background(.regularMaterial, in: .capsule)
+    }
+}
+private struct RecordingResult: View {
+    @ObservedObject var f: ScreenRecorder
+    let url: URL, close: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack { Label("Recording saved", systemImage: "checkmark.circle.fill"); Spacer(); Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close") }
+            HStack {
+                Button("Play") { NSWorkspace.shared.open(url); close() }
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]); close() }
+                Button(f.exportingGIF ? "Exporting…" : "Export GIF") { f.exportGIF(url) }.disabled(f.exportingGIF)
+            }
+        }.padding(14).frame(maxWidth: .infinity, maxHeight: .infinity).background(.regularMaterial, in: .rect(cornerRadius: 14))
+    }
+}
+private struct ScreenRecorderView: View {
+    @ObservedObject var f: ScreenRecorder
+    var body: some View {
+        SettingsGroup("Record") {
+            HStack {
+                if f.phase == .idle {
+                    Button("Screen") { f.begin(.screen) }; Button("Area") { f.begin(.area) }; Button("Window") { f.begin(.window) }
+                } else { Text(VideoMath.clock(f.elapsed)).monospacedDigit(); Button("Stop") { f.stopRecording() }.disabled(f.phase != .recording && f.phase != .paused) }
+            }.disabled(!f.isRunning)
+            if let u = f.lastFile {
+                SettingsRow("Last recording", detail: u.lastPathComponent) {
+                    HStack { Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([u]) }; Button(f.exportingGIF ? "Exporting…" : "Export GIF") { f.exportGIF(u) }.disabled(f.exportingGIF) }
+                }
+            }
+        }
+        SettingsGroup("Sound") {
+            SettingsRow("System sound") { Toggle("System sound", isOn: $f.systemAudio).toggleStyle(.switch) }
+            SettingsRow("Microphone") { Toggle("Microphone", isOn: $f.microphone).toggleStyle(.switch) }
+        }
+        SettingsGroup("Video") {
+            FolderRow(title: "Folder", path: $f.folder)
+            SettingsRow("Frames per second") { Picker("Frames per second", selection: $f.fps) { Text("30").tag(30); Text("60").tag(60) }.pickerStyle(.segmented).frame(width: 110) }
+            SettingsRow("Smaller files (HEVC)", detail: "Off uses H.264, which plays everywhere.") { Toggle("HEVC", isOn: $f.hevc).toggleStyle(.switch) }
+            SettingsRow("Show the pointer") { Toggle("Show the pointer", isOn: $f.cursor).toggleStyle(.switch) }
+        }
+        SettingsGroup("GIF") {
+            SettingsRow("Frames per second") { Picker("GIF frames per second", selection: $f.gifFPS) { ForEach([8, 12, 15, 20, 25], id: \.self) { Text("\($0)").tag($0) } }.frame(width: 80) }
+            SettingsRow("Width") { Picker("GIF width", selection: $f.gifWidth) { ForEach([480, 640, 800, 1200], id: \.self) { Text("\($0) px").tag($0) } }.frame(width: 110) }
+        }
+    }
+}

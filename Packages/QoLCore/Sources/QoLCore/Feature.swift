@@ -94,6 +94,8 @@ open class Feature: ObservableObject, Identifiable {
     open var requiredPermissions: [Permission] { info.permissions }
     open func start() throws {}
     open func stop() {}
+    /// Awaited after `stop()` when the app quits, for work that must finish first (e.g. saving a recording).
+    open func finishBeforeQuit() async {}
     /// Controls shown on the feature's page, below the toggle. Use `SettingsGroup` and friends.
     open var settingsView: AnyView? { nil }
     /// Actions offered in the launcher, menu bar, hotkeys and qol:// URLs. Only offered while running,

@@ -35,8 +35,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidBecomeActive(_ note: Notification) { Permissions.shared.refresh() }
     func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool { showWindow(); return true }
-    /// Every feature puts back what it changed (sleep, gamma, key remaps...).
-    func applicationWillTerminate(_ note: Notification) { registry.stopAll() }
+    /// Every feature puts back what it changed (sleep, gamma, key remaps...), then pending work gets up to 30 s.
+    func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
+        registry.stopAll()
+        var replied = false
+        let reply = { if !replied { replied = true; app.reply(toApplicationShouldTerminate: true) } }
+        Task { for f in registry.features { await f.finishBeforeQuit() }; reply() }
+        Task { try? await Task.sleep(for: .seconds(30)); reply() }
+        return .terminateLater
+    }
 
     /// Granting Accessibility sends no notification, so poll only while a feature is waiting.
     private func updatePoll() {

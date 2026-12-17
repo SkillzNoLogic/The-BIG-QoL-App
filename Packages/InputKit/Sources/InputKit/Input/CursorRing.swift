@@ -1,0 +1,115 @@
+import SwiftUI
+import QoLCore
+
+struct CodableColor: Codable, Hashable {
+    var r = 1.0, g = 0.8, b = 0.0
+    var ns: NSColor { NSColor(srgbRed: r, green: g, blue: b, alpha: 1) }
+    var color: Color { Color(.sRGB, red: r, green: g, blue: b) }
+    init(r: Double, g: Double, b: Double) { self.r = r; self.g = g; self.b = b }
+    init(_ c: NSColor) { let s = c.usingColorSpace(.sRGB) ?? .white; r = s.redComponent; g = s.greenComponent; b = s.blueComponent }
+}
+extension Binding where Value == CodableColor {
+    var asColor: Binding<Color> { Binding<Color>(get: { wrappedValue.color }, set: { wrappedValue = CodableColor(NSColor($0)) }) }
+}
+
+final class CursorRing: Feature {
+    enum Style: String, Codable, CaseIterable {
+        case ring, halo, bar, spotlight
+        var title: String { switch self { case .ring: "Ring"; case .halo: "Halo"; case .bar: "Bar"; case .spotlight: "Spotlight" } }
+    }
+    @Setting("cursor-ring.style") var style = Style.ring { didSet { rebuild() } }
+    @Setting("cursor-ring.size") var size = 56.0 { didSet { rebuild() } }
+    @Setting("cursor-ring.color") var color = CodableColor(r: 1, g: 0.75, b: 0) { didSet { rebuild() } }
+    @Setting("cursor-ring.opacity") var opacity = 0.8 { didSet { rebuild() } }
+    @Setting("cursor-ring.pulse") var pulse = true
+    private var token: UUID?
+    private var overlays: [LayerOverlay] = []
+    private var marks: [CAShapeLayer] = []
+    private var current: Int?
+    private let observers = Observers()
+
+    init() {
+        super.init(FeatureInfo(id: "cursor-ring", title: "Cursor Highlight", summary: "A ring, halo, bar or spotlight that follows the pointer and pulses on clicks.",
+            icon: "cursorarrow.rays", category: .input, permissions: [.accessibility], keywords: ["pointer", "spotlight", "presentation", "find cursor"],
+            limitations: "The highlight also appears in screen recordings made with other apps."))
+    }
+    override func start() throws {
+        token = try EventHub.shared.add([.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseDown, .rightMouseDown, .otherMouseDown], priority: -30) {
+            [weak self] t, e in self?.handle(t, e.location); return .pass
+        }
+        build()
+        observers.on(NSApplication.didChangeScreenParametersNotification) { [weak self] in self?.build() }
+    }
+    override func stop() { EventHub.shared.remove(token); token = nil; observers.removeAll(); clear() }
+    private func clear() { overlays.forEach { $0.close() }; overlays = []; marks = []; current = nil }
+    private func rebuild() { if token != nil { build() } }
+    private func build() {
+        clear()
+        guard !Settings.isTesting else { return }
+        for s in NSScreen.screens {
+            let o = LayerOverlay(s), m = Self.mark(style, size: size, color: color.ns.withAlphaComponent(opacity), bounds: o.root.bounds)
+            m.isHidden = true; o.root.masksToBounds = true; o.root.addSublayer(m); o.show()
+            overlays.append(o); marks.append(m)
+        }
+        move(Screens.toCocoa(Post.cursor))
+    }
+    static func mark(_ style: Style, size: CGFloat, color: NSColor, bounds: CGRect) -> CAShapeLayer {
+        let l = CAShapeLayer(), r = CGRect(x: -size / 2, y: -size / 2, width: size, height: size)
+        switch style {
+        case .ring: l.path = CGPath(ellipseIn: r, transform: nil); l.fillColor = nil; l.strokeColor = color.cgColor; l.lineWidth = max(2, size * 0.06)
+        case .halo: l.path = CGPath(ellipseIn: r, transform: nil); l.fillColor = color.withAlphaComponent(color.alphaComponent * 0.45).cgColor
+        case .bar:
+            l.path = CGPath(roundedRect: CGRect(x: -size / 2, y: -size * 0.45, width: size, height: max(4, size * 0.1)), cornerWidth: 2, cornerHeight: 2, transform: nil)
+            l.fillColor = color.cgColor
+        case .spotlight:
+            // Large enough to cover the display wherever the pointer is.
+            let p = CGMutablePath(); p.addRect(CGRect(x: -bounds.width, y: -bounds.height, width: bounds.width * 2, height: bounds.height * 2))
+            p.addEllipse(in: r.insetBy(dx: -size, dy: -size)); l.path = p; l.fillRule = .evenOdd
+            l.fillColor = NSColor.black.withAlphaComponent(min(color.alphaComponent, 0.75)).cgColor
+        }
+        return l
+    }
+    private func handle(_ t: CGEventType, _ quartz: CGPoint) {
+        let p = Screens.toCocoa(quartz)
+        move(p)
+        if pulse, [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(t) { ripple(p, t == .leftMouseDown ? color.ns : .systemBlue) }
+    }
+    private func move(_ p: CGPoint) {
+        let i = Geo.index(of: p, in: overlays.map(\.screenFrame))
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        if i != current {
+            for (n, m) in marks.enumerated() {
+                m.isHidden = n != i && style != .spotlight
+                if n != i, style == .spotlight { m.position = CGPoint(x: -10_000, y: -10_000) } // only the display with the pointer is dimmed
+            }
+            current = i
+        }
+        if let i { marks[i].position = overlays[i].local(p) }
+        CATransaction.commit()
+    }
+    private func ripple(_ p: CGPoint, _ c: NSColor) {
+        guard let i = current else { return }
+        let l = CAShapeLayer(), r = size / 2
+        l.path = CGPath(ellipseIn: CGRect(x: -r, y: -r, width: size, height: size), transform: nil)
+        l.fillColor = nil; l.strokeColor = c.cgColor; l.lineWidth = 3; l.position = overlays[i].local(p); l.opacity = 0
+        overlays[i].root.addSublayer(l)
+        let s = CABasicAnimation(keyPath: "transform.scale"); s.fromValue = 0.4; s.toValue = 1.5
+        let o = CABasicAnimation(keyPath: "opacity"); o.fromValue = 0.9; o.toValue = 0
+        let g = CAAnimationGroup(); g.animations = [s, o]; g.duration = 0.4; g.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        CATransaction.begin(); CATransaction.setCompletionBlock { l.removeFromSuperlayer() }
+        l.add(g, forKey: nil); CATransaction.commit()
+    }
+    override var settingsView: AnyView? { AnyView(CursorRingView(f: self)) }
+}
+private struct CursorRingView: View {
+    @ObservedObject var f: CursorRing
+    var body: some View {
+        SettingsGroup {
+            SettingsRow("Style") { Picker("Style", selection: $f.style) { ForEach(CursorRing.Style.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.segmented).frame(width: 280) }
+            SliderRow("Size", value: $f.size, in: 24...160) { "\(Int($0)) pt" }
+            SliderRow("Opacity", value: $f.opacity, in: 0.1...1) { "\(Int($0 * 100))%" }
+            SettingsRow("Colour") { ColorPicker("Colour", selection: $f.color.asColor, supportsOpacity: false) }
+            SettingsRow("Pulse on click") { Toggle("Pulse on click", isOn: $f.pulse).toggleStyle(.switch) }
+        }
+    }
+}

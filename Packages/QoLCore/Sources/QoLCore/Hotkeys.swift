@@ -54,7 +54,7 @@ public final class HotkeyCenter: ObservableObject {
     private var next: UInt32 = 1
     private var installed = false
     /// While a recorder is focused, hotkeys are suspended.
-    public var isRecording = false { didSet { syncCommands() } }
+    public var isRecording = false { didSet { objectWillChange.send(); syncCommands() } }
 
     /// nil when the combination is taken. Keep the token and pass it to `unregister`.
     public func register(_ k: Hotkey, _ action: @escaping @MainActor () -> Void) -> UInt32? {
