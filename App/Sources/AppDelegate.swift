@@ -1,0 +1,159 @@
+import AppKit
+import SwiftUI
+import Combine
+import ServiceManagement
+import QoLCore
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private var statusItem: NSStatusItem?
+    private var window: NSWindow?
+    private var bag = Set<AnyCancellable>()
+    private var permissionPoll: Timer?
+    private let registry = FeatureRegistry.shared
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        if let id = Bundle.main.bundleIdentifier,
+           let other = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: { $0 != .current }) {
+            other.activate(); NSApp.terminate(nil); return
+        }
+        buildMainMenu()
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.image = NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: "The BIG QoL App")
+        item.autosaveName = "BigQoLMain"
+        let menu = NSMenu(); menu.delegate = self; item.menu = menu
+        statusItem = item
+
+        registry.startEnabled()
+        HotkeyCenter.shared.syncCommands()
+        registry.$revision.dropFirst().debounce(for: .milliseconds(80), scheduler: RunLoop.main)
+            .sink { [weak self] _ in HotkeyCenter.shared.syncCommands(); self?.updatePoll() }.store(in: &bag)
+        updatePoll()
+
+        if !Settings.defaults.bool(forKey: "app.onboarded") { showWindow() }
+    }
+
+    func applicationDidBecomeActive(_ note: Notification) { Permissions.shared.refresh() }
+    func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool { showWindow(); return true }
+    /// Every feature puts back what it changed (sleep, gamma, key remaps...).
+    func applicationWillTerminate(_ note: Notification) { registry.stopAll() }
+
+    /// Granting Accessibility sends no notification, so poll only while a feature is waiting.
+    private func updatePoll() {
+        let waiting = registry.features.contains { if case .needsPermission = $0.state { true } else { false } }
+        if waiting, permissionPoll == nil {
+            permissionPoll = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in
+                MainActor.assumeIsolated { Permissions.shared.refresh() }
+            }
+        } else if !waiting { permissionPoll?.invalidate(); permissionPoll = nil }
+    }
+
+    /// qol://run/<command-id>, qol://settings, qol://feature/<id>
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for u in urls where u.scheme == "qol" {
+            switch u.host {
+            case "run":
+                // Any web page can open a URL, so destructive commands are refused here.
+                let id = u.lastPathComponent
+                if !registry.run(command: id, fromAutomation: true) { Toast.show("Command not available: \(id)", icon: "exclamationmark.triangle") }
+            case "feature": Navigation.shared.open(feature: u.lastPathComponent); showWindow()
+            default: showWindow()
+            }
+        }
+    }
+
+    // MARK: Window
+
+    @objc func showWindow() {
+        if window == nil {
+            let w = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 980, height: 660),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+            w.title = "The BIG QoL App"
+            w.titlebarAppearsTransparent = true
+            w.isReleasedWhenClosed = false
+            w.contentMinSize = CGSize(width: 820, height: 520)
+            w.contentView = NSHostingView(rootView: RootView())
+            w.center(); w.setFrameAutosaveName("BigQoLSettings")
+            window = w
+            NotificationCenter.default.publisher(for: NSWindow.willCloseNotification, object: w)
+                .sink { _ in NSApp.setActivationPolicy(.accessory) }.store(in: &bag)
+        }
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    // MARK: Status menu
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let waiting = registry.features.filter { if case .needsPermission = $0.state { true } else { false } }
+        if !waiting.isEmpty {
+            add(menu, "\(waiting.count) feature\(waiting.count == 1 ? " needs" : "s need") permission…", "exclamationmark.triangle") { [weak self] in
+                Navigation.shared.selection = .permissions; self?.showWindow()
+            }
+            menu.addItem(.separator())
+        }
+        for category in FeatureCategory.allCases {
+            let features = registry.features.filter { $0.info.category == category && $0.isRunning && !$0.commands.isEmpty }
+            guard !features.isEmpty else { continue }
+            let sub = NSMenu()
+            for f in features {
+                if sub.numberOfItems > 0 { sub.addItem(.separator()) }
+                sub.addItem(.sectionHeader(title: f.info.title))
+                for c in f.commands { add(sub, c.title, c.icon, shortcut: HotkeyCenter.shared.binding(for: c)?.display) { c.run() } }
+            }
+            let item = NSMenuItem(title: category.rawValue, action: nil, keyEquivalent: "")
+            item.image = NSImage(systemSymbolName: category.icon, accessibilityDescription: nil)
+            item.submenu = sub
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        add(menu, "Settings…", "gearshape") { [weak self] in self?.showWindow() }
+        add(menu, "Quit The BIG QoL App", "power") { NSApp.terminate(nil) }
+    }
+
+    private func add(_ menu: NSMenu, _ title: String, _ icon: String, shortcut: String? = nil, _ run: @escaping @MainActor () -> Void) {
+        let i = ActionItem(title: title, run: run)
+        i.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
+        if let shortcut { i.badge = NSMenuItemBadge(string: shortcut) }
+        menu.addItem(i)
+    }
+
+    /// Accessory apps have no menu bar, but text fields still need ⌘C/⌘V and windows ⌘W.
+    private func buildMainMenu() {
+        let main = NSMenu()
+        func menu(_ title: String, _ items: [(String, Selector, String)]) {
+            let m = NSMenu(title: title)
+            items.forEach { m.addItem(withTitle: $0.0, action: $0.1, keyEquivalent: $0.2) }
+            let i = NSMenuItem(); i.submenu = m; main.addItem(i)
+        }
+        menu("The BIG QoL App", [("Hide", #selector(NSApplication.hide(_:)), "h"), ("Quit", #selector(NSApplication.terminate(_:)), "q")])
+        menu("Edit", [("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"), ("Cut", #selector(NSText.cut(_:)), "x"),
+                      ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"), ("Select All", #selector(NSText.selectAll(_:)), "a")])
+        menu("Window", [("Close", #selector(NSWindow.performClose(_:)), "w"), ("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")])
+        NSApp.mainMenu = main
+    }
+}
+
+@MainActor final class ActionItem: NSMenuItem {
+    private let handler: @MainActor () -> Void
+    init(title: String, run: @escaping @MainActor () -> Void) {
+        handler = run
+        super.init(title: title, action: #selector(fire), keyEquivalent: "")
+        target = self
+    }
+    required init(coder: NSCoder) { fatalError("not used") }
+    @objc private func fire() { handler() }
+}
+
+@MainActor final class LoginItem: ObservableObject {
+    var isOn: Bool {
+        get { SMAppService.mainApp.status == .enabled }
+        set {
+            do { newValue ? try SMAppService.mainApp.register() : try SMAppService.mainApp.unregister() }
+            catch { Toast.show("Could not change login item: \(error.localizedDescription)", icon: "exclamationmark.triangle") }
+            objectWillChange.send()
+        }
+    }
+}

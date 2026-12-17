@@ -1,0 +1,140 @@
+import SwiftUI
+import QoLCore
+
+struct HomeView: View {
+    @ObservedObject private var registry = FeatureRegistry.shared
+    private let favourites = ["notch", "launcher", "window-snap", "scroll-reverser", "display-control", "app-volume", "system-cleaner", "clipboard", "stay-awake"]
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                let on = registry.features.filter(\.isRunning).count
+                Text("\(on) of \(registry.features.count) features on").font(.title2.bold())
+                let trouble = registry.features.filter { if case .off = $0.state { false } else { !$0.isRunning } }
+                if !trouble.isEmpty {
+                    SettingsGroup("Needs attention") {
+                        ForEach(trouble) { f in
+                            HStack { VStack(alignment: .leading) { Text(f.info.title); StateLabel(feature: f) }; Spacer(); Button("Open") { Navigation.shared.open(feature: f.id) } }
+                        }
+                    }
+                }
+                Text("Popular").font(.headline)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 12)], spacing: 12) {
+                    ForEach(favourites.compactMap(registry.feature)) { f in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack { Image(systemName: f.info.icon).font(.title2).foregroundStyle(.tint); Spacer(); FeatureToggle(feature: f) }
+                            Button { Navigation.shared.open(feature: f.id) } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(f.info.title).fontWeight(.medium)
+                                    Text(f.info.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
+                                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+                            }.buttonStyle(.plain)
+                        }.padding(12).background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 12))
+                    }
+                }
+            }.padding(24)
+        }.navigationTitle("Home")
+    }
+}
+
+struct PermissionsView: View {
+    @ObservedObject private var permissions = Permissions.shared
+    @ObservedObject private var registry = FeatureRegistry.shared
+    var body: some View {
+        ScrollView {
+            SettingsGroup(footer: "Nothing is asked for until you need it. If a permission looks granted here but a feature still fails, remove the app from the list in System Settings and add it again.") {
+                ForEach(Permission.allCases) { p in
+                    let users = registry.features.filter { $0.info.permissions.contains(p) }
+                    SettingsRow(p.title, detail: users.isEmpty ? "Not required by any feature" : "Used by \(users.prefix(4).map(\.info.title).joined(separator: ", "))\(users.count > 4 ? " and \(users.count - 4) more" : "")") {
+                        if permissions.isGranted(p) { Label("Allowed", systemImage: "checkmark.circle.fill").labelStyle(.titleAndIcon).foregroundStyle(.green) }
+                        else { Button("Allow…") { permissions.request(p) } }
+                    }
+                }
+            }.padding(24)
+        }.navigationTitle("Permissions")
+    }
+}
+
+struct ShortcutsView: View {
+    @ObservedObject private var registry = FeatureRegistry.shared
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 18) {
+                let features = registry.features.filter { f in !f.commands.isEmpty && (f.isRunning || f.commands.contains(where: \.availableWhenOff)) }
+                if features.isEmpty { ContentUnavailableView("No shortcuts yet", systemImage: "command", description: Text("Turn on a feature to give its actions a shortcut.")) }
+                ForEach(features) { f in SettingsGroup(f.info.title) { ForEach(f.commands) { CommandRow(command: $0) } } }
+            }.padding(24)
+        }.navigationTitle("Shortcuts")
+    }
+}
+
+struct GeneralView: View {
+    @StateObject private var login = LoginItem()
+    @ObservedObject private var registry = FeatureRegistry.shared
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                SettingsGroup("Startup") { SettingsRow("Open at login") { Toggle("Open at login", isOn: bind(login, \.isOn)).toggleStyle(.switch) } }
+                SettingsGroup("Automation", footer: "Destructive actions never run from links. Example: qol://run/stay-awake.toggle") {
+                    SettingsRow("URL scheme", detail: "Run any action from Shortcuts, scripts or Stream Deck") { Text("qol://run/<action>").textSelection(.enabled).monospaced() }
+                }
+                SettingsGroup("All features", footer: "Turning everything off puts back every system setting the features changed.") {
+                    Button("Turn everything off") {
+                        if confirm("Turn every feature off?", "Your settings are kept.", button: "Turn Off") { registry.features.forEach { registry.setEnabled($0, false) } }
+                    }
+                }
+                SettingsGroup("About") {
+                    Text("The BIG QoL App \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev")")
+                    Text("Presented by Falhoo").foregroundStyle(.secondary)
+                }
+            }.padding(24)
+        }.navigationTitle("General")
+    }
+}
+
+struct OnboardingView: View {
+    let done: () -> Void
+    @ObservedObject private var registry = FeatureRegistry.shared
+    @State private var chosen: Set<String> = []
+    private let starters = ["notch", "launcher", "file-shelf", "scroll-reverser", "window-snap", "red-quits", "window-switcher", "dock-previews", "clipboard",
+                            "instant-screenshots", "app-volume", "stay-awake", "display-control", "dmg-cleaner", "system-stats"]
+    var body: some View {
+        VStack(spacing: 18) {
+            VStack(spacing: 6) {
+                Text("Pick what you want to start with").font(.largeTitle.bold())
+                Text("\(registry.features.count) features are built in. Everything else stays off until you turn it on.").foregroundStyle(.secondary)
+            }.padding(.top, 36)
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 10)], spacing: 10) {
+                    ForEach(starters.compactMap(registry.feature)) { f in
+                        let on = chosen.contains(f.id)
+                        Button { if on { chosen.remove(f.id) } else { chosen.insert(f.id) } } label: {
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: f.info.icon).font(.title3).frame(width: 26).foregroundStyle(.tint)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(f.info.title).fontWeight(.medium)
+                                    Text(f.info.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: on ? "checkmark.circle.fill" : "circle").foregroundStyle(on ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                            }
+                            .padding(12).contentShape(.rect)
+                            .background(.quaternary.opacity(on ? 0.8 : 0.35), in: .rect(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+                    }
+                }.padding(.horizontal, 28)
+            }
+            HStack {
+                Text("Some need permissions. You will be asked one at a time.").font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Button("Start") {
+                    for id in starters { if let f = registry.feature(id), registry.isEnabled(f) != chosen.contains(id) { registry.setEnabled(f, chosen.contains(id)) } }
+                    if registry.features.contains(where: { if case .needsPermission = $0.state { true } else { false } }) { Navigation.shared.selection = .permissions }
+                    done()
+                }.keyboardShortcut(.defaultAction).controlSize(.large)
+            }.padding(.horizontal, 28).padding(.bottom, 24)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear { chosen = Set(registry.features.filter(registry.isEnabled).map(\.id)).intersection(starters) }
+    }
+}
