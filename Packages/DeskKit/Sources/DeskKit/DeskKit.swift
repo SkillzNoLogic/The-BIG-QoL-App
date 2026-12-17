@@ -2,5 +2,16 @@ import QoLCore
 
 /// Every feature this module contributes to the app.
 @MainActor public enum DeskKit {
-    public static func features() -> [Feature] { [] }
+    public static func features() -> [Feature] {
+        [
+            // Windows
+            WindowSnapFeature(), WindowGrabFeature(), WindowSwitcherFeature(), DockPreviewsFeature(), RedQuitsFeature(), FocusGuardFeature(),
+            WorkspacesFeature(), WindowPinFeature(), TileAllFeature(), WindowTidyFeature(), FocusFollowsMouseFeature(), AutoHideAppsFeature(), BorderlessFeature(),
+            // Displays and power
+            DisplayControlFeature(), DisplayModesFeature(), StayAwakeFeature(), VideoWakeFixFeature(), SleepHooksFeature(), NightTintFeature(),
+            AppBrightnessFeature(), XDRBrightnessFeature(), DisplayDisconnectFeature(), TextClarityFeature(),
+            // Dock and menu bar
+            MenuBarManagerFeature(), DockTweaksFeature(), DockWidgetsFeature(), QuickBarFeature(), FoldAnimationFeature(),
+        ]
+    }
 }

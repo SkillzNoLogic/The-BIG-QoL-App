@@ -1,0 +1,160 @@
+import AppKit
+import SwiftUI
+import ScreenCaptureKit
+import QoLCore
+
+/// Live copy of one window in a floating panel.
+@MainActor final class WindowMirror: NSObject, ObservableObject, SCStreamOutput, SCStreamDelegate {
+    let item: WindowItem
+    @Published var opacity: Double { didSet { panel?.alphaValue = opacity } }
+    @Published var clickThrough = false { didSet { panel?.ignoresMouseEvents = clickThrough } }
+    private var stream: SCStream?
+    private var panel: FloatingPanel?
+    private let layer = CALayer()
+    private let onClose: (WindowMirror) -> Void
+    private let frames = DispatchQueue(label: "qol.desk.mirror")
+    private var closed = false
+
+    init(_ item: WindowItem, opacity: Double, onClose: @escaping (WindowMirror) -> Void) {
+        self.item = item; self.opacity = opacity; self.onClose = onClose
+        super.init()
+        layer.contentsGravity = .resizeAspect; layer.backgroundColor = .black; layer.cornerRadius = 10; layer.masksToBounds = true
+    }
+    func start(fps: Int) async throws {
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+        guard let w = content.windows.first(where: { $0.windowID == item.id }) else { throw FeatureError("The window is no longer open") }
+        guard !closed else { return }
+        let c = SCStreamConfiguration()
+        c.width = max(2, Int(w.frame.width * 2)); c.height = max(2, Int(w.frame.height * 2))
+        c.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps)); c.showsCursor = false
+        c.pixelFormat = kCVPixelFormatType_32BGRA; c.queueDepth = 4
+        let s = SCStream(filter: SCContentFilter(desktopIndependentWindow: w), configuration: c, delegate: self)
+        try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: frames)
+        try await s.startCapture()
+        guard !closed else { try? await s.stopCapture(); return }
+        stream = s
+        show(SnapMath.fit(w.frame.size, in: CGSize(width: 480, height: 360)))
+    }
+    private func show(_ size: CGSize) {
+        guard size.width > 0 else { return }
+        let p = FloatingPanel.clickable(size: size, level: .floating) { MirrorControls(m: self, layer: self.layer) }
+        p.styleMask.insert(.resizable); p.isMovableByWindowBackground = true; p.hasShadow = true
+        p.contentAspectRatio = size; p.minSize = CGSize(width: 160, height: 160 * size.height / size.width); p.alphaValue = opacity
+        if let v = NSScreen.underMouse?.visibleFrame { p.setFrameOrigin(CGPoint(x: v.maxX - size.width - 20, y: v.maxY - size.height - 20)) }
+        p.orderFrontRegardless(); panel = p
+    }
+    func close() {
+        guard !closed else { return }
+        closed = true
+        panel?.orderOut(nil); panel = nil
+        let s = stream; stream = nil
+        Task { try? await s?.stopCapture() }
+        onClose(self)
+    }
+    nonisolated func stream(_ stream: SCStream, didOutputSampleBuffer b: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, let info = (CMSampleBufferGetSampleAttachmentsArray(b, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
+              let raw = info[.status] as? Int, raw == SCFrameStatus.complete.rawValue, let px = b.imageBuffer,
+              let surface = CVPixelBufferGetIOSurface(px)?.takeUnretainedValue() else { return }
+        let boxed = UncheckedBox(surface)
+        DispatchQueue.main.async { [weak self] in
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            self?.layer.contents = boxed.value
+            CATransaction.commit()
+        }
+    }
+    nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !closed else { return }
+            Toast.show("Pinned window closed", icon: "pin.slash"); close()
+        }
+    }
+}
+
+final class UncheckedBox<T>: @unchecked Sendable { let value: T; init(_ v: T) { value = v } }
+
+private struct LayerHost: NSViewRepresentable {
+    let layer: CALayer
+    final class V: NSView {
+        let hosted: CALayer
+        init(_ l: CALayer) { hosted = l; super.init(frame: .zero); wantsLayer = true; layer?.addSublayer(l) }
+        required init?(coder: NSCoder) { nil }
+        override func layout() { super.layout(); CATransaction.begin(); CATransaction.setDisableActions(true); hosted.frame = bounds; CATransaction.commit() }
+        override var mouseDownCanMoveWindow: Bool { true }
+    }
+    func makeNSView(context: Context) -> V { V(layer) }
+    func updateNSView(_ v: V, context: Context) {}
+}
+
+struct MirrorControls: View {
+    @ObservedObject var m: WindowMirror
+    let layer: CALayer
+    @State private var hover = false
+    var body: some View {
+        LayerHost(layer: layer)
+            .overlay(alignment: .top) {
+                if hover {
+                    HStack(spacing: 10) {
+                        Button { m.close() } label: { Image(systemName: "xmark.circle.fill") }.accessibilityLabel("Unpin window")
+                        Button { Focus.window(pid: m.item.pid, id: m.item.id) } label: { Image(systemName: "arrow.up.forward.app") }.accessibilityLabel("Go to window")
+                        Slider(value: $m.opacity, in: 0.2...1).controlSize(.mini).frame(maxWidth: 120).accessibilityLabel("Opacity")
+                        Button { m.clickThrough = true; Toast.show("Clicks pass through. Unpin from the launcher or settings.", icon: "cursorarrow.rays") } label: { Image(systemName: "cursorarrow.rays") }
+                            .accessibilityLabel("Let clicks pass through")
+                    }.buttonStyle(.plain).padding(8).background(.regularMaterial, in: .capsule).padding(6)
+                }
+            }
+            .onHover { hover = $0 }
+    }
+}
+
+final class WindowPinFeature: Feature {
+    @Setting("window-pin.opacity") var opacity = 1.0
+    @Setting("window-pin.fps") var fps = 30
+    @Published private(set) var mirrors: [WindowMirror] = []
+    init() {
+        super.init(FeatureInfo(
+            id: "window-pin", title: "Pin Window on Top",
+            summary: "Keeps a live, resizable copy of any window floating above everything, with adjustable opacity.",
+            icon: "pin", category: .windows, permissions: [.accessibility, .screenRecording], keywords: ["always on top", "picture in picture", "pip", "float"],
+            limitations: "macOS does not let one app keep another's window on top, so this is a picture you can watch but not click into. It freezes while the original is minimized, protected video stays black, and the screen recording indicator is shown."))
+    }
+    override func start() throws {}
+    override func stop() { mirrors.forEach { $0.close() }; mirrors = [] }
+    override var commands: [QoLCommand] {
+        [QoLCommand(id: "window-pin.toggle", title: "Pin Focused Window on Top", subtitle: "Window", icon: "pin") { [weak self] in self?.toggle() },
+         QoLCommand(id: "window-pin.clear", title: "Unpin All Windows", subtitle: "Window", icon: "pin.slash") { [weak self] in self?.mirrors.forEach { $0.close() } }]
+    }
+    func toggle() {
+        guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid() else { Toast.show("No window is focused", icon: "pin"); return }
+        let pid = app.processIdentifier, name = app.localizedName ?? "", bundle = app.bundleIdentifier ?? ""
+        background({ () -> WindowItem? in
+            guard let w = AX.focusedWindow(pid), let id = w.id else { return nil }
+            return WindowItem(id: id, pid: pid, app: name, bundleID: bundle, title: w.title)
+        }) { [weak self] i in
+            guard let self, isRunning else { return }
+            guard let i else { Toast.show("This app has no window to pin", icon: "pin"); return }
+            if let m = mirrors.first(where: { $0.item.id == i.id }) { m.close(); return }
+            let m = WindowMirror(i, opacity: opacity) { [weak self] m in self?.mirrors.removeAll { $0 === m } }
+            mirrors.append(m)
+            Task { do { try await m.start(fps: self.fps) } catch { m.close(); Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") } }
+        }
+    }
+    override var settingsView: AnyView? { AnyView(WindowPinSettings(f: self)) }
+}
+
+struct WindowPinSettings: View {
+    @ObservedObject var f: WindowPinFeature
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            SettingsGroup("Pinned windows") {
+                if f.mirrors.isEmpty { Text("Focus a window and run “Pin Focused Window on Top”.").foregroundStyle(.secondary) }
+                ForEach(f.mirrors, id: \.item.id) { m in
+                    HStack { AppIcon(bundleID: m.item.bundleID); Text(m.item.title.isEmpty ? m.item.app : m.item.title).lineLimit(1); Spacer(); Button("Unpin") { m.close() } }
+                }
+            }
+            SettingsGroup("New pins") {
+                SliderRow("Opacity", value: $f.opacity, in: 0.2...1) { "\(Int($0 * 100))%" }
+                SettingsRow("Frames per second") { Picker("Frames per second", selection: $f.fps) { ForEach([10, 30, 60], id: \.self) { Text("\($0)").tag($0) } }.fixedSize() }
+            }
+        }
+    }
+}

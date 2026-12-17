@@ -40,7 +40,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         registry.stopAll()
         var replied = false
         let reply = { if !replied { replied = true; app.reply(toApplicationShouldTerminate: true) } }
-        Task { for f in registry.features { await f.finishBeforeQuit() }; reply() }
+        Task {
+            for f in registry.features { await f.finishBeforeQuit() }
+            try? await Task.sleep(for: .seconds(1)) // some restores run in a subprocess
+            reply()
+        }
         Task { try? await Task.sleep(for: .seconds(30)); reply() }
         return .terminateLater
     }

@@ -1,0 +1,222 @@
+import AppKit
+import SwiftUI
+import QoLCore
+
+struct DisplayModesInfo: Identifiable {
+    var id: CGDirectDisplayID, uuid: String, name: String
+    var groups: [ModeGroup], current: ModeInfo?
+    var isMain: Bool, mirrorOf: CGDirectDisplayID, canRotate: Bool, rotation: Int
+    var native: ModeInfo?
+}
+
+final class DisplayModesFeature: Feature {
+    @Setting("display-modes.favourites") var favourites: [String: [String]] = [:]   // display UUID -> mode keys
+    @Setting("display-modes.hiDPIOnly") var hiDPIOnly = false
+    @Published private(set) var displays: [DisplayModesInfo] = []
+    @Published private(set) var trial: TrialCountdown?
+    @Published private(set) var virtualFor: CGDirectDisplayID?
+    private var observers = Observers()
+    private var timer: Timer?
+    private var panel: FloatingPanel?
+    private var revert: (@MainActor () -> Void)?, confirmKeep: (@MainActor () -> Void)?
+    private var virtual: VirtualDisplay?
+
+    init() {
+        super.init(FeatureInfo(
+            id: "display-modes", title: "Display Modes",
+            summary: "Every resolution and refresh rate your displays offer, including the sharp HiDPI ones System Settings hides. Also rotation, mirroring and the main display.",
+            icon: "aspectratio", category: .displays, risk: .caution, maturity: .beta,
+            keywords: ["resolution", "hidpi", "retina", "refresh rate", "hz", "rotate", "mirror", "scaling"],
+            limitations: "A change goes back by itself after 15 seconds unless you keep it. “HiDPI for this display” is experimental: it draws to a virtual display with private API and mirrors it, which costs graphics memory, may turn off HDR and variable refresh rate, and ends when the app quits. Rotation uses private API and works only where System Settings offers it."))
+    }
+    override func start() throws {
+        observers.on(NSApplication.didChangeScreenParametersNotification) { [weak self] _ in after(0.5) { self?.reload() } }
+        reload()
+    }
+    override func stop() {
+        observers.removeAll()
+        if trial != nil { finish(keep: false) }
+        removeVirtual(); displays = []
+    }
+
+    func reload() {
+        let s = NSScreen.screens.map { ($0.displayID, $0.localizedName) }, only = hiDPIOnly, virtualID = virtual?.id
+        // A mirrored display has no NSScreen of its own, but must stay reachable to undo the mirroring.
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
+        CGGetOnlineDisplayList(16, &ids, &n)
+        let online = ids.prefix(Int(n)).filter { $0 != virtualID }
+        let rotatable = Dictionary(online.map { ($0, Rotation.canRotate($0)) }, uniquingKeysWith: { a, _ in a })
+        background(.global(qos: .userInitiated), { () -> [DisplayModesInfo] in
+            online.map { id in
+                let modes = DisplayConfig.modes(id).map(\.0)
+                return DisplayModesInfo(id: id, uuid: DisplayID.uuid(id), name: s.first { $0.0 == id }?.1 ?? "Display \(id)",
+                                        groups: ModeCatalog.groups(modes, hiDPIOnly: only), current: DisplayConfig.current(id).map(DisplayConfig.info),
+                                        isMain: CGDisplayIsMain(id) != 0, mirrorOf: CGDisplayMirrorsDisplay(id), canRotate: rotatable[id] ?? false,
+                                        rotation: Int(CGDisplayRotation(id)), native: modes.filter { !$0.isHiDPI }.max { $0.pixelWidth < $1.pixelWidth })
+            }
+        }) { [weak self] r in if let self, isRunning { displays = r } }
+    }
+
+    // MARK: Changes with a safety net
+
+    func apply(_ m: ModeInfo, on d: CGDirectDisplayID) {
+        guard trial == nil, let old = DisplayConfig.current(d), let new = DisplayConfig.modes(d).first(where: { $0.0 == m })?.1 else { return }
+        attempt("\(m.resolution) \(m.rate)") { try DisplayConfig.set(new, on: d, .forAppOnly) }
+            revert: { try? DisplayConfig.set(old, on: d, .permanently) } keep: { try? DisplayConfig.set(new, on: d, .permanently) }
+    }
+    func rotate(_ degrees: Int, _ d: CGDirectDisplayID) {
+        let old = Int(CGDisplayRotation(d))
+        guard trial == nil, old != degrees else { return }
+        attempt("Rotated to \(degrees)°") { if !Rotation.set(degrees, d) { throw FeatureError("This display cannot be rotated") } }
+            revert: { _ = Rotation.set(old, d) } keep: {}
+    }
+    func mirror(_ d: CGDirectDisplayID, of master: CGDirectDisplayID?) {
+        guard trial == nil else { return }
+        let old = CGDisplayMirrorsDisplay(d)
+        attempt(master == nil ? "Mirroring off" : "Mirroring on") { try DisplayConfig.mirror(d, of: master, .forAppOnly) }
+            revert: { try? DisplayConfig.mirror(d, of: old == kCGNullDirectDisplay ? nil : old, .permanently) }
+            keep: { try? DisplayConfig.mirror(d, of: master, .permanently) }
+    }
+    func makeMain(_ d: CGDirectDisplayID) {
+        do { try DisplayConfig.makeMain(d) } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") }
+    }
+    /// Virtual HiDPI: `points` is the size things should appear at.
+    func startVirtual(_ info: DisplayModesInfo, width: Int, height: Int) {
+        guard trial == nil, virtual == nil else { return }
+        let hz = info.current?.hz ?? 60, mm = CGDisplayScreenSize(info.id)
+        attempt("HiDPI \(width) × \(height)") { [weak self] in
+            guard let self else { return }
+            let v = try VirtualDisplay(width: width, height: height, hz: hz > 0 ? hz : 60, name: "\(info.name) HiDPI",
+                                       millimeters: mm.width > 10 ? mm : CGSize(width: 600, height: 340)) { [weak self] in self?.removeVirtual() }
+            virtual = v; virtualFor = info.id
+            do { try DisplayConfig.mirror(info.id, of: v.id, .forAppOnly) } catch { removeVirtual(); throw error }
+        } revert: { [weak self] in self?.removeVirtual() } keep: {}
+    }
+    func removeVirtual() {
+        guard virtual != nil else { return }
+        if let d = virtualFor { try? DisplayConfig.mirror(d, of: nil, .forAppOnly) }
+        virtual = nil; virtualFor = nil // releasing the object removes the display
+    }
+
+    private func attempt(_ what: String, _ go: @MainActor () throws -> Void, revert: @escaping @MainActor () -> Void, keep: @escaping @MainActor () -> Void) {
+        do { try go() } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle"); return }
+        self.revert = revert; confirmKeep = keep
+        trial = TrialCountdown()
+        timer?.invalidate()
+        timer = every(1) { [weak self] in
+            guard let self, var t = trial else { return }
+            let out = t.tick(); trial = t
+            if out { finish(keep: false) }
+        }
+        after(0.8) { [weak self] in // the displays need a moment before a panel can be placed
+            guard let self, trial != nil else { return }
+            let p = FloatingPanel(size: CGSize(width: 340, height: 170), level: .modalPanel, keyable: true) { TrialView(f: self, what: what) }
+            p.onCancel = { [weak self] in self?.finish(keep: false) }
+            p.center(on: NSScreen.underMouse); p.makeKeyAndOrderFront(nil); panel = p
+        }
+    }
+    func finish(keep: Bool) {
+        guard trial != nil else { return }
+        timer?.invalidate(); timer = nil; trial = nil
+        panel?.orderOut(nil); panel = nil
+        let go = keep ? confirmKeep : revert
+        revert = nil; confirmKeep = nil
+        go?()
+        after(0.8) { [weak self] in if self?.isRunning == true { self?.reload() } }
+    }
+
+    func toggleFavourite(_ m: ModeInfo, _ uuid: String) {
+        var l = favourites[uuid] ?? []
+        if let i = l.firstIndex(of: m.key) { l.remove(at: i) } else { l.append(m.key) }
+        favourites[uuid] = l.isEmpty ? nil : l
+    }
+    override var commands: [QoLCommand] {
+        displays.flatMap { d in
+            (favourites[d.uuid] ?? []).compactMap { key -> QoLCommand? in
+                guard let m = d.groups.flatMap(\.modes).first(where: { $0.key == key }) else { return nil }
+                return QoLCommand(id: "display-modes.set-\(d.uuid.lowercased())-\(key)", title: "\(d.name): \(m.resolution)\(m.isHiDPI ? " HiDPI" : "") \(m.rate)", subtitle: "Display mode", icon: "aspectratio") { [weak self] in self?.apply(m, on: d.id) }
+            }
+        } + [QoLCommand(id: "display-modes.revert", title: "Undo Display Change", subtitle: "Displays", icon: "arrow.uturn.backward") { [weak self] in self?.finish(keep: false) }]
+    }
+    override var settingsView: AnyView? { AnyView(DisplayModesSettings(f: self)) }
+}
+
+struct TrialView: View {
+    @ObservedObject var f: DisplayModesFeature
+    let what: String
+    var body: some View {
+        VStack(spacing: 12) {
+            Text("Keep this setting?").font(.headline)
+            Text(what).foregroundStyle(.secondary)
+            if case .waiting(let n) = f.trial?.state { Text("Going back in \(n) seconds").monospacedDigit() }
+            HStack {
+                Button("Go Back") { f.finish(keep: false) }.keyboardShortcut(.cancelAction)
+                Button("Keep") { f.finish(keep: true) }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity).background(.regularMaterial, in: .rect(cornerRadius: 16))
+    }
+}
+
+struct DisplayModesSettings: View {
+    @ObservedObject var f: DisplayModesFeature
+    @State private var expanded: Set<CGDirectDisplayID> = []
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if !f.isRunning { Text("Turn this on to see your displays.").foregroundStyle(.secondary) }
+            ForEach(f.displays) { d in card(d) }
+            if f.isRunning {
+                Toggle("Show only HiDPI modes", isOn: $f.hiDPIOnly).onChange(of: f.hiDPIOnly) { f.reload() }
+            }
+        }.disabled(f.trial != nil)
+    }
+    @ViewBuilder private func card(_ d: DisplayModesInfo) -> some View {
+        SettingsGroup(d.name) {
+            SettingsRow("Now") { Text(d.current.map { "\($0.resolution)\($0.isHiDPI ? " HiDPI" : "")  \($0.rate)" } ?? "Unknown").foregroundStyle(.secondary) }
+            let fav = f.favourites[d.uuid] ?? []
+            let favs = d.groups.filter { $0.modes.contains { fav.contains($0.key) } }
+            ForEach(favs) { row($0, d) }
+            DisclosureGroup("All \(d.groups.count) sizes", isExpanded: Binding(get: { expanded.contains(d.id) }, set: { if $0 { expanded.insert(d.id) } else { expanded.remove(d.id) } })) {
+                VStack(spacing: 6) { ForEach(d.groups) { row($0, d) } }.padding(.top, 6)
+            }
+            Divider()
+            HStack {
+                Button("Make Main") { f.makeMain(d.id) }.disabled(d.isMain || d.mirrorOf != kCGNullDirectDisplay)
+                if d.mirrorOf != kCGNullDirectDisplay, f.virtualFor != d.id { Button("Stop Mirroring") { f.mirror(d.id, of: nil) } }
+                else if f.displays.count > 1, f.virtualFor != d.id {
+                    Menu("Mirror…") { ForEach(f.displays.filter { $0.id != d.id }) { o in Button("Show \(o.name) here") { f.mirror(d.id, of: o.id) } } }.fixedSize()
+                }
+                Menu("Rotate") { ForEach([0, 90, 180, 270], id: \.self) { a in Button("\(a)°") { f.rotate(a, d.id) }.disabled(a == d.rotation) } }.fixedSize().disabled(!d.canRotate)
+                    .help(d.canRotate ? "" : "macOS does not offer rotation for this display")
+                if f.virtualFor == d.id { Button("Stop Virtual HiDPI") { f.removeVirtual() } }
+                else if let n = d.native, f.virtualFor == nil, d.mirrorOf == kCGNullDirectDisplay, !d.groups.contains(where: { $0.hiDPI && $0.width >= n.pixelWidth * 2 / 3 }) {
+                    Menu("HiDPI for This Display…") {
+                        ForEach([1.0, 0.75, 0.5], id: \.self) { k in
+                            let w = Int(Double(n.pixelWidth) * k) & ~1, h = Int(Double(n.pixelHeight) * k) & ~1
+                            Button(String("Like \(w) × \(h)")) { f.startVirtual(d, width: w, height: h) }
+                        }
+                    }.fixedSize()
+                }
+            }
+        }
+    }
+    private func row(_ g: ModeGroup, _ d: DisplayModesInfo) -> some View {
+        let active = d.current.map { $0.width == g.width && $0.height == g.height && $0.isHiDPI == g.hiDPI } ?? false
+        let best = g.best(near: d.current?.hz ?? 60)
+        return HStack {
+            Image(systemName: active ? "checkmark" : "").frame(width: 16).accessibilityHidden(!active)
+            Text(verbatim: "\(g.width) × \(g.height)").monospacedDigit()
+            if g.hiDPI { Text("HiDPI").font(.caption2).padding(.horizontal, 5).padding(.vertical, 1).background(Color.accentColor.opacity(0.2), in: .capsule) }
+            Spacer()
+            if g.modes.count > 1 {
+                Menu(active ? d.current?.rate ?? "Rate" : best?.rate ?? "Rate") { ForEach(g.modes) { m in Button(m.rate) { f.apply(m, on: d.id) } } }.fixedSize().controlSize(.small)
+            } else { Text(best?.rate ?? "").font(.caption).foregroundStyle(.secondary) }
+            Button("Use") { if let best { f.apply(best, on: d.id) } }.controlSize(.small).disabled(active)
+            if let best {
+                let on = g.modes.contains { f.favourites[d.uuid]?.contains($0.key) == true }
+                Button { if on { g.modes.filter { f.favourites[d.uuid]?.contains($0.key) == true }.forEach { f.toggleFavourite($0, d.uuid) } } else { f.toggleFavourite(best, d.uuid) } }
+                    label: { Image(systemName: on ? "star.fill" : "star") }.buttonStyle(.plain).foregroundStyle(on ? .yellow : .secondary)
+                    .accessibilityLabel(on ? "Remove from favourites" : "Add to favourites")
+            }
+        }
+    }
+}
