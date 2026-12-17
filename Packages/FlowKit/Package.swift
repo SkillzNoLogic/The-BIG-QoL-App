@@ -7,7 +7,7 @@ let package = Package(
     products: [.library(name: "FlowKit", targets: ["FlowKit"])],
     dependencies: [.package(path: "../QoLCore")],
     targets: [
-        .target(name: "FlowKit", dependencies: ["QoLCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
-        .testTarget(name: "FlowKitTests", dependencies: ["FlowKit"], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .target(name: "FlowKit", dependencies: ["QoLCore"], swiftSettings: [.swiftLanguageMode(.v5), .enableUpcomingFeature("BareSlashRegexLiterals")]),
+        .testTarget(name: "FlowKitTests", dependencies: ["FlowKit"], swiftSettings: [.swiftLanguageMode(.v5), .enableUpcomingFeature("BareSlashRegexLiterals")]),
     ]
 )

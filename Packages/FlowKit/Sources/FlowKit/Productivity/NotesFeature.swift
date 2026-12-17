@@ -1,0 +1,242 @@
+import AppKit
+import SwiftUI
+import QoLCore
+
+@MainActor final class NotesFeature: Feature {
+    @Setting("notes.folder") var folder = ""
+    @Setting("notes.links") var links: [String: NoteSync.Link] = [:]
+    @Published private(set) var notes: [NoteFile] = []
+    @Published var current: NoteFile?
+    @Published var text = "" { didSet { if !loading, text != oldValue { scheduleSave() } } }
+    @Published var query = "" { didSet { if query != oldValue { reload() } } }
+    @Published private(set) var syncing = false
+    @Published private(set) var message: String?
+    private var loading = false, dirty = false, known: Date?
+    private var saveWork: DispatchWorkItem?, watcher: DispatchSourceFileSystemObject?, searchTask: Task<Void, Never>?
+    private let panel = PanelHost(closesOnBlur: false)
+    var directory: URL { folder.isEmpty ? Settings.supportDirectory.appendingPathComponent("Notes", isDirectory: true) : URL(fileURLWithPath: folder, isDirectory: true) }
+
+    init() {
+        super.init(FeatureInfo(id: "notes", title: "Quick Notes", summary: "A small notes window backed by Markdown files. Can exchange notes with a “BigQoL” folder in Apple Notes when you press Sync.", icon: "note.text", category: .productivity, keywords: ["markdown", "apple notes", "memo"],
+            limitations: "Apple Notes has no live sync interface, so syncing happens only when you ask. Text, headings, lists and links are kept; images, tables, drawings and locked notes are not. Deleting a note on one side leaves the other side alone."))
+        panel.onClose = { [weak self] in self?.saveNow() }
+    }
+    override func start() throws { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true); watch(); reload() }
+    override func stop() { panel.close(); saveNow(); watcher?.cancel(); watcher = nil; searchTask?.cancel(); notes = []; current = nil; loading = true; text = ""; loading = false }
+
+    private func watch() {
+        watcher?.cancel(); watcher = nil
+        let fd = Darwin.open(directory.path, O_EVTONLY); guard fd >= 0 else { return }
+        let s = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
+        s.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.reload(); self?.reloadCurrentIfChanged() } }
+        s.setCancelHandler { Darwin.close(fd) }; s.resume(); watcher = s
+    }
+    func reload() {
+        let d = directory, q = query
+        searchTask?.cancel()
+        searchTask = Task { [weak self] in
+            let n = await Task.detached { NoteStore.search(d, q, recursive: false) }.value
+            guard !Task.isCancelled else { return }; self?.notes = n
+        }
+    }
+    func open(_ n: NoteFile) {
+        saveNow()
+        guard let t = try? String(contentsOf: n.url, encoding: .utf8) else { message = "“\(n.title)” could not be read"; return }
+        loading = true; current = n; text = t; known = NoteStore.modified(n.url); loading = false; dirty = false
+    }
+    private func reloadCurrentIfChanged() {
+        guard let c = current, !dirty, let m = NoteStore.modified(c.url), m != known, let t = try? String(contentsOf: c.url, encoding: .utf8), t != text else { return }
+        loading = true; text = t; known = m; loading = false
+    }
+    func new(_ initial: String = "") { saveNow(); loading = true; current = nil; text = initial; known = nil; loading = false; dirty = !initial.isEmpty; if dirty { saveNow() } }
+    private func scheduleSave() {
+        dirty = true; saveWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.saveNow() }
+        saveWork = w; DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: w)
+    }
+    func saveNow() {
+        saveWork?.cancel(); saveWork = nil
+        guard dirty else { return }; dirty = false
+        guard current != nil || !text.trimmed.isEmpty else { return }
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let u = current?.url ?? NoteStore.unique(NoteStore.title(of: text), in: directory)
+            switch try NoteStore.save(text, to: u, known: known) {
+            case .saved(let s): known = NoteStore.modified(s); if current == nil { current = NoteFile(url: s, title: s.deletingPathExtension().lastPathComponent, preview: "", modified: Date()) }
+            case .conflict(let c): message = "Another app changed this note. Your text is in “\(c.lastPathComponent)”."; current = NoteFile(url: c, title: c.deletingPathExtension().lastPathComponent, preview: "", modified: Date()); known = NoteStore.modified(c)
+            }
+            reload()
+        } catch { dirty = true; message = error.localizedDescription }
+    }
+    func capture(_ s: String) {
+        do { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true); let u = NoteStore.unique(NoteStore.title(of: s), in: directory); try s.write(to: u, atomically: true, encoding: .utf8); reload(); Toast.show("Note saved", icon: "note.text") } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") }
+    }
+    func rename(_ n: NoteFile) {
+        guard let t = askText("Rename Note", value: n.title)?.trimmed, !t.isEmpty else { return }
+        saveNow()
+        let to = NoteStore.unique(NoteStore.safeName(t), in: directory, ext: n.url.pathExtension, except: n.url)
+        do {
+            try FileManager.default.moveItem(at: n.url, to: to)
+            if let l = links.removeValue(forKey: n.url.lastPathComponent) { links[to.lastPathComponent] = l }
+            if current?.url == n.url { current = NoteFile(url: to, title: to.deletingPathExtension().lastPathComponent, preview: n.preview, modified: n.modified); known = NoteStore.modified(to) }
+        } catch { message = error.localizedDescription }
+        reload()
+    }
+    func trash(_ n: NoteFile) {
+        if current?.url == n.url { dirty = false; saveWork?.cancel(); loading = true; current = nil; text = ""; loading = false }
+        if let e = SafeFiles.trash([n.url]).failed.first { message = e.1 }
+        reload()
+    }
+
+    func syncAppleNotes() {
+        guard !syncing else { return }
+        saveNow(); syncing = true; message = nil
+        Task {
+            defer { syncing = false }
+            do {
+                let remote = try await AppleNotes.fetch(), dir = directory
+                let files = NoteStore.list(dir)
+                let local = files.compactMap { f in (try? String(contentsOf: f.url, encoding: .utf8)).map { NoteSync.Local(file: f.url.lastPathComponent, text: $0) } }
+                let text = Dictionary(local.map { ($0.file, $0.text) }, uniquingKeysWith: { a, _ in a }), byID = Dictionary(remote.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                var n = 0
+                @MainActor func link(_ f: String, _ t: String, _ r: NoteSync.Remote) { links[f] = .init(id: r.id, localHash: NoteSync.hash(t), remoteModified: r.modified) }
+                for step in NoteSync.plan(local: local, remote: remote, links: links) {
+                    switch step {
+                    case .createRemote(let f): link(f, text[f]!, try await AppleNotes.create(MarkdownHTML.html(text[f]!))); n += 1
+                    case .updateRemote(let f, let id): link(f, text[f]!, try await AppleNotes.update(id, MarkdownHTML.html(text[f]!))); n += 1
+                    case .updateLocal(let f, let id): let t = MarkdownHTML.markdown(byID[id]!.body); try t.write(to: dir.appendingPathComponent(f), atomically: true, encoding: .utf8); link(f, t, byID[id]!); n += 1
+                    case .createLocal(let id):
+                        let r = byID[id]!, t = MarkdownHTML.markdown(r.body), u = NoteStore.unique(NoteStore.safeName(r.name), in: dir)
+                        try t.write(to: u, atomically: true, encoding: .utf8); link(u.lastPathComponent, t, r); n += 1
+                    case .conflict(let f, let id):
+                        // Both changed: the Notes version arrives as a separate file, ours stays linked and is sent.
+                        let r = byID[id]!, u = NoteStore.unique(NoteStore.safeName(r.name + " (from Notes)"), in: dir)
+                        let t = MarkdownHTML.markdown(r.body); try t.write(to: u, atomically: true, encoding: .utf8)
+                        link(f, text[f]!, try await AppleNotes.update(id, MarkdownHTML.html(text[f]!)))
+                        link(u.lastPathComponent, t, try await AppleNotes.create(MarkdownHTML.html(t))); n += 1
+                    case .unlink(let f): links[f] = .init(id: "deleted-in-notes", localHash: 0, remoteModified: 0)
+                    }
+                }
+                message = n == 0 ? "Already up to date" : "Synced \(n) note\(n == 1 ? "" : "s")"; reload(); reloadCurrentIfChanged()
+            } catch { message = error.localizedDescription }
+        }
+    }
+    func show() { if panel.isOpen { panel.close(); return }; panel.show(CGSize(width: 700, height: 440)) { NotesPanel(f: self, close: { [weak self] in self?.panel.close() }) } }
+    override var commands: [QoLCommand] {
+        [QoLCommand(id: "notes.show", title: "Show Notes", icon: "note.text") { [weak self] in self?.show() },
+         QoLCommand(id: "notes.new", title: "New Note", icon: "square.and.pencil") { [weak self] in guard let self else { return }; self.new(); self.panel.close(); self.show() },
+         QoLCommand(id: "notes.from-selection", title: "Save Selected Text as Note", icon: "text.badge.plus") { [weak self] in Task { if let s = await TextBridge.selection() { self?.capture(s) } else { Toast.show("Select some text first", icon: "text.cursor") } } },
+         QoLCommand(id: "notes.sync", title: "Sync Notes With Apple Notes", icon: "arrow.triangle.2.circlepath") { [weak self] in self?.syncAppleNotes() }]
+    }
+    override var notchWidgets: [NotchWidget] { [NotchWidget(id: "notes.quick", title: "Notes", icon: "note.text", size: .medium) { NotesWidget(f: self) }] }
+    override var settingsView: AnyView? { AnyView(NotesSettings(f: self)) }
+    func chooseFolder() { if let u = pickFiles(folders: true, multiple: false).first { saveNow(); folder = u.path; links = [:]; current = nil; if isRunning { watch(); reload() } } }
+}
+
+struct NotesPanel: View {
+    @ObservedObject var f: NotesFeature; let close: () -> Void
+    @FocusState private var editing: Bool
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                HStack { TextField("Search", text: $f.query).textFieldStyle(.roundedBorder); Button { f.new(); editing = true } label: { Image(systemName: "square.and.pencil") }.accessibilityLabel("New note") }.padding(10)
+                if f.notes.isEmpty { EmptyState(f.query.isEmpty ? "No notes yet" : "Nothing found", "note.text") }
+                else {
+                    ScrollView { LazyVStack(spacing: 2) { ForEach(f.notes) { n in
+                        VStack(alignment: .leading, spacing: 1) { Text(n.title).lineLimit(1); Text(n.preview.isEmpty ? Dates.ago(n.modified) : n.preview).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).padding(.vertical, 5).background(f.current?.url == n.url ? Color.accentColor.opacity(0.25) : .clear, in: .rect(cornerRadius: 6)).contentShape(.rect)
+                            .onTapGesture { f.open(n) }.accessibilityAddTraits(.isButton)
+                            .contextMenu { Button("Rename…") { f.rename(n) }; Button("Show in Finder") { LauncherSources.reveal(n.url.path) }; Button("Move to Trash") { f.trash(n) } }
+                    } }.padding(6) }
+                }
+                Divider()
+                HStack { Button("Sync with Apple Notes") { f.syncAppleNotes() }.disabled(f.syncing).controlSize(.small); if f.syncing { ProgressView().controlSize(.mini) } }.padding(8)
+            }.frame(width: 220)
+            Divider()
+            VStack(spacing: 0) {
+                HStack { Text(f.current?.title ?? "New note").font(.headline).lineLimit(1); Spacer(); Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction) }.padding(10)
+                TextEditor(text: $f.text).font(.system(size: 13)).scrollContentBackground(.hidden).padding(.horizontal, 8).focused($editing)
+                if let m = f.message { Text(m).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(8) }
+            }
+        }.onAppear { editing = true }
+    }
+}
+struct NotesWidget: View {
+    @ObservedObject var f: NotesFeature
+    @State private var t = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            TextField("New note", text: $t).textFieldStyle(.roundedBorder).onSubmit { if !t.trimmed.isEmpty { f.capture(t); t = "" } }
+            if f.notes.isEmpty { Text("No notes yet").font(.caption).foregroundStyle(.secondary) }
+            ForEach(f.notes.prefix(3)) { n in Button { f.open(n); if !f.query.isEmpty { f.query = "" }; f.show() } label: { Label(n.title, systemImage: "note.text").font(.caption).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading) }.buttonStyle(.plain) }
+            Spacer(minLength: 0)
+        }.padding(6)
+    }
+}
+struct NotesSettings: View {
+    @ObservedObject var f: NotesFeature
+    var body: some View {
+        SettingsGroup("Storage", footer: "Notes are ordinary Markdown files. Choose a folder in iCloud Drive to have them on your other devices.") {
+            SettingsRow("Folder", detail: f.directory.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { HStack { Button("Choose…") { f.chooseFolder() }; Button("Open") { NSWorkspace.shared.open(f.directory) } } }
+            SettingsRow("Apple Notes", detail: f.message ?? "Uses a folder named “BigQoL” in your default account.") { Button("Sync Now") { f.syncAppleNotes() }.disabled(!f.isRunning || f.syncing) }
+        }
+    }
+}
+
+@MainActor final class ObsidianFeature: Feature {
+    @Setting("obsidian.vault") var vault = ""
+    @Setting("obsidian.timestamp") var timestamp = true
+    @Published var query = ""
+    @Published private(set) var results: [NoteFile] = []
+    private let panel = PanelHost()
+    private var task: Task<Void, Never>?
+    init() { super.init(FeatureInfo(id: "obsidian", title: "Obsidian", summary: "Adds quick thoughts to today's daily note and searches your vault. Works directly on the vault's files.", icon: "diamond", category: .integrations, keywords: ["vault", "daily note", "markdown"], limitations: "Opening notes needs the Obsidian app. Templater syntax in daily-note templates is not evaluated.")) }
+    override func stop() { task?.cancel(); panel.close(); results = [] }
+    private var root: URL? { vault.isEmpty ? nil : URL(fileURLWithPath: vault, isDirectory: true) }
+    func capture(_ s: String) {
+        guard let root else { Toast.show("Choose your vault in the Obsidian settings", icon: "diamond"); return }
+        let t = timestamp ? "- \(Obsidian.format("HH:mm", Date())) \(s)" : "- \(s)"
+        do { let d = Obsidian.dailyNote(root); try Obsidian.append(t, to: d.url, template: d.template); Toast.show("Added to \(d.url.deletingPathExtension().lastPathComponent)", icon: "diamond") } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") }
+    }
+    func openDaily() {
+        guard let root else { Toast.show("Choose your vault in the Obsidian settings", icon: "diamond"); return }
+        do { let d = Obsidian.dailyNote(root); try Obsidian.append("", to: d.url, template: d.template); open(d.url) } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") }
+    }
+    func open(_ u: URL) { if let root, let l = Obsidian.link(root, u), !NSWorkspace.shared.open(l) { NSWorkspace.shared.open(u) }; panel.close() }
+    func search() {
+        task?.cancel(); guard let root else { return }; let q = query
+        task = Task { try? await Task.sleep(for: .milliseconds(200)); guard !Task.isCancelled else { return }
+            let work = Task.detached { NoteStore.search(root, q, recursive: true) }
+            let r = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            if !Task.isCancelled { results = r } }
+    }
+    private func quick() { if let t = askText("Add to Daily Note", button: "Add")?.trimmed, !t.isEmpty { capture(t) } }
+    override var commands: [QoLCommand] {
+        [QoLCommand(id: "obsidian.capture", title: "Add to Obsidian Daily Note", icon: "diamond") { [weak self] in self?.quick() },
+         QoLCommand(id: "obsidian.daily", title: "Open Obsidian Daily Note", icon: "calendar") { [weak self] in self?.openDaily() },
+         QoLCommand(id: "obsidian.search", title: "Search Obsidian Vault", icon: "magnifyingglass") { [weak self] in guard let self else { return }; self.query = ""; self.results = []; self.panel.show(CGSize(width: 520, height: 380)) { VaultSearch(f: self) } }]
+    }
+    override var settingsView: AnyView? { AnyView(ObsidianSettings(f: self)) }
+}
+struct VaultSearch: View {
+    @ObservedObject var f: ObsidianFeature
+    @FocusState private var focus: Bool
+    var body: some View {
+        VStack(spacing: 0) {
+            TextField("Search vault", text: $f.query).textFieldStyle(.plain).font(.title3).padding(14).focused($focus).onChange(of: f.query) { f.search() }.onSubmit { if let r = f.results.first { f.open(r.url) } }
+            Divider()
+            if f.results.isEmpty { EmptyState(f.vault.isEmpty ? "Choose your vault in settings first" : f.query.isEmpty ? "Type to search titles and text" : "Nothing found", "diamond") }
+            else { List(f.results) { r in Button { f.open(r.url) } label: { VStack(alignment: .leading) { Text(r.title); Text(r.preview).font(.caption).foregroundStyle(.secondary).lineLimit(1) } }.buttonStyle(.plain) }.scrollContentBackground(.hidden) }
+        }.onAppear { focus = true }
+    }
+}
+struct ObsidianSettings: View {
+    @ObservedObject var f: ObsidianFeature
+    var body: some View {
+        SettingsGroup(footer: "The folder, date format and template of Obsidian's Daily Notes plugin are used.") {
+            SettingsRow("Vault", detail: f.vault.isEmpty ? "Not chosen" : f.vault.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { Button("Choose…") { if let u = pickFiles(folders: true, multiple: false).first { f.vault = u.path } } }
+            if !f.vault.isEmpty, !FileManager.default.fileExists(atPath: f.vault + "/.obsidian") { ErrorLine("This folder has no .obsidian folder, so it may not be a vault.") }
+            Toggle("Put the time in front of captured lines", isOn: $f.timestamp)
+        }
+    }
+}

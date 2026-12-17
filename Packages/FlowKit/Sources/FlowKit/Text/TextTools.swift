@@ -1,0 +1,193 @@
+import AppKit
+import SwiftUI
+import CryptoKit
+import QoLCore
+
+enum TextTool: String, CaseIterable, Identifiable {
+    case upper = "UPPERCASE", lower = "lowercase", title = "Title Case", sentence = "Sentence case", camel = "camelCase", snake = "snake_case", kebab = "kebab-case"
+    case jsonFormat = "Format JSON", jsonMinify = "Minify JSON", base64Encode = "Base64 Encode", base64Decode = "Base64 Decode", urlEncode = "URL Encode", urlDecode = "URL Decode"
+    case htmlEscape = "Escape HTML", jwt = "Decode JWT", hash = "Hashes", sort = "Sort Lines", unique = "Remove Duplicate Lines", reverse = "Reverse Lines", trim = "Trim Lines", count = "Count Words"
+    case timestamp = "Unix Time", uuid = "New UUID", lorem = "Lorem Ipsum"
+    var id: String { rawValue }
+    var needsInput: Bool { self != .uuid && self != .lorem }
+
+    func run(_ s: String) throws -> String {
+        func lines() -> [String] { s.components(separatedBy: "\n") }
+        switch self {
+        case .upper: return s.uppercased()
+        case .lower: return s.lowercased()
+        case .title: return s.lowercased().capitalized
+        case .sentence:
+            var start = true
+            return String(s.lowercased().flatMap { c -> [Character] in
+                defer { if c.isLetter || c.isNumber { start = false } else if ".!?\n".contains(c) { start = true } }
+                return start && c.isLetter ? Array(String(c).uppercased()) : [c]
+            })
+        case .camel: let w = Self.words(s); return (w.first ?? "") + w.dropFirst().map(\.capitalized).joined()
+        case .snake: return Self.words(s).joined(separator: "_")
+        case .kebab: return Self.words(s).joined(separator: "-")
+        case .jsonFormat, .jsonMinify:
+            let o: Any
+            do { o = try JSONSerialization.jsonObject(with: Data(s.utf8), options: .fragmentsAllowed) }
+            catch { throw FeatureError("Not valid JSON. \((error as NSError).userInfo[NSDebugDescriptionErrorKey] as? String ?? "")") }
+            // Numbers are re-encoded by Foundation, which would turn 1.10 into 1.1; formatting only touches whitespace instead.
+            _ = o; return Self.reformat(s, minify: self == .jsonMinify)
+        case .base64Encode: return Data(s.utf8).base64EncodedString()
+        case .base64Decode:
+            guard let d = Self.base64(s) else { throw FeatureError("Not valid Base64") }
+            guard let t = String(data: d, encoding: .utf8) else { throw FeatureError("Decodes to \(d.count) bytes which are not text") }
+            return t
+        case .urlEncode:
+            var ok = CharacterSet.alphanumerics.intersection(CharacterSet(charactersIn: "\u{0}"..."\u{7f}")); ok.insert(charactersIn: "-._~")
+            return s.addingPercentEncoding(withAllowedCharacters: ok) ?? s
+        case .urlDecode: guard let t = s.replacingOccurrences(of: "+", with: " ").removingPercentEncoding else { throw FeatureError("Not valid URL encoding") }; return t
+        case .htmlEscape: return s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
+        case .jwt: return try Self.decodeJWT(s)
+        case .hash:
+            let d = Data(s.utf8); func hex<D: Sequence>(_ x: D) -> String where D.Element == UInt8 { x.map { String(format: "%02x", $0) }.joined() }
+            return "MD5      \(hex(Insecure.MD5.hash(data: d)))\nSHA-1    \(hex(Insecure.SHA1.hash(data: d)))\nSHA-256  \(hex(SHA256.hash(data: d)))\nSHA-512  \(hex(SHA512.hash(data: d)))"
+        case .sort: return lines().sorted { $0.localizedStandardCompare($1) == .orderedAscending }.joined(separator: "\n")
+        case .unique: var seen = Set<String>(); return lines().filter { seen.insert($0).inserted }.joined(separator: "\n")
+        case .reverse: return lines().reversed().joined(separator: "\n")
+        case .trim: return lines().map(\.trimmed).joined(separator: "\n")
+        case .count:
+            var words = 0; s.enumerateSubstrings(in: s.startIndex..., options: [.byWords, .substringNotRequired]) { _, _, _, _ in words += 1 }
+            let mins = Double(words) / 230
+            return "\(words) words\n\(s.count) characters\n\(s.filter { !$0.isWhitespace }.count) without spaces\n\(s.isEmpty ? 0 : lines().count) lines\n\(max(words > 0 ? 1 : 0, Int(mins.rounded(.up)))) min to read"
+        case .timestamp:
+            let t = s.trimmed
+            if let n = Double(t) { let d = Date(timeIntervalSince1970: abs(n) > 1e11 ? n / 1000 : n); return "\(d.formatted(.iso8601))\n\(d.formatted(date: .complete, time: .complete))" }
+            guard let d = t.isEmpty ? Date() : Dates.iso(t) ?? DateCalculator.date(t) else { throw FeatureError("Enter Unix seconds, milliseconds or a date") }
+            return "\(Int(d.timeIntervalSince1970))"
+        case .uuid: return UUID().uuidString
+        case .lorem: return Self.lorem(paragraphs: max(1, min(50, Int(s.trimmed) ?? 2)))
+        }
+    }
+    static func words(_ s: String) -> [String] {
+        var out: [String] = [], cur = "", prev: Character?
+        let c = Array(s)
+        for (i, ch) in c.enumerated() {
+            if !(ch.isLetter || ch.isNumber) { if !cur.isEmpty { out.append(cur); cur = "" } }
+            else {
+                // fooBar → foo bar; HTTPServer → http server
+                let nextLower = i + 1 < c.count && c[i + 1].isLowercase
+                if ch.isUppercase, let p = prev, !cur.isEmpty, p.isLowercase || p.isNumber || (p.isUppercase && nextLower) { out.append(cur); cur = "" }
+                cur.append(contentsOf: ch.lowercased())
+            }
+            prev = ch
+        }
+        if !cur.isEmpty { out.append(cur) }
+        return out
+    }
+    /// Input has been validated. Changes whitespace outside strings only, so numbers, key order and duplicates survive.
+    static func reformat(_ s: String, minify: Bool) -> String {
+        var out = "", depth = 0, inString = false, escaped = false
+        let c = Array(s); var i = 0
+        func nl() { out += "\n" + String(repeating: "  ", count: depth) }
+        while i < c.count {
+            let ch = c[i]; i += 1
+            if inString { out.append(ch); if escaped { escaped = false } else if ch == "\\" { escaped = true } else if ch == "\"" { inString = false }; continue }
+            if ch.isWhitespace { continue }
+            switch ch {
+            case "\"": inString = true; out.append(ch)
+            case "{", "[":
+                out.append(ch)
+                var j = i; while j < c.count, c[j].isWhitespace { j += 1 }
+                if j < c.count, c[j] == "}" || c[j] == "]" { out.append(c[j]); i = j + 1 } else { depth += 1; if !minify { nl() } }
+            case "}", "]": depth = max(0, depth - 1); if !minify { nl() }; out.append(ch)
+            case ",": out.append(ch); if !minify { nl() }
+            case ":": out += minify ? ":" : ": "
+            default: out.append(ch)
+            }
+        }
+        return out
+    }
+    static func base64(_ s: String) -> Data? {
+        var t = s.filter { !$0.isWhitespace }.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while t.hasSuffix("=") { t.removeLast() }
+        guard !t.isEmpty, t.count % 4 != 1 else { return nil }
+        return Data(base64Encoded: t + String(repeating: "=", count: (4 - t.count % 4) % 4))
+    }
+    static func decodeJWT(_ s: String) throws -> String {
+        var t = s.trimmed; if t.lowercased().hasPrefix("bearer ") { t = String(t.dropFirst(7)) }
+        let p = t.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        guard p.count == 3, let h = base64(p[0]).flatMap({ try? JSONValue(data: $0) }), let b = base64(p[1]).flatMap({ try? JSONValue(data: $0) }), h.object != nil else { throw FeatureError("Not a JSON Web Token") }
+        var out = "Header\n\(h.pretty)\n\nPayload\n\(b.pretty)"
+        for (k, n) in [("iat", "Issued"), ("nbf", "Valid from"), ("exp", "Expires")] { if let v = b[k]?.double { let d = Date(timeIntervalSince1970: v); out += "\n\n\(n): \(d.formatted(date: .abbreviated, time: .standard))\(k == "exp" && d < Date() ? " (expired)" : "")" } }
+        return out + "\n\nThe signature is not checked."
+    }
+    static func lorem(paragraphs: Int) -> String {
+        let w = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua enim ad minim veniam quis nostrud exercitation ullamco laboris nisi aliquip ex ea commodo consequat duis aute irure in reprehenderit voluptate velit esse cillum fugiat nulla pariatur excepteur sint occaecat cupidatat non proident sunt culpa qui officia deserunt mollit anim id est laborum".split(separator: " ").map(String.init)
+        return (0..<paragraphs).map { p in
+            (0..<Int.random(in: 4...6)).map { i in
+                let first = p == 0 && i == 0
+                var x = first ? Array(w.prefix(8)) : (0..<Int.random(in: 7...14)).map { _ in w.randomElement()! }
+                x[0] = x[0].capitalized; if first { x[4] += "," }
+                return x.joined(separator: " ") + "."
+            }.joined(separator: " ")
+        }.joined(separator: "\n\n")
+    }
+}
+
+@MainActor final class TextToolsFeature: Feature {
+    private let panel = PanelHost(closesOnBlur: false)
+    @Published var tool = TextTool.jsonFormat
+    @Published var input = ""
+    init() {
+        super.init(FeatureInfo(id: "text-tools", title: "Text Tools", summary: "Change case, format JSON, encode, decode, hash, sort and count text. Works offline.", icon: "wrench.and.screwdriver", category: .productivity,
+                               keywords: ["devly", "json", "base64", "jwt", "uuid", "case", "developer"], limitations: "Changing selected text directly needs Accessibility access."))
+    }
+    override func stop() { panel.close() }
+    func open(_ t: TextTool? = nil) { if let t { tool = t }; panel.show(CGSize(width: 780, height: 480)) { TextToolsPanel(f: self, close: { [weak self] in self?.panel.close() }) } }
+    func apply(_ t: TextTool) {
+        Task {
+            guard let s = await TextBridge.selection() else { Toast.show("Select some text first", icon: "text.cursor"); return }
+            do { await TextBridge.insert(try t.run(s)) } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") }
+        }
+    }
+    override var commands: [QoLCommand] {
+        [QoLCommand(id: "text-tools.open", title: "Text Tools", icon: "wrench.and.screwdriver", keywords: ["json", "base64", "hash", "jwt"]) { [weak self] in self?.open() },
+         QoLCommand(id: "text-tools.copy-uuid", title: "Copy New UUID", icon: "number") { LauncherSources.copy(UUID().uuidString, "UUID copied") }]
+        + [(TextTool.upper, "uppercase"), (.lower, "lowercase"), (.title, "title-case"), (.sentence, "sentence-case"), (.jsonFormat, "format-json"), (.sort, "sort-lines")].map { t, id in
+            QoLCommand(id: "text-tools.\(id)", title: "Selected Text: \(t.rawValue)", icon: "textformat") { [weak self] in self?.apply(t) }
+        }
+    }
+}
+struct TextToolsPanel: View {
+    @ObservedObject var f: TextToolsFeature; let close: () -> Void
+    var body: some View {
+        let result = Result { try f.tool.run(f.input) }
+        HStack(spacing: 0) {
+            ScrollView { VStack(spacing: 1) { ForEach(TextTool.allCases) { t in
+                Button { f.tool = t } label: { Text(t.rawValue).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).padding(.vertical, 4).foregroundStyle(t == f.tool ? .white : .primary).background(t == f.tool ? Color.accentColor : .clear, in: .rect(cornerRadius: 6)).contentShape(.rect) }
+                    .buttonStyle(.plain).accessibilityAddTraits(t == f.tool ? .isSelected : [])
+            } }.padding(8) }.frame(width: 190)
+            Divider()
+            VStack(alignment: .leading, spacing: 8) {
+                HStack { Text(f.tool == .lorem ? "Number of paragraphs" : "Input").font(.headline); Spacer()
+                    Button("Paste") { f.input = NSPasteboard.general.string(forType: .string) ?? "" }
+                    Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction) }
+                editor($f.input)
+                HStack { Text("Result").font(.headline); Spacer(); if case .success(let s) = result { Button("Use as Input") { f.input = s }; Button("Copy") { LauncherSources.copy(s) } } }
+                switch result {
+                case .success(let s): ScrollView { Text(s).font(.system(size: 12, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(8) }.frame(maxHeight: .infinity).background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
+                case .failure(let e): Group { if f.input.isEmpty { Color.clear } else { ErrorLine(e.localizedDescription) } }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+            }.padding(14)
+        }
+    }
+    private func editor(_ t: Binding<String>) -> some View { TextEditor(text: t).font(.system(size: 12, design: .monospaced)).scrollContentBackground(.hidden).padding(6).background(.background.opacity(0.6), in: .rect(cornerRadius: 8)).frame(maxHeight: .infinity) }
+}
+
+@MainActor final class PastePlainFeature: Feature {
+    init() { super.init(FeatureInfo(id: "paste-plain", title: "Paste as Plain Text", summary: "Pastes the clipboard without fonts, colours or links. Give it a shortcut of your choice.", icon: "doc.plaintext", category: .productivity, permissions: [.accessibility], keywords: ["format", "style"])) }
+    override var commands: [QoLCommand] {
+        [QoLCommand(id: "paste-plain.paste", title: "Paste as Plain Text", icon: "doc.plaintext") {
+            guard let s = NSPasteboard.general.string(forType: .string), !s.isEmpty else { Toast.show("The clipboard has no text", icon: "doc.on.clipboard"); return }
+            Task { await TextBridge.insert(s) }
+        }, QoLCommand(id: "paste-plain.clean", title: "Remove Formatting From Clipboard", icon: "eraser") {
+            guard let s = NSPasteboard.general.string(forType: .string), !s.isEmpty else { return }
+            LauncherSources.copy(s, "Formatting removed")
+        }]
+    }
+}
