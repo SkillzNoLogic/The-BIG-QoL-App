@@ -1,0 +1,9 @@
+.build/
+build/
+dist/
+*.xcodeproj
+.DS_Store
+.swiftpm/
+DerivedData/
+*.p12
+.env
