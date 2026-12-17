@@ -103,7 +103,7 @@ struct Badges: View {
     let info: FeatureInfo
     var body: some View {
         if info.maturity != .stable { tag(info.maturity.rawValue, .secondary) }
-        if info.risk == .caution { tag("Changes system settings", .orange) }
+        if info.risk == .caution { tag("Use with care", .orange) }
         if info.risk == .dangerous { tag("Lowers security", .red) }
     }
     private func tag(_ s: String, _ c: Color) -> some View {

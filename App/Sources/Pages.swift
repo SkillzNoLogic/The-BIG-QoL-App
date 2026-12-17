@@ -42,9 +42,9 @@ struct PermissionsView: View {
     var body: some View {
         ScrollView {
             SettingsGroup(footer: "Nothing is asked for until you need it. If a permission looks granted here but a feature still fails, remove the app from the list in System Settings and add it again.") {
-                ForEach(Permission.allCases) { p in
+                ForEach(Permission.allCases.filter { p in registry.features.contains { $0.info.permissions.contains(p) } }) { p in
                     let users = registry.features.filter { $0.info.permissions.contains(p) }
-                    SettingsRow(p.title, detail: users.isEmpty ? "Not required by any feature" : "Used by \(users.prefix(4).map(\.info.title).joined(separator: ", "))\(users.count > 4 ? " and \(users.count - 4) more" : "")") {
+                    SettingsRow(p.title, detail: "Used by \(users.prefix(4).map(\.info.title).joined(separator: ", "))\(users.count > 4 ? " and \(users.count - 4) more" : "")") {
                         if permissions.isGranted(p) { Label("Allowed", systemImage: "checkmark.circle.fill").labelStyle(.titleAndIcon).foregroundStyle(.green) }
                         else { Button("Allow…") { permissions.request(p) } }
                     }
