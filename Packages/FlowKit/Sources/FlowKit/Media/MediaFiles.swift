@@ -120,5 +120,6 @@ enum FileSize {
         return sum
     }
     /// Shrinking only pays off when the result is strictly smaller.
-    static func worthKeeping(original: Int64, result: Int64) -> Bool { result > 0 && result < original }
+    /// A copy that saves less than 5 % is clutter, not a smaller file.
+    static func worthKeeping(original: Int64, result: Int64) -> Bool { result > 0 && Double(result) <= Double(original) * 0.95 }
 }

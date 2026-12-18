@@ -175,7 +175,7 @@ final class MediaNamingTests: XCTestCase {
     }
 
     func testShrinkRule() {
-        XCTAssertTrue(FileSize.worthKeeping(original: 1000, result: 999)); XCTAssertFalse(FileSize.worthKeeping(original: 1000, result: 1000))
+        XCTAssertTrue(FileSize.worthKeeping(original: 1000, result: 950)); XCTAssertFalse(FileSize.worthKeeping(original: 1000, result: 999)); XCTAssertFalse(FileSize.worthKeeping(original: 1000, result: 1000))
         XCTAssertFalse(FileSize.worthKeeping(original: 1000, result: 2000)); XCTAssertFalse(FileSize.worthKeeping(original: 1000, result: 0))
     }
 }

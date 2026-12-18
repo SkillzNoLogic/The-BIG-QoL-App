@@ -228,7 +228,7 @@ Use test accounts or keys with a spending limit. Never paste a key into an issue
 - **Multiple displays:** connect/disconnect displays, change arrangement and main display while features are on.
 - **Sleep, lid, restart, log out:** features come back correctly; nothing stays changed after quitting.
 - **Accessibility:** VoiceOver can reach the settings; text scales; works in light and dark mode and with "Reduce motion" and "Increase contrast".
-- **Automation:** `open "qol://run/<command-id>"` and `open "qol://feature/<id>"` work.
+- **Automation:** `open "qol://run/<command-id>"` and `open "qol://feature/<id>"` work. List every id with `"/Applications/The BIG QoL App.app/Contents/MacOS/BigQoL" --list-commands`.
 
 ---
 

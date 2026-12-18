@@ -11,11 +11,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var bag = Set<AnyCancellable>()
     private var permissionPoll: Timer?
     private let registry = FeatureRegistry.shared
+    private var signalSources: [DispatchSourceSignal] = []
+    nonisolated(unsafe) private static var lockFD: Int32 = -1
+
+    /// Holds an exclusive lock on a file in the support folder for the life of the process. The system releases it if the app crashes.
+    private static func takeInstanceLock() -> Bool {
+        let path = Settings.supportDirectory.appendingPathComponent("instance.lock").path
+        let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return true } // cannot tell: do not block launching
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { close(fd); return false }
+        lockFD = fd
+        return true
+    }
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        if let id = Bundle.main.bundleIdentifier,
-           let other = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: { $0 != .current }) {
-            other.activate(); NSApp.terminate(nil); return
+        // One copy only, even when two bundles share the id or one was started from a terminal: a lock file decides.
+        guard Self.takeInstanceLock() else {
+            if let id = Bundle.main.bundleIdentifier { NSRunningApplication.runningApplications(withBundleIdentifier: id).first { $0 != .current }?.activate() }
+            exit(0)
+        }
+        // A terminate signal (kill, launchctl, a script) gets the same clean shutdown as Quit, so every feature undoes its changes.
+        for s in [SIGTERM, SIGINT, SIGHUP] {
+            signal(s, SIG_IGN)
+            let src = DispatchSource.makeSignalSource(signal: s, queue: .main)
+            // Not from inside this block: quitting waits for main-actor tasks, which cannot run while the main queue is busy here.
+            src.setEventHandler { NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0) }
+            src.resume(); signalSources.append(src)
         }
         buildMainMenu()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)

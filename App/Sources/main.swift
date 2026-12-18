@@ -20,6 +20,7 @@ MainActor.assumeIsolated {
     )
     let app = NSApplication.shared
     if arguments.contains("--list-features") { DevTools.listFeatures(); exit(0) }
+    if arguments.contains("--list-commands") { DevTools.listCommands(); exit(0) }
     if arguments.contains("--selftest") {
         app.setActivationPolicy(.prohibited)
         exit(DevTools.selfTest())

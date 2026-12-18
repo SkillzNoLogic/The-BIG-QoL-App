@@ -14,6 +14,14 @@ import QoLCore
         print("\nTotal: \(FeatureRegistry.shared.features.count)")
     }
 
+    /// Every command with its feature, for scripting `qol://run/<id>` and for testers.
+    static func listCommands() {
+        for f in FeatureRegistry.shared.features {
+            print("\(f.id)\t-\t\(f.info.title)")
+            for c in f.commands { print("\(f.id)\t\(c.id)\t\(c.title)\(c.isDestructive ? "\t[destructive]" : "")") }
+        }
+    }
+
     /// Builds every settings page, widget and command list, and checks the metadata.
     static func selfTest() -> Int32 {
         let fs = FeatureRegistry.shared.features
