@@ -4,125 +4,214 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The BIG QoL App · Tester checklist</title>
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%235b5bd6'/><path d='M18 33l9 9 19-20' stroke='white' stroke-width='7' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
 <style>
   :root {
-    --bg: #f6f6f4; --panel: #ffffff; --ink: #1c1c1e; --muted: #6b6b70; --line: #e3e3e0;
-    --pass: #1f8a4c; --fail: #c4352b; --blocked: #b7791f; --untested: #8e8e93; --accent: #3a5bd9;
+    --bg: #f4f4f7; --panel: #ffffff; --panel-2: #fafafc; --ink: #17171c; --muted: #6c6c78; --faint: #a3a3ad; --line: #e6e6ec;
+    --accent: #5b5bd6; --accent-soft: #ececfb;
+    --pass: #17a05d; --pass-soft: #e4f6ec; --fail: #dc3d43; --fail-soft: #fdeaea; --blocked: #d98a0b; --blocked-soft: #fdf3e1; --untested: #8b8b96; --untested-soft: #efeff3;
+    --shadow: 0 1px 2px rgba(20,20,40,.05), 0 4px 16px rgba(20,20,40,.05);
+    --radius: 14px;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #151517; --panel: #1f1f22; --ink: #f2f2f2; --muted: #9a9aa0; --line: #313136;
-      --pass: #3fbf74; --fail: #ef6b60; --blocked: #e0a43c; --untested: #7c7c82; --accent: #7d97ff; }
+    :root {
+      --bg: #0e0e12; --panel: #17171d; --panel-2: #1c1c23; --ink: #ededf2; --muted: #9b9ba8; --faint: #66667a; --line: #2a2a33;
+      --accent: #8b8bff; --accent-soft: #23234a;
+      --pass: #36c37c; --pass-soft: #143323; --fail: #ff6b70; --fail-soft: #3a1a1c; --blocked: #f2a93b; --blocked-soft: #3a2a12; --untested: #8b8b96; --untested-soft: #24242c;
+      --shadow: 0 1px 2px rgba(0,0,0,.4), 0 6px 20px rgba(0,0,0,.25);
+    }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
-  header { position: sticky; top: 0; z-index: 5; background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); }
-  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 20px; }
-  .top { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 14px 0 10px; }
-  h1 { font-size: 18px; margin: 0 auto 0 0; }
-  h1 small { color: var(--muted); font-weight: 400; margin-left: 6px; }
+  html { scroll-padding-top: 170px; }
+  body { margin: 0; font: 15px/1.5 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; background: var(--bg); color: var(--ink); -webkit-font-smoothing: antialiased; }
+  a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
   input, select, button, textarea { font: inherit; color: inherit; }
-  input, select, textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
-  button { cursor: pointer; border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 6px 10px; }
-  button:hover { border-color: var(--muted); }
-  .bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--line); margin: 0 0 8px; }
-  .bar span { display: block; height: 100%; }
-  .counts { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: var(--muted); padding-bottom: 10px; }
-  .counts b { color: var(--ink); }
-  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: 0; }
-  .filters { display: flex; flex-wrap: wrap; gap: 8px; padding-bottom: 12px; }
-  .filters input[type=search] { flex: 1 1 220px; }
-  main { padding: 18px 0 60px; }
-  section { margin-bottom: 26px; }
-  section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
-  .list { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
-  .row { display: grid; grid-template-columns: 1fr auto; gap: 6px 14px; padding: 12px 14px; border-top: 1px solid var(--line); }
-  .row:first-child { border-top: 0; }
-  .name { font-weight: 600; }
-  .badge { font-size: 11px; font-weight: 500; color: var(--muted); border: 1px solid var(--line); border-radius: 10px; padding: 0 7px; margin-left: 6px; vertical-align: 1px; }
-  .sum { color: var(--muted); font-size: 13px; }
-  .last { font-size: 12px; color: var(--muted); margin-top: 3px; }
-  .last .note { color: var(--ink); }
-  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; align-self: start; }
-  .seg button { border: 0; border-radius: 0; border-left: 1px solid var(--line); padding: 5px 10px; font-size: 13px; background: transparent; }
-  .seg button:first-child { border-left: 0; }
-  .seg button[aria-pressed=true] { color: #fff; }
-  .seg button[data-s=pass][aria-pressed=true] { background: var(--pass); }
-  .seg button[data-s=fail][aria-pressed=true] { background: var(--fail); }
-  .seg button[data-s=blocked][aria-pressed=true] { background: var(--blocked); }
-  .seg button[data-s=untested][aria-pressed=true] { background: var(--untested); }
-  .actions { grid-column: 1 / -1; display: flex; gap: 10px; font-size: 13px; }
-  .link { background: none; border: 0; padding: 0; color: var(--accent); font-size: 13px; }
-  .hist { grid-column: 1 / -1; font-size: 13px; border-left: 2px solid var(--line); margin: 4px 0 0 2px; padding-left: 10px; }
-  .hist div { margin: 3px 0; }
-  .muted { color: var(--muted); }
-  #log { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 8px 14px; font-size: 13px; max-height: 420px; overflow: auto; }
-  #log div { padding: 5px 0; border-top: 1px solid var(--line); }
-  #log div:first-child { border-top: 0; }
-  dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--ink); padding: 20px; width: min(420px, 92vw); }
-  dialog::backdrop { background: rgba(0,0,0,.35); }
-  dialog label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
-  dialog input, dialog textarea { width: 100%; }
-  .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; }
-  .toast.show { opacity: 1; }
-  @media (max-width: 640px) { .row { grid-template-columns: 1fr; } }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+  /* Hero */
+  .hero { background: radial-gradient(1200px 300px at 20% -40%, color-mix(in srgb, var(--accent) 35%, transparent), transparent), var(--panel); border-bottom: 1px solid var(--line); }
+  .hero .wrap { display: grid; grid-template-columns: 1fr auto; gap: 28px; align-items: center; padding-top: 34px; padding-bottom: 28px; }
+  .eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
+  .eyebrow i { width: 8px; height: 8px; border-radius: 50%; background: var(--pass); box-shadow: 0 0 0 4px color-mix(in srgb, var(--pass) 25%, transparent); }
+  h1 { font-size: clamp(26px, 4vw, 36px); line-height: 1.1; margin: 8px 0 8px; letter-spacing: -.02em; }
+  .lede { color: var(--muted); max-width: 640px; margin: 0; }
+  .lede b { color: var(--ink); font-weight: 600; }
+  .hero-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+  .ring { position: relative; width: 150px; height: 150px; }
+  .ring svg { transform: rotate(-90deg); }
+  .ring .label { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
+  .ring .big { font-size: 30px; font-weight: 700; letter-spacing: -.02em; line-height: 1; }
+  .ring .small { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+  /* Buttons and fields */
+  .btn { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--line); background: var(--panel); border-radius: 10px; padding: 8px 13px; cursor: pointer; font-size: 14px; font-weight: 500; box-shadow: var(--shadow); transition: border-color .15s, transform .05s; }
+  .btn:hover { border-color: var(--faint); }
+  .btn:active { transform: translateY(1px); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .field { border: 1px solid var(--line); background: var(--panel); border-radius: 10px; padding: 8px 12px; font-size: 14px; }
+  .field:focus, .btn:focus-visible, .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+  /* Sticky toolbar */
+  .toolbar { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: saturate(1.4) blur(14px); -webkit-backdrop-filter: saturate(1.4) blur(14px); border-bottom: 1px solid var(--line); }
+  .toolbar .wrap { padding-top: 12px; padding-bottom: 12px; display: grid; gap: 10px; }
+  .row1 { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .row1 .search { flex: 1 1 260px; position: relative; }
+  .row1 .search input { width: 100%; padding-left: 34px; }
+  .row1 .search svg { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--faint); }
+  .stack { display: flex; height: 8px; border-radius: 99px; overflow: hidden; background: var(--untested-soft); }
+  .stack span { transition: width .4s ease; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { border: 1px solid var(--line); background: var(--panel); border-radius: 99px; padding: 4px 11px; font-size: 13px; cursor: pointer; display: inline-flex; gap: 7px; align-items: center; color: var(--muted); }
+  .chip b { color: var(--ink); font-weight: 600; }
+  .chip[aria-pressed=true] { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+
+  /* Layout */
+  .layout { display: grid; grid-template-columns: 210px 1fr; gap: 28px; padding-top: 26px; padding-bottom: 80px; }
+  nav.areas { position: sticky; top: 150px; align-self: start; display: grid; gap: 2px; }
+  nav.areas a { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 9px; color: var(--muted); font-size: 14px; }
+  nav.areas a:hover { background: var(--panel); text-decoration: none; color: var(--ink); }
+  nav.areas .mini { width: 46px; height: 5px; border-radius: 99px; background: var(--untested-soft); overflow: hidden; display: flex; }
+  section.area { margin-bottom: 30px; }
+  .area-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0 2px 10px; }
+  .area-head h2 { font-size: 17px; margin: 0; letter-spacing: -.01em; }
+  .area-head span { font-size: 13px; color: var(--muted); }
+  .cards { display: grid; gap: 10px; }
+
+  /* Feature card */
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 14px 16px 12px; border-left: 4px solid var(--untested-soft); transition: border-color .2s; }
+  .card[data-s=pass] { border-left-color: var(--pass); }
+  .card[data-s=fail] { border-left-color: var(--fail); }
+  .card[data-s=blocked] { border-left-color: var(--blocked); }
+  .card-top { display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; align-items: start; }
+  .title { font-weight: 650; font-size: 15.5px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .tag { font-size: 11px; font-weight: 600; border-radius: 6px; padding: 1px 7px; letter-spacing: .02em; }
+  .tag.p1 { background: var(--fail-soft); color: var(--fail); }
+  .tag.p2 { background: var(--blocked-soft); color: var(--blocked); }
+  .tag.p3 { background: var(--untested-soft); color: var(--muted); }
+  .tag.mat { background: var(--accent-soft); color: var(--accent); }
+  .summary { color: var(--muted); font-size: 13.5px; margin-top: 3px; }
+  .seg { display: inline-flex; background: var(--panel-2); border: 1px solid var(--line); border-radius: 11px; padding: 3px; gap: 2px; }
+  .seg button { border: 0; background: transparent; border-radius: 8px; padding: 6px 11px; font-size: 13px; font-weight: 500; color: var(--muted); cursor: pointer; display: inline-flex; gap: 6px; align-items: center; transition: background .15s, color .15s; }
+  .seg button:hover { color: var(--ink); }
+  .seg button[aria-pressed=true][data-s=pass] { background: var(--pass); color: #fff; }
+  .seg button[aria-pressed=true][data-s=fail] { background: var(--fail); color: #fff; }
+  .seg button[aria-pressed=true][data-s=blocked] { background: var(--blocked); color: #fff; }
+  .seg button[aria-pressed=true][data-s=untested] { background: var(--untested); color: #fff; }
+  .latest { margin-top: 10px; display: flex; gap: 10px; align-items: flex-start; font-size: 13px; }
+  .avatar { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 700; color: #fff; flex: none; }
+  .latest .meta { color: var(--muted); }
+  .latest .meta b { color: var(--ink); font-weight: 600; }
+  .latest .note { color: var(--ink); margin-top: 2px; }
+  .foot { display: flex; gap: 14px; margin-top: 10px; }
+  .link { background: none; border: 0; padding: 0; color: var(--accent); font-size: 13px; font-weight: 500; cursor: pointer; }
+  .timeline { margin: 10px 0 2px 11px; padding-left: 18px; border-left: 2px solid var(--line); display: grid; gap: 10px; font-size: 13px; }
+  .timeline .ev { position: relative; }
+  .timeline .ev::before { content: ""; position: absolute; left: -24px; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: var(--c); border: 2px solid var(--panel); }
+  .empty { text-align: center; color: var(--muted); padding: 40px 0; }
+
+  /* Activity */
+  .activity { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 6px 16px; max-height: 460px; overflow: auto; }
+  .activity .ev { display: flex; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
+  .activity .ev:first-child { border-top: 0; }
+  .pill { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; border-radius: 99px; padding: 1px 8px; }
+
+  dialog { border: 1px solid var(--line); border-radius: 18px; background: var(--panel); color: var(--ink); padding: 24px; width: min(440px, 92vw); box-shadow: 0 20px 60px rgba(0,0,0,.3); }
+  dialog::backdrop { background: rgba(10,10,20,.45); backdrop-filter: blur(3px); }
+  dialog h3 { margin: 0 0 4px; font-size: 18px; }
+  dialog p { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
+  dialog label { display: block; font-size: 13px; font-weight: 500; margin: 12px 0 5px; }
+  dialog .field { width: 100%; }
+  dialog .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+  .toast { position: fixed; bottom: 24px; left: 50%; transform: translate(-50%, 20px); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 12px; font-size: 14px; opacity: 0; transition: .25s; pointer-events: none; box-shadow: var(--shadow); }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  @media (max-width: 860px) {
+    .layout { grid-template-columns: 1fr; } nav.areas { display: none; }
+    .hero .wrap { grid-template-columns: 1fr; } .ring { display: none; }
+  }
+  @media (max-width: 600px) { .card-top { grid-template-columns: 1fr; } .seg button { padding: 6px 9px; } }
 </style>
 </head>
 <body>
-<header>
+<div class="hero">
   <div class="wrap">
-    <div class="top">
-      <h1>The BIG QoL App <small>Tester checklist</small></h1>
-      <label class="muted" for="version">Version</label>
-      <select id="version"></select>
-      <button id="newVersion" title="Start a checklist for a new build">New version…</button>
-      <button id="who"></button>
+    <div>
+      <div class="eyebrow"><i></i> Live tester checklist</div>
+      <h1>The BIG QoL App</h1>
+      <p class="lede">Pick the build you are testing, mark each feature <b>Pass</b>, <b>Fail</b> or <b>Blocked</b>, and leave a note. Start with <b>P1</b> features: they depend on real hardware. Every change is kept in the history.</p>
+      <div class="hero-actions">
+        <a class="btn primary" href="https://github.com/SkillzNoLogic/The-BIG-QoL-App/blob/main/TESTING.md" target="_blank" rel="noopener">Testing guide</a>
+        <a class="btn" href="https://github.com/SkillzNoLogic/The-BIG-QoL-App/issues/new/choose" target="_blank" rel="noopener">Report a bug</a>
+        <a class="btn" href="https://github.com/SkillzNoLogic/The-BIG-QoL-App/releases" target="_blank" rel="noopener">Download builds</a>
+      </div>
     </div>
-    <div class="bar" id="bar"></div>
-    <div class="counts" id="counts"></div>
-    <div class="filters">
-      <input type="search" id="q" placeholder="Search features">
-      <select id="fstatus">
-        <option value="">All statuses</option><option value="untested">Untested</option><option value="pass">Pass</option><option value="fail">Fail</option><option value="blocked">Blocked</option>
-      </select>
-      <select id="fcat"><option value="">All areas</option></select>
+    <div class="ring" aria-hidden="true">
+      <svg width="150" height="150" viewBox="0 0 150 150" id="ring"></svg>
+      <div class="label"><div class="big" id="pct">0%</div><div class="small">tested</div></div>
     </div>
   </div>
-</header>
-<main class="wrap">
-  <p class="muted" style="margin-top:0">Pick the version you are testing, set each feature to <b>Pass</b>, <b>Fail</b> or <b>Blocked</b>, and add a note. Every change is kept in the history below. Follow <a href="https://github.com/SkillzNoLogic/The-BIG-QoL-App/blob/main/TESTING.md" target="_blank" rel="noopener">TESTING.md</a> for what to check, and file failures as <a href="https://github.com/SkillzNoLogic/The-BIG-QoL-App/issues/new/choose" target="_blank" rel="noopener">GitHub issues</a>.</p>
-  <div id="features"></div>
-  <section>
-    <h2>History for this version</h2>
-    <div id="log"></div>
-  </section>
-</main>
+</div>
+
+<div class="toolbar">
+  <div class="wrap">
+    <div class="row1">
+      <select class="field" id="version" aria-label="Version"></select>
+      <button class="btn" id="newVersion">＋ Version</button>
+      <div class="search">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input class="field" type="search" id="q" placeholder="Search 162 features" aria-label="Search features">
+      </div>
+      <button class="btn" id="who"></button>
+    </div>
+    <div class="stack" id="stack"></div>
+    <div class="chips" id="chips"></div>
+  </div>
+</div>
+
+<div class="wrap layout">
+  <nav class="areas" id="areas" aria-label="Areas"></nav>
+  <main>
+    <div id="features"></div>
+    <section class="area" id="history">
+      <div class="area-head"><h2>Activity</h2><span id="actCount"></span></div>
+      <div class="activity" id="log"></div>
+    </section>
+  </main>
+</div>
 
 <dialog id="whoDlg">
   <form method="dialog">
-    <strong>Who is testing?</strong>
-    <label for="name">Your name</label><input id="name" maxlength="40" required>
-    <label for="code">Tester code (from the app's owner)</label><input id="code" autocomplete="off">
-    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px"><button value="ok">Save</button></div>
+    <h3>Who is testing?</h3>
+    <p>Your name is shown next to every result you record. The tester code comes from the app's owner.</p>
+    <label for="name">Your name</label><input class="field" id="name" maxlength="40" required>
+    <label for="code">Tester code</label><input class="field" id="code" autocomplete="off" spellcheck="false">
+    <div class="btns"><button class="btn primary" value="ok">Save</button></div>
   </form>
 </dialog>
 <dialog id="noteDlg">
   <form method="dialog">
-    <strong id="noteTitle"></strong>
+    <h3 id="noteTitle"></h3>
+    <p>What did you try, and on what setup? Add the issue number for failures.</p>
     <label for="noteStatus">Result</label>
-    <select id="noteStatus"><option value="pass">Pass</option><option value="fail">Fail</option><option value="blocked">Blocked</option><option value="untested">Untested</option></select>
-    <label for="noteText">Note (what you tried, issue number, setup)</label><textarea id="noteText" rows="4" maxlength="280"></textarea>
-    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px"><button value="cancel" formnovalidate>Cancel</button><button value="ok">Save</button></div>
+    <select class="field" id="noteStatus"><option value="pass">Pass</option><option value="fail">Fail</option><option value="blocked">Blocked</option><option value="untested">Untested</option></select>
+    <label for="noteText">Note</label><textarea class="field" id="noteText" rows="4" maxlength="280"></textarea>
+    <div class="btns"><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="ok">Save</button></div>
   </form>
 </dialog>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status"></div>
 
 <script>
 const $ = (s) => document.querySelector(s);
+const S = ['pass', 'fail', 'blocked', 'untested'];
 const LABEL = { untested: 'Untested', pass: 'Pass', fail: 'Fail', blocked: 'Blocked' };
-const COLOR = (s) => `var(--${s})`;
+const ICON = { pass: '✓', fail: '✕', blocked: '!', untested: '–' };
+const C = (s) => `var(--${s})`, SOFT = (s) => `var(--${s}-soft)`;
 const DEFAULT_VERSIONS = ['1.0.0-beta.3', '1.0.0-beta.2', '1.0.0-beta.1'];
-let features = [], evs = [], openHist = new Set();
+let features = [], evs = [], openHist = new Set(), statusFilter = '', prioFilter = '';
 const me = () => ({ tester: localStorage.getItem('tester') || '', code: localStorage.getItem('code') || '' });
+const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
 function el(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
@@ -130,111 +219,143 @@ function el(tag, props = {}, ...kids) {
     if (k === 'class') e.className = v; else if (k === 'style') e.style.cssText = v;
     else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v);
   }
-  for (const k of kids) if (k != null) e.append(k);
+  for (const k of kids) if (k != null && k !== false) e.append(k);
   return e;
 }
 function toast(t) { const x = $('#toast'); x.textContent = t; x.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => x.classList.remove('show'), 2200); }
-const when = (at) => new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-
+function ago(at) {
+  const s = (Date.now() - at) / 1000;
+  if (s < 60) return 'just now'; if (s < 3600) return `${Math.floor(s / 60)} min ago`; if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+function avatar(name) {
+  let h = 0; for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  const initials = name.split(/\s+/).map((w) => w.replace(/[^\p{L}\p{N}]/gu, '')).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '?';
+  return el('span', { class: 'avatar', style: `background:hsl(${h} 55% 50%)`, title: name }, initials);
+}
+const statusOf = (last, f) => (last.get(f.id) || {}).status || 'untested';
 function latest() { const m = new Map(); for (const e of evs) m.set(e.feature, e); return m; }
 
 async function loadVersions() {
   let vs = [];
   try { vs = (await (await fetch('/api/versions')).json()).versions || []; } catch {}
-  const all = [...new Set([...vs, ...DEFAULT_VERSIONS, ...(JSON.parse(localStorage.getItem('extraVersions') || '[]'))])]
+  const all = [...new Set([...vs, ...DEFAULT_VERSIONS, ...JSON.parse(localStorage.getItem('extraVersions') || '[]')])]
     .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
-  const sel = $('#version'); sel.replaceChildren(...all.map((v) => el('option', { value: v }, v)));
+  const sel = $('#version'); sel.replaceChildren(...all.map((v) => el('option', { value: v }, `Version ${v}`)));
   const want = new URLSearchParams(location.search).get('v') || localStorage.getItem('version');
   sel.value = all.includes(want) ? want : all[0];
 }
-
 async function loadEvents() {
-  const r = await fetch('/api/events?version=' + encodeURIComponent($('#version').value));
-  const j = await r.json(); evs = j.events || []; render();
+  try { const j = await (await fetch('/api/events?version=' + encodeURIComponent($('#version').value))).json(); evs = j.events || []; }
+  catch { toast('Could not load results'); }
+  render();
+}
+
+function ring(counts, n) {
+  const r = 62, c = 2 * Math.PI * r; let off = 0;
+  const svg = $('#ring'); svg.replaceChildren();
+  const ns = 'http://www.w3.org/2000/svg';
+  const circle = (color, len, o) => { const e = document.createElementNS(ns, 'circle'); e.setAttribute('cx', 75); e.setAttribute('cy', 75); e.setAttribute('r', r); e.setAttribute('fill', 'none'); e.setAttribute('stroke', color); e.setAttribute('stroke-width', 14); e.setAttribute('stroke-dasharray', `${len} ${c}`); e.setAttribute('stroke-dashoffset', -o); return e; };
+  svg.append(circle('var(--untested-soft)', c, 0));
+  for (const s of ['pass', 'fail', 'blocked']) { const len = counts[s] / n * c; if (len > 0) svg.append(circle(C(s), Math.max(len - 2, 0.5), off)); off += len; }
+  $('#pct').textContent = `${Math.round((n - counts.untested) / n * 100)}%`;
 }
 
 function render() {
-  const last = latest(), q = $('#q').value.trim().toLowerCase(), fs = $('#fstatus').value, fc = $('#fcat').value;
-  const counts = { pass: 0, fail: 0, blocked: 0, untested: 0 };
-  for (const f of features) counts[(last.get(f.id) || {}).status || 'untested']++;
-  const n = features.length;
-  $('#bar').replaceChildren(...['pass', 'fail', 'blocked'].map((s) => el('span', { style: `width:${counts[s] / n * 100}%;background:${COLOR(s)}` })));
-  $('#counts').replaceChildren(
-    el('span', {}, el('b', {}, `${n - counts.untested} of ${n}`), ' tested'),
-    ...['pass', 'fail', 'blocked', 'untested'].map((s) => el('span', {}, el('i', { class: 'dot', style: `background:${COLOR(s)}` }), `${LABEL[s]} `, el('b', {}, String(counts[s])))));
+  const last = latest(), q = $('#q').value.trim().toLowerCase(), n = features.length;
+  const counts = Object.fromEntries(S.map((s) => [s, 0]));
+  for (const f of features) counts[statusOf(last, f)]++;
+  ring(counts, n);
+  $('#stack').replaceChildren(...['pass', 'fail', 'blocked'].map((s) => el('span', { style: `width:${counts[s] / n * 100}%;background:${C(s)}` })));
 
-  const box = $('#features'); box.replaceChildren();
+  const chip = (label, active, onclick, dot, num) => el('button', { class: 'chip', 'aria-pressed': String(active), onclick }, dot ? el('span', { class: 'dot', style: `background:${dot}` }) : null, label, num != null ? el('b', {}, String(num)) : null);
+  $('#chips').replaceChildren(
+    chip('All', !statusFilter, () => { statusFilter = ''; render(); }, null, n),
+    ...S.map((s) => chip(LABEL[s], statusFilter === s, () => { statusFilter = statusFilter === s ? '' : s; render(); }, C(s), counts[s])),
+    el('span', { style: 'width:10px' }),
+    ...['P1', 'P2', 'P3'].map((p) => chip(p === 'P1' ? 'P1 · test first' : p, prioFilter === p, () => { prioFilter = prioFilter === p ? '' : p; render(); }, null, features.filter((f) => f.priority === p).length)));
+
+  const match = (f) => (!statusFilter || statusOf(last, f) === statusFilter) && (!prioFilter || f.priority === prioFilter)
+    && (!q || `${f.title} ${f.summary} ${f.id} ${f.category}`.toLowerCase().includes(q));
   const cats = [...new Set(features.map((f) => f.category))];
+  const box = $('#features'); box.replaceChildren();
+  const nav = $('#areas'); nav.replaceChildren();
   for (const c of cats) {
-    const rows = features.filter((f) => f.category === c).filter((f) => {
-      const s = (last.get(f.id) || {}).status || 'untested';
-      return (!fs || s === fs) && (!fc || c === fc) && (!q || (f.title + ' ' + f.summary + ' ' + f.id).toLowerCase().includes(q));
-    });
+    const all = features.filter((f) => f.category === c), rows = all.filter(match);
+    const done = all.filter((f) => statusOf(last, f) !== 'untested').length;
+    const mini = el('span', { class: 'mini' }, ...['pass', 'fail', 'blocked'].map((s) => el('span', { style: `width:${all.filter((f) => statusOf(last, f) === s).length / all.length * 100}%;background:${C(s)}` })));
+    nav.append(el('a', { href: '#a-' + slug(c) }, el('span', {}, c), mini));
     if (!rows.length) continue;
-    const list = el('div', { class: 'list' });
-    for (const f of rows) list.append(row(f, last.get(f.id)));
-    box.append(el('section', {}, el('h2', {}, `${c} · ${rows.length}`), list));
+    rows.sort((a, b) => a.priority.localeCompare(b.priority));
+    box.append(el('section', { class: 'area', id: 'a-' + slug(c) },
+      el('div', { class: 'area-head' }, el('h2', {}, c), el('span', {}, `${done} of ${all.length} tested`)),
+      el('div', { class: 'cards' }, ...rows.map((f) => card(f, last.get(f.id))))));
   }
-  if (!box.children.length) box.append(el('p', { class: 'muted' }, 'No features match.'));
+  nav.append(el('a', { href: '#history' }, el('span', {}, 'Activity'), el('span', { class: 'muted', style: 'font-size:12px' }, String(evs.length))));
+  if (!box.children.length) box.append(el('div', { class: 'empty' }, 'No features match these filters.'));
 
-  const log = $('#log'); log.replaceChildren();
   const byId = Object.fromEntries(features.map((f) => [f.id, f.title]));
-  for (const e of [...evs].reverse().slice(0, 300)) log.append(el('div', {}, el('span', { class: 'dot', style: `background:${COLOR(e.status)}` }),
-    el('b', {}, byId[e.feature] || e.feature), ` → ${LABEL[e.status]} by ${e.tester} · `, el('span', { class: 'muted' }, when(e.at)), e.note ? el('div', { class: 'muted', style: 'border:0;padding:2px 0 0 14px' }, e.note) : null));
-  if (!evs.length) log.append(el('div', { class: 'muted' }, 'Nothing recorded for this version yet.'));
+  const log = $('#log'); log.replaceChildren();
+  $('#actCount').textContent = `${evs.length} change${evs.length === 1 ? '' : 's'} in this version`;
+  for (const e of [...evs].reverse().slice(0, 300)) log.append(el('div', { class: 'ev' }, avatar(e.tester),
+    el('div', {}, el('div', {}, el('b', {}, e.tester), ' marked ', el('a', { href: '#f-' + e.feature, onclick: () => { openHist.add(e.feature); } }, byId[e.feature] || e.feature), ' ',
+      el('span', { class: 'pill', style: `background:${SOFT(e.status)};color:${C(e.status)}` }, ICON[e.status], ' ', LABEL[e.status]), el('span', { class: 'muted' }, ` · ${ago(e.at)}`)),
+      e.note ? el('div', { class: 'muted', style: 'margin-top:2px' }, e.note) : null)));
+  if (!evs.length) log.append(el('div', { class: 'empty' }, 'Nothing recorded for this version yet. Be the first.'));
 }
 
-function row(f, last) {
+function card(f, last) {
   const s = last?.status || 'untested';
   const seg = el('div', { class: 'seg', role: 'group', 'aria-label': `Result for ${f.title}` },
-    ...['pass', 'fail', 'blocked', 'untested'].map((k) => el('button', { 'data-s': k, 'aria-pressed': String(k === s), onclick: () => k === 'pass' || k === 'untested' ? save(f, k, '') : askNote(f, k) }, LABEL[k])));
-  const info = el('div', {}, el('span', { class: 'name' }, f.title), f.maturity !== 'Stable' ? el('span', { class: 'badge' }, f.maturity) : null,
-    el('div', { class: 'sum' }, f.summary),
-    last ? el('div', { class: 'last' }, `${LABEL[last.status]} by ${last.tester}, ${when(last.at)}`, last.note ? el('span', { class: 'note' }, ` — ${last.note}`) : null) : null);
+    ...S.map((k) => el('button', { 'data-s': k, 'aria-pressed': String(k === s), title: LABEL[k], onclick: () => k === 'pass' || k === 'untested' ? save(f, k, '') : askNote(f, k) }, el('span', { 'aria-hidden': 'true' }, ICON[k]), LABEL[k])));
   const hist = evs.filter((e) => e.feature === f.id);
-  const actions = el('div', { class: 'actions' },
-    el('button', { class: 'link', onclick: () => askNote(f, s === 'untested' ? 'pass' : s) }, 'Add note'),
-    hist.length ? el('button', { class: 'link', onclick: () => { openHist.has(f.id) ? openHist.delete(f.id) : openHist.add(f.id); render(); } }, `${openHist.has(f.id) ? 'Hide' : 'Show'} history (${hist.length})`) : null);
-  const r = el('div', { class: 'row', id: 'f-' + f.id }, info, seg, actions);
-  if (openHist.has(f.id)) r.append(el('div', { class: 'hist' }, ...[...hist].reverse().map((e) => el('div', {}, el('span', { class: 'dot', style: `background:${COLOR(e.status)}` }), `${LABEL[e.status]} by ${e.tester} · ${when(e.at)}`, e.note ? ` — ${e.note}` : ''))));
-  return r;
+  return el('article', { class: 'card', id: 'f-' + f.id, 'data-s': s },
+    el('div', { class: 'card-top' },
+      el('div', {}, el('div', { class: 'title' }, f.title, el('span', { class: 'tag ' + f.priority.toLowerCase() }, f.priority), f.maturity !== 'Stable' ? el('span', { class: 'tag mat' }, f.maturity) : null),
+        el('div', { class: 'summary' }, f.summary)),
+      seg),
+    last ? el('div', { class: 'latest' }, avatar(last.tester), el('div', {},
+      el('div', { class: 'meta' }, el('b', {}, last.tester), ` · ${LABEL[last.status]} · ${ago(last.at)}`),
+      last.note ? el('div', { class: 'note' }, last.note) : null)) : null,
+    el('div', { class: 'foot' },
+      el('button', { class: 'link', onclick: () => askNote(f, s === 'untested' ? 'pass' : s) }, 'Add note'),
+      hist.length > 1 || (hist.length === 1 && openHist.has(f.id)) ? el('button', { class: 'link', onclick: () => { openHist.has(f.id) ? openHist.delete(f.id) : openHist.add(f.id); render(); } }, openHist.has(f.id) ? 'Hide history' : `History (${hist.length})`) : null),
+    openHist.has(f.id) ? el('div', { class: 'timeline' }, ...[...hist].reverse().map((e) => el('div', { class: 'ev', style: `--c:${C(e.status)}` },
+      el('b', {}, LABEL[e.status]), ` by ${e.tester} · `, el('span', { class: 'muted' }, new Date(e.at).toLocaleString()), e.note ? el('div', { class: 'muted' }, e.note) : null))) : null);
 }
 
 function askNote(f, status) {
   $('#noteTitle').textContent = f.title; $('#noteStatus').value = status; $('#noteText').value = '';
   const d = $('#noteDlg'); d.onclose = () => { if (d.returnValue === 'ok') save(f, $('#noteStatus').value, $('#noteText').value); }; d.showModal();
 }
-
 async function save(f, status, note) {
   if (!me().tester) { await askWho(); if (!me().tester) return; }
   const body = { version: $('#version').value, feature: f.id, status, note, ...me() };
   const r = await fetch('/api/events', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) { toast(j.error || 'Could not save'); if (r.status === 403) askWho(); return; }
-  evs.push(j.event); render(); toast(`${f.title}: ${LABEL[status]}`);
+  evs.push(j.event); render(); toast(`${f.title} · ${LABEL[status]}`);
 }
-
 function askWho() {
   return new Promise((done) => {
     $('#name').value = me().tester; $('#code').value = me().code;
     const d = $('#whoDlg'); d.onclose = () => { localStorage.setItem('tester', $('#name').value.trim()); localStorage.setItem('code', $('#code').value.trim()); showWho(); done(); }; d.showModal();
   });
 }
-function showWho() { $('#who').textContent = me().tester ? `Testing as ${me().tester}` : 'Set your name'; }
+function showWho() { const t = me().tester; $('#who').replaceChildren(...(t ? [avatar(t), t] : ['Set your name'])); }
 
 $('#who').onclick = askWho;
 $('#newVersion').onclick = () => {
   const v = prompt('Version name, for example 1.0.0-beta.4'); if (!v) return;
   if (!/^[0-9A-Za-z.\-]{1,40}$/.test(v)) return toast('Use letters, numbers, dots and dashes only');
   const extra = JSON.parse(localStorage.getItem('extraVersions') || '[]'); extra.push(v); localStorage.setItem('extraVersions', JSON.stringify(extra));
-  loadVersions().then(() => { $('#version').value = v; localStorage.setItem('version', v); loadEvents(); });
+  loadVersions().then(() => { $('#version').value = v; $('#version').onchange(); });
 };
 $('#version').onchange = () => { localStorage.setItem('version', $('#version').value); history.replaceState(null, '', '?v=' + encodeURIComponent($('#version').value)); loadEvents(); };
-for (const id of ['#q', '#fstatus', '#fcat']) $(id).addEventListener('input', render);
+$('#q').addEventListener('input', render);
 
 (async () => {
   features = await (await fetch('/features.json')).json();
-  $('#fcat').append(...[...new Set(features.map((f) => f.category))].map((c) => el('option', { value: c }, c)));
   showWho(); await loadVersions(); await loadEvents();
   setInterval(() => { if (!document.hidden && !document.querySelector('dialog[open]')) loadEvents(); }, 20000);
 })();
