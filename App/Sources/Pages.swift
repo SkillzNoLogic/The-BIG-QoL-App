@@ -39,18 +39,43 @@ struct HomeView: View {
 struct PermissionsView: View {
     @ObservedObject private var permissions = Permissions.shared
     @ObservedObject private var registry = FeatureRegistry.shared
+    @State private var repairing: Permission?
     var body: some View {
         ScrollView {
-            SettingsGroup(footer: "Nothing is asked for until you need it. If a permission looks granted here but a feature still fails, remove the app from the list in System Settings and add it again.") {
-                ForEach(Permission.allCases.filter { p in registry.features.contains { $0.info.permissions.contains(p) } }) { p in
-                    let users = registry.features.filter { $0.info.permissions.contains(p) }
-                    SettingsRow(p.title, detail: "Used by \(users.prefix(4).map(\.info.title).joined(separator: ", "))\(users.count > 4 ? " and \(users.count - 4) more" : "")") {
-                        if permissions.isGranted(p) { Label("Allowed", systemImage: "checkmark.circle.fill").labelStyle(.titleAndIcon).foregroundStyle(.green) }
-                        else { Button("Allow…") { permissions.request(p) } }
+            VStack(alignment: .leading, spacing: 16) {
+                SettingsGroup {
+                    SettingsRow("Permission walkthrough", detail: "Goes through every permission your features need, one at a time, and checks each as you allow it.") {
+                        Button("Start…") { Navigation.shared.setup = true }
+                    }
+                }
+                if !permissions.pendingRelaunch.isEmpty {
+                    SettingsGroup {
+                        SettingsRow("Restart to finish", detail: "macOS applies \(permissions.pendingRelaunch.map(\.title).sorted().joined(separator: " and ")) after the app restarts.") {
+                            Button("Restart Now") { permissions.relaunch() }
+                        }
+                    }
+                }
+                SettingsGroup(footer: "Nothing is asked for until you need it. If a switch is on in System Settings but this page says it isn't, it belongs to an older copy of the app: use Fix, or remove the app from that list and add it again.") {
+                    ForEach(Permission.allCases.filter { p in registry.features.contains { $0.info.permissions.contains(p) } }) { p in
+                        let users = registry.features.filter { $0.info.permissions.contains(p) }
+                        SettingsRow(p.title, detail: "Used by \(users.prefix(4).map(\.info.title).joined(separator: ", "))\(users.count > 4 ? " and \(users.count - 4) more" : "")") {
+                            if permissions.isGranted(p) { Label("Allowed", systemImage: "checkmark.circle.fill").labelStyle(.titleAndIcon).foregroundStyle(.green) }
+                            else {
+                                HStack {
+                                    if p.managedInSettings {
+                                        Button(repairing == p ? "Fixing…" : "Fix") { repairing = p; Task { _ = await permissions.repair(p); repairing = nil } }
+                                            .disabled(repairing != nil).help("Clears an old entry left by a previous copy of the app, then asks again")
+                                    }
+                                    Button("Allow…") { permissions.request(p) }
+                                }
+                            }
+                        }
                     }
                 }
             }.padding(24)
-        }.navigationTitle("Permissions")
+        }
+        .navigationTitle("Permissions")
+        .onAppear { permissions.refresh() }
     }
 }
 
@@ -125,12 +150,13 @@ struct OnboardingView: View {
                 }.padding(.horizontal, 28)
             }
             HStack {
-                Text("Some need permissions. You will be asked one at a time.").font(.callout).foregroundStyle(.secondary)
+                Text("Next, a short walkthrough sets up the permissions they need.").font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Button("Start") {
                     for id in starters { if let f = registry.feature(id), registry.isEnabled(f) != chosen.contains(id) { registry.setEnabled(f, chosen.contains(id)) } }
-                    if registry.features.contains(where: { if case .needsPermission = $0.state { true } else { false } }) { Navigation.shared.selection = .permissions }
+                    let needed = Permissions.shared.needed(by: registry.features.filter(registry.isEnabled))
                     done()
+                    if needed.contains(where: { !Permissions.shared.isGranted($0) }) { Navigation.shared.setup = true }
                 }.keyboardShortcut(.defaultAction).controlSize(.large)
             }.padding(.horizontal, 28).padding(.bottom, 24)
         }

@@ -46,6 +46,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem = item
 
         registry.startEnabled()
+        // After an update, or the first time something waits for access, walk through the permissions instead of leaving features silently waiting.
+        if Settings.defaults.bool(forKey: "app.onboarded") {
+            let missing = Permissions.shared.needed(by: registry.features.filter(registry.isEnabled)).filter { !Permissions.shared.isGranted($0) }
+            if !missing.isEmpty && (Permissions.shared.isNewBuild || !Settings.defaults.bool(forKey: "app.permissionSetupShown")) {
+                Settings.defaults.set(true, forKey: "app.permissionSetupShown")
+                DispatchQueue.main.async { [weak self] in self?.showWindow(); Navigation.shared.setup = true }
+            }
+        }
         HotkeyCenter.shared.syncCommands()
         registry.$revision.dropFirst().debounce(for: .milliseconds(80), scheduler: RunLoop.main)
             .sink { [weak self] _ in HotkeyCenter.shared.syncCommands(); self?.updatePoll() }.store(in: &bag)

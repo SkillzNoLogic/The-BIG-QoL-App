@@ -56,6 +56,9 @@ import QoLCore
             Settings.defaults.set(false, forKey: "app.onboarded")
             png(RootView(), CGSize(width: 980, height: 660), dark, dir.appendingPathComponent("onboarding-\(s).png"))
             Settings.defaults.set(true, forKey: "app.onboarded")
+            // The walkthrough with a few permission-needing features on (isolated settings, nothing starts).
+            for id in ["window-snap", "screenshot-tool", "calendar-widget", "trash-reminder"] { Settings.defaults.set(true, forKey: "feature.\(id).enabled") }
+            png(PermissionSetupView {}, CGSize(width: 780, height: 540), dark, dir.appendingPathComponent("permission-setup-\(s).png"))
             let pages: [(String, AnyView)] = [
                 ("home", AnyView(HomeView())), ("permissions", AnyView(PermissionsView())), ("general", AnyView(GeneralView())),
             ] + FeatureCategory.allCases.map { c in

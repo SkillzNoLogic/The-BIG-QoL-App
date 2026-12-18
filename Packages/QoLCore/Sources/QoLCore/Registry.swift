@@ -53,8 +53,17 @@ public final class FeatureRegistry: ObservableObject {
     public func stopAll() { features.forEach(deactivate) }
 
     /// Retry features waiting for a permission.
-    public func retryWaiting() {
-        for f in features { if case .needsPermission = f.state { activate(f) } }
+    /// Starts features that were waiting for access. Features that failed while a permission was missing
+    /// (for example "Could not create an event tap") are retried when that permission has just been granted.
+    public func retryWaiting(gained: Set<Permission> = []) {
+        for f in features {
+            switch f.state {
+            case .needsPermission: activate(f)
+            case .failed where isEnabled(f) && !gained.isEmpty && !Set(f.requiredPermissions).isDisjoint(with: gained):
+                f.state = .off; activate(f)
+            default: break
+            }
+        }
     }
 
     public var commands: [QoLCommand] {

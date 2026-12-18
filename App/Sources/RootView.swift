@@ -6,6 +6,8 @@ import QoLCore
     enum Item: Hashable { case home, category(FeatureCategory), permissions, shortcuts, general }
     @Published var selection: Item? = .home { didSet { if oldValue != selection { feature = nil } } }
     @Published var feature: String?
+    /// Shows the permission walkthrough over the main window.
+    @Published var setup = false
     func open(feature id: String) {
         guard let f = FeatureRegistry.shared.feature(id) else { return }
         selection = .category(f.info.category); feature = id
@@ -44,6 +46,7 @@ struct RootView: View {
             detail
         }
         .searchable(text: $query, placement: .sidebar, prompt: "Find a feature")
+        .sheet(isPresented: $nav.setup) { PermissionSetupView { nav.setup = false }.frame(width: 780, height: 540) }
     }
 
     @ViewBuilder private var detail: some View {
