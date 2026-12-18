@@ -63,15 +63,16 @@ public struct GlassPanel<Content: View>: View {
 
 /// A coloured rounded square with a white SF Symbol, like the icons in System Settings.
 public struct IconTile: View {
-    let symbol: String, color: Color, size: CGFloat
-    public init(_ symbol: String, color: Color, size: CGFloat = 28) { self.symbol = symbol; self.color = color; self.size = size }
+    let symbol: String, color: Color, size: CGFloat, shadow: Bool
+    /// `shadow: false` for small tiles in dense lists, where a glow reads as blur.
+    public init(_ symbol: String, color: Color, size: CGFloat = 28, shadow: Bool = true) { self.symbol = symbol; self.color = color; self.size = size; self.shadow = shadow }
     public var body: some View {
         RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
             .fill(LinearGradient(colors: [color.mix(with: .white, by: 0.18), color.mix(with: .black, by: 0.12)], startPoint: .top, endPoint: .bottom))
             .overlay(RoundedRectangle(cornerRadius: size * 0.27, style: .continuous).strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
-            .overlay { Image(systemName: symbol).font(.system(size: size * 0.5, weight: .semibold)).foregroundStyle(.white).symbolRenderingMode(.hierarchical) }
+            .overlay { Image(systemName: symbol).resizable().scaledToFit().fontWeight(.semibold).frame(width: size * 0.58, height: size * 0.58).foregroundStyle(.white).symbolRenderingMode(.hierarchical) }
             .frame(width: size, height: size)
-            .shadow(color: color.opacity(0.35), radius: size * 0.12, y: size * 0.05)
+            .shadow(color: color.opacity(shadow ? 0.35 : 0), radius: size * 0.12, y: size * 0.05)
             .accessibilityHidden(true)
     }
 }

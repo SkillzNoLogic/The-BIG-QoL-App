@@ -19,6 +19,10 @@ struct RootView: View {
     @ObservedObject private var registry = FeatureRegistry.shared
     @AppStorage("app.onboarded", store: Settings.defaults) private var onboarded = false
     @State private var query = ""
+    @FocusState private var searchFocused: Bool
+    private func onCount(_ c: FeatureCategory) -> Int { registry.features.filter { $0.info.category == c && $0.isRunning }.count }
+    private var waitingForPermission: Bool { registry.features.contains { if case .needsPermission = $0.state { true } else { false } } }
+    private func total(_ c: FeatureCategory) -> Int { registry.features.filter { $0.info.category == c }.count }
 
     var body: some View {
         // The walkthrough replaces the window's content rather than being a sheet: an open sheet makes macOS refuse to quit,
@@ -35,21 +39,23 @@ struct RootView: View {
     private var main: some View {
         NavigationSplitView {
             List(selection: $nav.selection) {
-                Label { Text("Home") } icon: { IconTile("house.fill", color: .accentColor, size: 22) }.tag(Navigation.Item.home)
-                Section("Features") {
+                SidebarRow("Home", symbol: "house.fill", color: .accentColor).tag(Navigation.Item.home)
+                Section("Areas") {
                     ForEach(FeatureCategory.allCases) { c in
-                        Label { Text(c.rawValue) } icon: { IconTile(c.icon, color: c.color, size: 22) }
-                            .badge(registry.features.filter { $0.info.category == c && $0.isRunning }.count)
+                        SidebarRow(c.rawValue, symbol: c.icon, color: c.color, on: onCount(c), total: total(c))
                             .tag(Navigation.Item.category(c))
                     }
                 }
                 Section("App") {
-                    Label { Text("Permissions") } icon: { IconTile("lock.shield.fill", color: .blue, size: 22) }.tag(Navigation.Item.permissions)
-                    Label { Text("Shortcuts") } icon: { IconTile("command", color: .gray, size: 22) }.tag(Navigation.Item.shortcuts)
-                    Label { Text("General") } icon: { IconTile("gearshape.fill", color: .gray, size: 22) }.tag(Navigation.Item.general)
+                    SidebarRow("Permissions", symbol: "lock.shield.fill", color: .blue, alert: waitingForPermission).tag(Navigation.Item.permissions)
+                    SidebarRow("Shortcuts", symbol: "command", color: .gray).tag(Navigation.Item.shortcuts)
+                    SidebarRow("General", symbol: "gearshape.fill", color: .gray).tag(Navigation.Item.general)
                 }
             }
-            .navigationSplitViewColumnWidth(min: 200, ideal: 215)
+            .safeAreaInset(edge: .bottom, spacing: 0) { SidebarFooter(on: registry.features.filter(\.isRunning).count, total: registry.features.count) }
+            .searchFocused($searchFocused)
+            .onAppear { DispatchQueue.main.async { searchFocused = false } }
+            .navigationSplitViewColumnWidth(min: 210, ideal: 232)
         } detail: {
             ZStack {
                 detail
@@ -261,5 +267,52 @@ struct CommandRow: View {
         SettingsRow(command.title, detail: hotkeys.conflicts.contains(command.id) ? "This shortcut is used by another app" : command.subtitle.isEmpty ? nil : command.subtitle) {
             HotkeyRecorder(Binding(get: { hotkeys.binding(for: command) }, set: { hotkeys.bind(command, to: $0) }))
         }
+    }
+}
+
+/// One sidebar row. Built by hand rather than with `Label`, whose icon slot is narrower than an icon tile,
+/// so tiles crowded the title.
+private struct SidebarRow: View {
+    let title: String, symbol: String, color: Color
+    var on = 0, total = 0, alert = false
+    init(_ title: String, symbol: String, color: Color, on: Int = 0, total: Int = 0, alert: Bool = false) {
+        self.title = title; self.symbol = symbol; self.color = color; self.on = on; self.total = total; self.alert = alert
+    }
+    var body: some View {
+        HStack(spacing: 10) {
+            IconTile(symbol, color: color, size: 22, shadow: false)
+            Text(title).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 4)
+            if alert {
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).imageScale(.small)
+                    .help("A feature that is on is waiting for a permission")
+            } else if on > 0 {
+                Text("\(on)")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    .numericTransition()
+                    .help("\(on) of \(total) features on")
+            }
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(on > 0 ? "\(on) of \(total) on" : "")
+    }
+}
+
+/// What is on at a glance, pinned under the sidebar list.
+private struct SidebarFooter: View {
+    let on: Int, total: Int
+    var body: some View {
+        HStack(spacing: 8) {
+            Circle().fill(on > 0 ? Color.green : Color.secondary.opacity(0.5)).frame(width: 7, height: 7)
+            Text(on > 0 ? "\(on) of \(total) features on" : "No features on yet")
+                .font(.caption).foregroundStyle(.secondary).numericTransition()
+            Spacer()
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .overlay(alignment: .top) { Divider().opacity(0.5) }
     }
 }
