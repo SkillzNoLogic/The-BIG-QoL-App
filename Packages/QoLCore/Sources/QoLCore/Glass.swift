@@ -48,15 +48,16 @@ public extension View {
 
 /// The chrome for floating panels (launcher, switchers, HUDs, pop-ups): glass, generous corners, soft shadow.
 public struct GlassPanel<Content: View>: View {
-    let radius: CGFloat, padding: CGFloat, tint: Color?, content: Content
-    public init(radius: CGFloat = GlassStyle.panel, padding: CGFloat = 14, tint: Color? = nil, @ViewBuilder content: () -> Content) {
-        self.radius = radius; self.padding = padding; self.tint = tint; self.content = content()
+    let radius: CGFloat, padding: CGFloat, tint: Color?, shadow: Bool, content: Content
+    /// Pass `shadow: false` when the panel fills its window exactly: the window then draws the shadow, which isn't clipped.
+    public init(radius: CGFloat = GlassStyle.panel, padding: CGFloat = 14, tint: Color? = nil, shadow: Bool = true, @ViewBuilder content: () -> Content) {
+        self.radius = radius; self.padding = padding; self.tint = tint; self.shadow = shadow; self.content = content()
     }
     public var body: some View {
         content
             .padding(padding)
             .glassCard(radius: radius, tint: tint)
-            .shadow(color: .black.opacity(0.22), radius: 24, y: 10)
+            .shadow(color: .black.opacity(shadow ? 0.22 : 0), radius: 24, y: 10)
     }
 }
 
