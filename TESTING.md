@@ -14,8 +14,8 @@ This guide covers beta 3 and later.
 - Ideally: an external monitor, a mouse with a scroll wheel and side buttons, Bluetooth headphones, and a second Mac or phone with [LocalSend](https://localsend.org). Note what you have in your report.
 
 **Install**
-1. Download the newest zip from [Releases](https://github.com/SkillzNoLogic/The-BIG-QoL-App/releases) and check its SHA-256 against the release notes: `shasum -a 256 ~/Downloads/The-BIG-QoL-App-*.zip`
-2. Unzip it and drag **The BIG QoL App** into **Applications**.
+1. Download the newest `.dmg` (or `.zip`) from [Releases](https://github.com/SkillzNoLogic/The-BIG-QoL-App/releases) and check it against the `.sha256` file next to it: `shasum -a 256 ~/Downloads/The-BIG-QoL-App-*.dmg`
+2. Open the disk image and drag **The BIG QoL App** onto **Applications** (or unzip the zip and drag the app there).
 3. Open it. macOS blocks it the first time because the build is not notarized. Go to **System Settings → Privacy & Security** and click **Open Anyway**.
 4. The first window lets you pick features. Leave everything off for now; you will turn features on one at a time.
 
