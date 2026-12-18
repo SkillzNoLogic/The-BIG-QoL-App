@@ -57,7 +57,9 @@ final class DisplayControlFeature: Feature {
     override func settingsDidReset() { hub.dimMethod = dimMethod }
     override func stop() {
         EventHub.shared.remove(tap); tap = nil
-        if retained { hub.release(); retained = false }
+        // Extra dimming belongs to this feature. The hub only clears it when its last user leaves, and
+        // Brightness per App may still hold it: take the dimming away here so it never outlives the feature.
+        if retained { hub.displays.forEach { $0.setDim(0) }; hub.release(); retained = false }
     }
     func updateKeys() throws {
         EventHub.shared.remove(tap); tap = nil

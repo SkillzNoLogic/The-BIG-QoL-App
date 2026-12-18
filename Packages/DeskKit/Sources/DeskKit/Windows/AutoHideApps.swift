@@ -13,6 +13,7 @@ struct IdleLogic {
     struct App: Equatable { var pid: pid_t, bundleID: String, hidden: Bool, playing: Bool }
     var lastUsed: [pid_t: TimeInterval] = [:]
     private(set) var handled = Set<pid_t>()
+    static let neverQuit: Set<String> = ["com.apple.finder"]
 
     mutating func used(_ pid: pid_t, _ t: TimeInterval) { lastUsed[pid] = t; handled.remove(pid) }
     mutating func forget(_ pid: pid_t) { lastUsed[pid] = nil; handled.remove(pid) }
@@ -27,9 +28,11 @@ struct IdleLogic {
             guard let since = lastUsed[a.pid] else { lastUsed[a.pid] = now; continue } // first seen: start counting
             let rule = rules.first { $0.bundleID == a.bundleID } ?? defaultMinutes.map { IdleRule(bundleID: a.bundleID, minutes: $0, action: defaultAction) }
             guard let rule, rule.action != .never, !handled.contains(a.pid), now - since >= Double(max(1, rule.minutes)) * 60 else { continue }
-            if rule.action == .hide && a.hidden { continue }
-            if a.playing && (rule.action == .quit || spareAudio) { continue }
-            handled.insert(a.pid); out.append((a, rule.action))
+            // Finder is hidden at most, never quit (it would only relaunch, and the settings promise it).
+            let action = rule.action == .quit && Self.neverQuit.contains(a.bundleID) ? IdleRule.Action.hide : rule.action
+            if action == .hide && a.hidden { continue }
+            if a.playing && (action == .quit || spareAudio) { continue }
+            handled.insert(a.pid); out.append((a, action))
         }
         return out
     }

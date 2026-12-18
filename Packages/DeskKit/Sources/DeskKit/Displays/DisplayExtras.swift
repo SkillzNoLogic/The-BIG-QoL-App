@@ -349,7 +349,9 @@ final class AppBrightnessFeature: Feature {
         observers.workspace(NSWorkspace.didActivateApplicationNotification) { [weak self] n in if let id = n.app?.bundleIdentifier { self?.activated(id) } }
     }
     override func stop() {
-        observers.removeAll(); perform(logic.leave()); logic = AppBrightnessLogic()
+        // `isRunning` is still true inside stop(): restore at once, and cancel fades in flight, so that nothing
+        // sets a level (or a software-dimming gamma layer) after the hub has been released.
+        observers.removeAll(); fadeRun += 1; perform(logic.leave(), immediately: true); logic = AppBrightnessLogic()
         if retained { hub.release(); retained = false }
     }
     private func activated(_ id: String) {
@@ -361,16 +363,16 @@ final class AppBrightnessFeature: Feature {
         perform(a)
     }
     private var targets: [DisplayModel] { hub.displays.filter { displays.includes(builtin: $0.isBuiltin) } }
-    private func perform(_ a: AppBrightnessLogic.Action) {
+    private func perform(_ a: AppBrightnessLogic.Action, immediately: Bool = false) {
         switch a {
         case .none: break
-        case .set(let v): targets.forEach { glide($0, to: v) }
-        case .restore(let s): targets.forEach { if let v = s[$0.uuid] { glide($0, to: v) } }
+        case .set(let v): targets.forEach { glide($0, to: v, immediately: immediately) }
+        case .restore(let s): targets.forEach { if let v = s[$0.uuid] { glide($0, to: v, immediately: immediately) } }
         }
     }
     /// Steps towards `v` over `fade` seconds; at once when 0 or when stopping.
-    private func glide(_ m: DisplayModel, to v: Double) {
-        guard fade > 0.05, isRunning else { m.setBrightness(v); return }
+    private func glide(_ m: DisplayModel, to v: Double, immediately: Bool = false) {
+        guard fade > 0.05, isRunning, !immediately else { m.setBrightness(v); return }
         fadeRun += 1
         let n = fadeRun, from = m.brightness, steps = 8
         for i in 1...steps {

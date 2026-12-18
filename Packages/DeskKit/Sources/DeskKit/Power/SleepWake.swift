@@ -15,6 +15,8 @@ struct WakeFlow: Equatable {
     mutating func willSleep(players: [String], ignored: Set<String>) -> Action {
         // Sleeping again before the last wake was dealt with: what we paused then still counts as playing.
         if case .waking = phase { phase = .asleep(resume: true); return .none }
+        // Displays slept first, then the Mac (or the other way round): what we paused then still counts as playing.
+        if case .asleep(resume: true) = phase { return .none }
         let relevant = players.filter { !$0.isEmpty && !ignored.contains($0) }
         phase = .asleep(resume: !relevant.isEmpty)
         return relevant.isEmpty ? .none : .pause

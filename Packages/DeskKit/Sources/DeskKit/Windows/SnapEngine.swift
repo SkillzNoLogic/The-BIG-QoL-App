@@ -168,7 +168,9 @@ struct SnapEngine: Equatable {
     /// What dropping a dragged window at `p` does.
     static func dropZone(_ p: CGPoint, screens: [ScreenInfo], edge: CGFloat = 6, corner: CGFloat = 140,
                          top: SnapTopEdge = .maximize, bottom: SnapBottomEdge = .thirds, corners: Bool = true) -> (SnapAction, ScreenInfo)? {
-        guard let s = screens.first(where: { $0.frame.insetBy(dx: -1, dy: -1).contains(p) }) else { return nil }
+        // The display really holding the pointer first: on an edge shared by two displays the slack of one
+        // would otherwise claim the first column or row of its neighbour.
+        guard let s = screens.first(where: { $0.frame.contains(p) }) ?? screens.first(where: { $0.frame.insetBy(dx: -1, dy: -1).contains(p) }) else { return nil }
         let f = s.frame
         let l = p.x - f.minX < edge, r = f.maxX - 1 - p.x < edge, t = p.y - f.minY < edge, b = f.maxY - 1 - p.y < edge
         guard l || r || t || b else { return nil }
