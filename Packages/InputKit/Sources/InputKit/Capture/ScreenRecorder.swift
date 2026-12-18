@@ -124,8 +124,9 @@ final class ScreenRecorder: Feature {
             Toast.show("Recording stopped: \(e.localizedDescription)", icon: "exclamationmark.triangle"); self.enqueue { await self.finish() }
         }
         session = new
-        try await new.start()
-        guard isRunning else { await finish(); return }
+        // A failed or abandoned start must still stop the capture: once `cleanup()` has dropped the session nobody else would.
+        do { try await new.start() } catch { await new.stop(); throw error }
+        guard isRunning, session === new else { if session === new { await finish() } else { await new.stop() }; return }
         phase = .recording
         Feedback.play(sound)
         if trackClicks {

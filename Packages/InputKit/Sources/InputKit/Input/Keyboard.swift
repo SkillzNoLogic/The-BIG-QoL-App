@@ -6,7 +6,8 @@ import QoLCore
 
 final class AppHotkeys: Feature {
     struct Item: Codable, Identifiable, Equatable { var id = UUID(); var hotkey: Hotkey?; var action: UserAction; var toggles = true }
-    @Setting("app-hotkeys.items") var items: [Item] = [] { didSet { if isRunning { register() } } }
+    /// Re-registered only while not suspended: an edit made while recording or in an excluded app must not grab the keys.
+    @Setting("app-hotkeys.items") var items: [Item] = [] { didSet { if isRunning { release(); recordingChanged() } } }
     /// Outside the allowed apps the shortcuts are let go, so the keys reach the app.
     @Setting("app-hotkeys.apps") var apps = AppFilter() { didSet { if isRunning { recordingChanged() } } }
     @Setting("app-hotkeys.toast") var toast = false

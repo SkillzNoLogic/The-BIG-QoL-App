@@ -74,7 +74,8 @@ enum WindowPick {
         if let picker, let s = NSScreen.underMouse {
             let size = CapturePickerBar.size
             let b = FloatingPanel(size: size, level: NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)) { CapturePickerBar(state: picker) { [weak self] in self?.finish(nil) } }
-            b.setFrameOrigin(CGPoint(x: s.frame.midX - size.width / 2, y: s.visibleFrame.maxY - size.height - 4)) // the bar sits 12 pt inside its window; b.orderFrontRegardless(); bar = b
+            b.setFrameOrigin(CGPoint(x: s.frame.midX - size.width / 2, y: s.visibleFrame.maxY - size.height - 4)) // the bar sits 12 pt inside its window
+            b.orderFrontRegardless(); bar = b
         }
         observers.on(NSApplication.didChangeScreenParametersNotification) { [weak self] in self?.finish(nil) }
         observers.on(NSWorkspace.willSleepNotification, workspace: true) { [weak self] in self?.finish(nil) }

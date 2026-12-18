@@ -405,4 +405,31 @@ import Carbon.HIToolbox
         XCTAssertEqual(m.text(scale: 2, units: .points), "30 × 40  ↗ 50 pt"); XCTAssertEqual(m.text(scale: 2, units: .pixels), "60 × 80  ↗ 100 px")
         XCTAssertEqual(m.text(scale: 2), m.text(scale: 2, units: .both)); XCTAssertEqual(Measurement.make(.zero, CGPoint(x: 30, y: 0), straight: false).text(scale: 1, units: .pixels), "30 × 0 px")
     }
+    // MARK: regressions
+
+    /// A quick physical three-finger click also looks like a three-finger tap: it must make one click, not two.
+    func testMiddleClickPhysicalClickIsNotAlsoATap() {
+        let f = MiddleClick(); f.fingersDown = { 3 }; var t = 100.0; f.now = { t }
+        let tap = TouchGesture(fingers: 3, kind: .tap)
+        f.handle(.leftMouseDown, mouse(.leftMouseDown)); f.handle(.leftMouseUp, mouse(.leftMouseUp))
+        t += 0.2; f.gesture(tap); XCTAssertEqual(posted, [], "the tap belonged to the click")
+        t += 5; f.gesture(tap); XCTAssertEqual(posted.map(\.type), [.otherMouseDown, .otherMouseUp], "a real tap later still clicks")
+        posted = []; f.onClick = false; f.handle(.leftMouseDown, mouse(.leftMouseDown)); f.handle(.leftMouseUp, mouse(.leftMouseUp))
+        t += 0.2; f.gesture(tap); XCTAssertEqual(posted, [], "a plain click with three fingers does not add a middle click either")
+        f.fingersDown = { 1 }; t += 5; f.handle(.leftMouseDown, mouse(.leftMouseDown)); t += 0.2; f.gesture(tap)
+        XCTAssertEqual(posted.count, 2, "a one-finger click does not hide a tap")
+    }
+    /// Editing a shortcut while the shortcuts are let go (recording, or an app where they are off) must not grab the keys again.
+    func testAppHotkeysEditWhileSuspendedDoesNotRegister() {
+        let f = AppHotkeys(); f.apps = AppFilter(mode: .only, apps: []) // never allowed: always suspended
+        FeatureRegistryHarness.start(f); defer { f.stop(); f.state = .off }
+        f.items = [.init(hotkey: Hotkey(kVK_ANSI_K, [.control, .option]), action: .url("example.com"))]
+        XCTAssertEqual(f.taken, [], "no registration was attempted while suspended")
+        f.apps = AppFilter()
+        XCTAssertEqual(f.taken, Set(f.items.map(\.id)), "registered once no longer suspended (tests cannot register, so it counts as taken)")
+    }
+    /// "Also while dragging" can only work if drags reach the detector.
+    func testHotCornersSeeDrags() {
+        XCTAssertTrue(HotCorners.events.contains(.leftMouseDragged)); XCTAssertTrue(HotCorners.events.contains(.mouseMoved))
+    }
 }

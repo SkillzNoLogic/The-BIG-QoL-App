@@ -111,6 +111,10 @@ final class MiddleClick: Feature {
     private var converting: Output?
     /// Injected in tests.
     var fingersDown: () -> Int = { TouchHub.shared.fingersDown }
+    var now: () -> Double = { ProcessInfo.processInfo.systemUptime }
+    /// When the trackpad was last pressed with the chosen number of fingers. The fingers of a quick physical click
+    /// also look like a tap to the recogniser; without this one click would make two.
+    private var pressedAt = -Double.infinity
 
     init() {
         super.init(FeatureInfo(id: "middle-click", title: "Middle Click", summary: "Tap or click with three fingers for a middle click.",
@@ -121,8 +125,7 @@ final class MiddleClick: Feature {
         guard TouchHub.isAvailable else { throw FeatureError("This version of macOS does not offer trackpad contact data.") }
         token = try EventHub.shared.add([.leftMouseDown, .leftMouseDragged, .leftMouseUp], priority: 50) { [weak self] t, e in self?.handle(t, e); return .pass }
         touch = TouchHub.shared.add { [weak self] g in
-            guard let self, self.onTap, g == TouchGesture(fingers: self.fingers, kind: .tap), !LeaveAlone.shared.applies() else { return }
-            self.tapped()
+            self?.gesture(g)
         }
     }
     override func stop() {
@@ -135,6 +138,12 @@ final class MiddleClick: Feature {
         }
         converting = nil
     }
+    /// A tap from the trackpad. Ignored when it was really the fingers of a physical click, which `handle` already converted or passed on.
+    func gesture(_ g: TouchGesture) {
+        guard onTap, g == TouchGesture(fingers: fingers, kind: .tap), now() - pressedAt > TouchHub.shared.config.tapMaxDuration + 0.25,
+              !LeaveAlone.shared.applies() else { return }
+        tapped()
+    }
     func tapped() {
         switch output {
         case .middle: Post.click(.center, at: Post.cursor)
@@ -146,7 +155,9 @@ final class MiddleClick: Feature {
     /// Rewrites a physical click made with three fingers, including its drag and release.
     func handle(_ t: CGEventType, _ e: CGEvent) {
         if t == .leftMouseDown {
-            converting = onClick && fingersDown() == fingers && !LeaveAlone.shared.applies() ? output : nil
+            let n = fingersDown()
+            if n == fingers { pressedAt = now() }
+            converting = onClick && n == fingers && !LeaveAlone.shared.applies() ? output : nil
             if converting != nil, haptic || sound != .none { Feedback.later(sound: sound, haptic: haptic) }
         }
         guard let out = converting else { return }

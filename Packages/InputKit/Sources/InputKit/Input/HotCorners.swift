@@ -67,9 +67,11 @@ final class HotCorners: Feature {
     }
     override func start() throws {
         loadDisplays()
-        token = try EventHub.shared.add([.mouseMoved], priority: 0) { [weak self] _, e in self?.moved(e.location); return .pass }
+        token = try EventHub.shared.add(Self.events, priority: 0) { [weak self] _, e in self?.moved(e.location); return .pass }
         observers.on(NSApplication.didChangeScreenParametersNotification) { [weak self] in self?.loadDisplays() }
     }
+    /// While a button is held the pointer sends drags, not moves: without them "Work while dragging" could never fire.
+    static let events: [CGEventType] = [.mouseMoved, .leftMouseDragged]
     override func stop() { EventHub.shared.remove(token); token = nil; pending?.cancel(); pending = nil; observers.removeAll() }
     private func loadDisplays() {
         detector = configured(); displays = NSScreen.screens.map { Screens.toQuartz($0.frame) }
