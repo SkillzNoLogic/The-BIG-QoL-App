@@ -182,21 +182,77 @@ struct AgentActivity: Equatable {
 }
 @MainActor final class CodingAgentsFeature: Feature {
     @Setting("coding-agents.notify") var notify = true
+    @Setting("coding-agents.transcripts") var transcripts = true
+    /// Minutes a task must have run before its end is announced.
+    @Setting("coding-agents.longTask") var longTask = 2.0
+    @Setting("coding-agents.systemNotice") var systemNotice = false
     @Published private(set) var agents: [CodingAgent] = []
     @Published private(set) var activity = AgentActivity()
+    @Published private(set) var sessions: [AgentSession] = []
+    @Published private(set) var now = Date()
+    private var tracker = AgentTaskTracker()
+    private let scanner = TranscriptScanner(), home: URL
     private var task: Task<Void, Never>?
-    init() { super.init(FeatureInfo(id: "coding-agents", title: "Coding Agents", summary: "Shows Claude Code and Codex sessions running in terminals on this Mac and tells you when one goes quiet.", icon: "terminal.fill", category: .ai, maturity: .beta, keywords: ["claude code", "codex", "cli"], limitations: "Whether an agent is working is estimated from its processor use, because the tools do not publish a status. Prompts and files are never read.")) }
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+        self.home = home
+        super.init(FeatureInfo(id: "coding-agents", title: "Coding Agents", summary: "Shows Claude Code, Codex, GitHub Copilot CLI, Cursor and OpenCode sessions on this Mac and tells you when a long task finishes.", icon: "terminal.fill", category: .ai, maturity: .beta, keywords: ["claude code", "codex", "cli", "copilot", "cursor", "opencode"],
+            limitations: "Claude Code and Codex are found by their processes; whether they work is estimated from processor use. Copilot CLI (~/.copilot/session-state), Cursor (~/.cursor/projects/*/agent-transcripts) and OpenCode 1.2+ (opencode.db, read-only) are read from their local session logs: only event types, times, folders, models and tool names are decoded, never messages, and no login data. Cursor's transcripts carry no status, so a Cursor task counts as finished 30 seconds after its transcript stops changing. Older OpenCode versions that keep JSON files are not read. Nothing is sent anywhere."))
+    }
     override func start() throws { if !Settings.isTesting { task = poll(every: 5) { [weak self] in await self?.refresh() } } }
-    override func stop() { task?.cancel(); task = nil; agents = []; activity = AgentActivity() }
-    private func refresh() async { let a = await CodingAgent.scan(); guard !Task.isCancelled else { return }; agents = a; for x in activity.update(a) where notify { Toast.show("\(x.tool) is waiting\(x.folder.map { " in \(($0 as NSString).lastPathComponent)" } ?? "")", icon: "terminal") } }
+    override func stop() { task?.cancel(); task = nil; agents = []; activity = AgentActivity(); sessions = []; tracker = AgentTaskTracker() }
+    private func refresh() async {
+        let a = await CodingAgent.scan(); guard !Task.isCancelled else { return }
+        agents = a; for x in activity.update(a) where notify { Toast.show("\(x.tool) is waiting\(x.folder.map { " in \(($0 as NSString).lastPathComponent)" } ?? "")", icon: "terminal") }
+        guard transcripts else { sessions = []; return }
+        let s = await scanner.scan(home: home); guard !Task.isCancelled else { return }
+        absorb(s, now: Date())
+    }
+    /// Takes a scan and announces tasks that ran at least `longTask` minutes and have just finished.
+    @discardableResult func absorb(_ s: [AgentSession], now: Date) -> [AgentTaskTracker.Finished] {
+        self.now = now; sessions = s.filter { now.timeIntervalSince($0.lastActivity) < 3600 || $0.isWorking(now) }
+        let done = tracker.update(s, now: now, threshold: longTask * 60)
+        for d in done where notify {
+            let text = "\(d.session.tool) finished after \(Dates.duration(d.duration))\(d.session.folder.map { " in \(($0 as NSString).lastPathComponent)" } ?? "")"
+            Toast.show(text, icon: "checkmark.circle")
+            if systemNotice { SystemNotice.post(title: "Agent task finished", body: text) }
+        }
+        return done
+    }
     override var notchWidgets: [NotchWidget] { [NotchWidget(id: "coding-agents.list", title: "Agents", icon: "terminal.fill", size: .medium) { CodingAgentsView(f: self).padding(6) }] }
     override var settingsView: AnyView? { AnyView(CodingAgentsSettings(f: self)) }
 }
-struct CodingAgentsSettings: View { @ObservedObject var f: CodingAgentsFeature; var body: some View { SettingsGroup { Toggle("Show a message when an agent goes quiet", isOn: $f.notify); CodingAgentsView(f: f).frame(minHeight: 60) } } }
+struct CodingAgentsSettings: View {
+    @ObservedObject var f: CodingAgentsFeature
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Sessions") { CodingAgentsView(f: f).frame(minHeight: 60) }
+            SettingsGroup("Notices", footer: "Copilot CLI, Cursor and OpenCode are read from their session logs on this Mac. Only times, folders and tool names are used; messages are never read.") {
+                Toggle("Show a message when an agent goes quiet or a long task finishes", isOn: $f.notify)
+                SliderRow("Long task", value: $f.longTask, in: 0...30) { $0 < 0.5 ? "Any" : "\(Int($0.rounded())) min" }
+                Toggle("Also post a macOS notification", isOn: Binding(get: { f.systemNotice }, set: { f.systemNotice = $0; if $0 { SystemNotice.requestAccess() } })).disabled(!f.notify)
+                Toggle("Read Copilot CLI, Cursor and OpenCode session logs", isOn: $f.transcripts)
+            }
+        }
+    }
+}
 struct CodingAgentsView: View {
     @ObservedObject var f: CodingAgentsFeature
     var body: some View {
-        if f.agents.isEmpty { EmptyState("No coding agents running", "terminal") }
-        else { VStack(spacing: 5) { ForEach(f.agents) { a in let on = f.activity.busy.contains(a.pid); HStack { Circle().fill(on ? .green : .secondary).frame(width: 7, height: 7).accessibilityHidden(true); Text(a.tool); Text(a.folder.map { ($0 as NSString).lastPathComponent } ?? "").foregroundStyle(.secondary).lineLimit(1); Spacer(); Text("\(on ? "Working" : "Quiet") · \(a.elapsed)").foregroundStyle(.secondary) }.font(.caption) }; Spacer(minLength: 0) } }
+        if f.agents.isEmpty && f.sessions.isEmpty { EmptyState("No coding agents running", "terminal") }
+        else {
+            VStack(spacing: 5) {
+                ForEach(f.agents) { a in let on = f.activity.busy.contains(a.pid); HStack { Circle().fill(on ? .green : .secondary).frame(width: 7, height: 7).accessibilityHidden(true); Text(a.tool); Text(a.folder.map { ($0 as NSString).lastPathComponent } ?? "").foregroundStyle(.secondary).lineLimit(1); Spacer(); Text("\(on ? "Working" : "Quiet") · \(a.elapsed)").foregroundStyle(.secondary) }.font(.caption) }
+                ForEach(f.sessions) { s in
+                    let on = s.isWorking(f.now)
+                    HStack {
+                        Circle().fill(on ? .green : .secondary).frame(width: 7, height: 7).accessibilityHidden(true)
+                        Text(s.tool); Text(s.folder.map { ($0 as NSString).lastPathComponent } ?? "").foregroundStyle(.secondary).lineLimit(1)
+                        Spacer()
+                        Text(on ? (["Working", s.activity, s.started.map { Dates.duration(f.now.timeIntervalSince($0)) }].compactMap { $0 }.joined(separator: " · ")) : "Idle · \(Dates.ago(s.lastActivity))").foregroundStyle(.secondary).lineLimit(1)
+                    }.font(.caption).accessibilityElement(children: .combine)
+                }
+                Spacer(minLength: 0)
+            }
+        }
     }
 }

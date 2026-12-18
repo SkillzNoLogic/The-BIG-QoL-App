@@ -74,3 +74,41 @@ enum ColorTemperature {
         Set(layers.values.flatMap(\.keys)).intersection(NSScreen.screens.map(\.displayID)).forEach(apply)
     }
 }
+
+/// Darkening by a black, click-through window instead of gamma: works where gamma tables are not honoured
+/// (DisplayLink, AirPlay, Sidecar) and does not fight other apps that write gamma. Excluded from screenshots.
+@MainActor final class DimOverlay {
+    static let shared = DimOverlay()
+    private var panels: [CGDirectDisplayID: NSPanel] = [:]
+    private var observers = Observers()
+
+    /// 0 removes the overlay.
+    func set(_ d: CGDirectDisplayID, alpha: Double) {
+        guard !Settings.isTesting else { return }
+        guard alpha > 0.001, let s = NSScreen.screens.first(where: { $0.displayID == d }) else { panels.removeValue(forKey: d)?.orderOut(nil); idle(); return }
+        let p = panels[d] ?? make()
+        panels[d] = p
+        p.alphaValue = min(alpha, BrightnessScale.maxOverlay)
+        p.setFrame(s.frame, display: false)
+        p.orderFrontRegardless()
+        if observers.isEmpty { observers.on(NSApplication.didChangeScreenParametersNotification) { [weak self] _ in self?.follow() } }
+    }
+    func clear() { panels.values.forEach { $0.orderOut(nil) }; panels = [:]; idle() }
+    var displays: Set<CGDirectDisplayID> { Set(panels.keys) }
+
+    private func idle() { if panels.isEmpty { observers.removeAll() } }
+    private func follow() {
+        for (d, p) in panels {
+            if let s = NSScreen.screens.first(where: { $0.displayID == d }) { p.setFrame(s.frame, display: false) } else { p.orderOut(nil); panels[d] = nil }
+        }
+        idle()
+    }
+    private func make() -> NSPanel {
+        let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.level = .screenSaver; p.backgroundColor = .black; p.isOpaque = false; p.hasShadow = false
+        p.ignoresMouseEvents = true; p.hidesOnDeactivate = false; p.isReleasedWhenClosed = false; p.animationBehavior = .none
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        p.sharingType = .none
+        return p
+    }
+}

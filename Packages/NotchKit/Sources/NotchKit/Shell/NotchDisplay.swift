@@ -13,6 +13,8 @@ final class NotchDisplay: ObservableObject {
     @Published var tab = homeTab
     @Published var editing = false
     @Published var dropTargeted = false
+    /// Folder on Home that is open right now.
+    @Published var openFolder: String?
     private(set) var machine = NotchMachine()
     /// Injected in tests and previews.
     var widgetSource: @MainActor () -> [NotchWidget] = { FeatureRegistry.shared.notchWidgets }
@@ -24,16 +26,40 @@ final class NotchDisplay: ObservableObject {
         if machine.phase != phase {
             withAnimation(Motion.phase(opening: machine.phase > phase)) { phase = machine.phase }
             if phase != .expanded, editing { editing = false }
+            if phase != .expanded, openFolder != nil { openFolder = nil }
         }
         return fx
     }
 
     // MARK: Content
 
+    /// Stable id of this display, nil when macOS gave none (then the global order applies).
+    var displayKey: String? { layout.screen.stableID }
+    /// Order in effect on this display.
+    var home: Arrangement { feature.homeSet.resolved(for: displayKey) }
+    var tabs: Arrangement { feature.tabsSet.resolved(for: displayKey) }
+    func editHome(_ body: (inout Arrangement) -> Void) { feature.homeSet.edit(for: displayKey, body) }
+
     var tiles: [NotchWidget] { widgetSource().filter { $0.size != .page } }
     var pages: [NotchWidget] { widgetSource().filter { $0.size == .page } }
-    var visibleTiles: [NotchWidget] { pick(tiles, feature.home.visible(tiles.map(\.id))) }
-    var visiblePages: [NotchWidget] { pick(pages, feature.tabs.visible(pages.map(\.id))) }
+    /// Home tiles with folders in place of their members.
+    var homeEntries: [NotchWidget] {
+        feature.homeEntries(tiles) { [weak self] f, members in
+            AnyView(FolderTile(title: f.title, icons: members.map(\.icon)) { withAnimation(Motion.content) { self?.openFolder = f.id } })
+        }
+    }
+    /// Members of the open folder, nil when none is open or it no longer holds two available widgets.
+    var folderMembers: [NotchWidget]? {
+        guard let id = openFolder else { return nil }
+        let t = tiles, ids = feature.folders.members(id, available: t.map(\.id))
+        return ids.count >= 2 ? pick(t, ids) : nil
+    }
+    var visibleTiles: [NotchWidget] {
+        if let m = folderMembers { return m }
+        let e = homeEntries
+        return pick(e, home.visible(e.map(\.id)))
+    }
+    var visiblePages: [NotchWidget] { pick(pages, tabs.visible(pages.map(\.id))) }
     private func pick(_ w: [NotchWidget], _ ids: [String]) -> [NotchWidget] {
         let by = Dictionary(w.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         return ids.compactMap { by[$0] }
@@ -44,7 +70,7 @@ final class NotchDisplay: ObservableObject {
     func stepTab(_ d: Int) {
         let t = tabIDs, i = t.firstIndex(of: selectedPage?.id ?? Self.homeTab) ?? 0
         let j = min(max(i + d, 0), t.count - 1)
-        if j != i { withAnimation(Motion.content) { tab = t[j]; editing = false } }
+        if j != i { withAnimation(Motion.content) { tab = t[j]; editing = false; openFolder = nil } }
     }
 
     var activities: [LiveActivity] { LiveActivities.shared.ranked(hiding: feature.hiddenActivities) }
@@ -56,7 +82,7 @@ final class NotchDisplay: ObservableObject {
     var homeRows: Int { GridPacker.rows(units: visibleTiles.map(Self.units), columns: layout.size.columns).count }
     var homeContentHeight: CGFloat {
         let rows = CGFloat(min(2, max(1, homeRows)))
-        return rows * NotchLayout.cell.height + (rows - 1) * NotchLayout.gap + (editing ? 46 : 0)
+        return rows * NotchLayout.cell.height + (rows - 1) * NotchLayout.gap + (editing ? 46 : 0) + (folderMembers != nil ? HomeGrid.folderHeader : 0)
     }
     func closedSize(withDetail: Bool = true) -> CGSize {
         guard let a = activity else { return layout.idleSize() }

@@ -6,6 +6,8 @@ struct ScreenInfo: Equatable, Identifiable {
     var id: UInt32
     /// Survives reconnecting; used as the settings key.
     var uuid: String
+    /// Set only when macOS gave a real display UUID. Orders per display use it; without it the global order applies.
+    var stableID: String?
     var name: String
     /// Cocoa coordinates (bottom-left origin, may be negative).
     var frame: CGRect
@@ -17,7 +19,7 @@ struct ScreenInfo: Equatable, Identifiable {
     var menuBarHeight: CGFloat
 
     init(id: UInt32, uuid: String? = nil, name: String, frame: CGRect, notch: CGSize? = nil, centerX: CGFloat? = nil, menuBarHeight: CGFloat = 24) {
-        self.id = id; self.uuid = uuid ?? "display-\(id)"; self.name = name; self.frame = frame
+        self.id = id; self.uuid = uuid ?? "display-\(id)"; self.stableID = uuid; self.name = name; self.frame = frame
         self.notch = notch; self.centerX = centerX ?? frame.midX; self.menuBarHeight = menuBarHeight
     }
 

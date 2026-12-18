@@ -76,6 +76,15 @@ actor UsageScanner {
                 for x in r { if let o = seen[x.key], o.use.output > x.use.output { continue }; seen[x.key] = x }   // resumed sessions repeat earlier answers
             }
         }
+        // OpenCode keeps every message in one database; it is read again only when it or its write-ahead log changed.
+        for db in OpenCodeStore.databases(OpenCodeStore.dataDirectory(home: home)) {
+            if Task.isCancelled { return [] }
+            let stamp = [db, URL(fileURLWithPath: db.path + "-wal")].compactMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]) }
+            let m = stamp.compactMap(\.contentModificationDate).max() ?? .distantPast, s = stamp.compactMap(\.fileSize).reduce(0, +)
+            alive.insert(db.path); let r: [UsageRecord]
+            if let c = cache[db.path], c.0 == m, c.1 == s { r = c.2 } else { r = OpenCodeStore.usage(db, since: since); cache[db.path] = (m, s, r) }
+            for x in r where x.date >= since { seen[x.key] = x }
+        }
         cache = cache.filter { alive.contains($0.key) }; return Array(seen.values)
     }
 }
@@ -103,7 +112,7 @@ struct UsageSummary: Equatable {
     @Published private(set) var loaded = false
     @Published var days = 7 { didSet { summary = UsageSummary(records, days: days) } }
     private let scanner = UsageScanner(), home: URL; private var task: Task<Void, Never>?
-    init(home: URL = FileManager.default.homeDirectoryForCurrentUser) { self.home = home; super.init(FeatureInfo(id: "ai-stats", title: "AI Usage", summary: "Counts the tokens Claude Code and Codex used on this Mac and shows your OpenRouter credit. Contacts openrouter.ai only if you added its key in AI Chat.", icon: "gauge.with.dots.needle.50percent", category: .ai, keywords: ["tokens", "cost", "claude code", "codex", "credits"], limitations: "Only counters, model names and times are read from the logs, never messages. The cost is what Claude models would cost at API list prices, not what a subscription charges. Other models are counted without a price. Subscription limits are not available to apps.")) }
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser) { self.home = home; super.init(FeatureInfo(id: "ai-stats", title: "AI Usage", summary: "Counts the tokens Claude Code, Codex and OpenCode used on this Mac and shows your OpenRouter credit. Contacts openrouter.ai only if you added its key in AI Chat.", icon: "gauge.with.dots.needle.50percent", category: .ai, keywords: ["tokens", "cost", "claude code", "codex", "opencode", "credits"], limitations: "Only counters, model names and times are read from the logs, never messages. The cost is what Claude models would cost at API list prices, not what a subscription charges. Other models are counted without a price. Subscription limits are not available to apps. OpenCode is read from its database (version 1.2 and later) without changing it. Copilot CLI and Cursor are not counted: Cursor keeps no token counts on this Mac, and Copilot CLI keeps them in an undocumented form.")) }
     override func start() throws { if !Settings.isTesting { task = poll(every: 120) { [weak self] in await self?.refresh() } } }
     override func stop() { task?.cancel(); task = nil; records = []; summary = UsageSummary(); credits = nil; loaded = false }
     static func credits(_ v: JSONValue) -> (left: Double, used: Double)? { guard let c = v["data"]?["total_credits"]?.double, let u = v["data"]?["total_usage"]?.double else { return nil }; return (c - u, u) }

@@ -66,16 +66,23 @@ struct AppArrivals {
 @MainActor final class DmgCleaner: Feature {
     @Setting("dmg-cleaner.automatic") var automatic = false
     @Setting("dmg-cleaner.archives") var archives = false
+    @Setting("dmg-cleaner.offer-install") var offerInstall = true
+    @Setting("dmg-cleaner.install-trash") var installTrash = true
     @Published private(set) var log: [String] = []
     private var watcher: FolderWatcher?, arrivals: AppArrivals?, task: Task<Void, Never>?, mountObserver: NSObjectProtocol?
     /// Contents of images seen while running, so that an image ejected before we look is still recognised.
     private var seen: [String: (DiskImage, [AppIdentity])] = [:]
+    /// Images mounted now that were already there or already asked about. Pruned on every look, so a remount asks again.
+    private var offered = Set<String>(), primed = false
+    /// Apps this feature is copying into Applications: the arrival watcher leaves them alone.
+    private var installing = Set<String>()
+    private let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first ?? URL(fileURLWithPath: NSHomeDirectory() + "/Downloads")
     private let folders = [FileManager.SearchPathDirectory.downloadsDirectory, .desktopDirectory].flatMap { FileManager.default.urls(for: $0, in: .userDomainMask) }
 
     init() {
-        super.init(FeatureInfo(id: "dmg-cleaner", title: "Installer Cleanup", summary: "After you copy an app to Applications, ejects the disk image it came from and moves the .dmg to the Trash.",
+        super.init(FeatureInfo(id: "dmg-cleaner", title: "Installer Cleanup", summary: "Offers to install the app from a disk image you open. After an app is in Applications, ejects the image it came from and moves the .dmg to the Trash.",
             icon: "opticaldiscdrive", category: .cleanup, risk: .caution, keywords: ["dmg", "disk image", "installer", "eject"],
-            limitations: "Only images in Downloads and on the Desktop are removed, and only when they hold the same app in the same version. An image that is still in use is left mounted."))
+            limitations: "Only images in Downloads and on the Desktop are removed automatically, and only when they hold the same app in the same version. An image that is still in use is left mounted. The install offer skips images that software mounted out of sight or from temporary folders, images with more than one app, and folders holding a file named \(InstallOffer.marker). Installing needs write access to /Applications; this app does not ask for an administrator password."))
     }
     override func start() throws {
         guard !Settings.isTesting else { return }
@@ -91,7 +98,7 @@ struct AppArrivals {
         remember()
     }
     override func stop() {
-        watcher?.stop(); watcher = nil; task?.cancel(); task = nil; arrivals = nil; seen = [:]
+        watcher?.stop(); watcher = nil; task?.cancel(); task = nil; arrivals = nil; seen = [:]; offered = []; primed = false; installing = []
         if let o = mountObserver { NSWorkspace.shared.notificationCenter.removeObserver(o) }; mountObserver = nil
     }
     private func remember() {
@@ -99,7 +106,56 @@ struct AppArrivals {
             let l = await Task.detached(priority: .utility) { DiskImages.mounted().map { ($0, DiskImages.contents($0)) } }.value
             guard let self, self.arrivals != nil || self.task != nil else { return }
             for i in l { self.seen[i.0.path] = i }
+            let current = Set(l.map(\.0.path)), fresh = self.primed ? l.filter { !self.offered.contains($0.0.path) } : []
+            self.offered = self.offered.intersection(current).union(current); self.primed = true
+            for i in fresh where self.offerInstall { await self.offer(i.0, i.1) }
         }
+    }
+    /// Asks to install the app from a newly mounted image, then ejects it and, if ticked, moves the image to the Trash.
+    private func offer(_ image: DiskImage, _ apps: [AppIdentity]) async {
+        guard let app = InstallOffer.single(apps) else { return }
+        let dest = URL(fileURLWithPath: "/Applications").appendingPathComponent(app.url.lastPathComponent)
+        let (ok, existing, canTrash) = await Task.detached(priority: .utility) { () -> (Bool, AppIdentity??, Bool) in
+            let ok = InstallOffer.shouldOffer(image, browsable: InstallOffer.browsable(image.mounts))
+            let e: AppIdentity?? = FileManager.default.fileExists(atPath: dest.path) ? .some(AppInventory.basics(dest)) : .none
+            let u = URL(fileURLWithPath: image.path)
+            return (ok, e, ["dmg", "iso", "img", "sparseimage"].contains(u.pathExtension.lowercased()) && DiskScan.exists(u) && SafeFiles.refusal(for: u) == nil)
+        }.value
+        guard ok, isRunning, offerInstall else { return }
+        // Same app, same version already installed: nothing to offer. The normal clean-up still applies.
+        if case .some(.some(let e)) = existing, e.bundleID.lowercased() == app.bundleID.lowercased(), e.version == app.version { return }
+        let name = (image.path as NSString).lastPathComponent, inDownloads = InstallOffer.trashTicked(image.path, downloads: downloads, preferred: true)
+        guard let answer = InstallPrompt.ask(app: app, imageName: name, canTrash: canTrash, ticked: InstallOffer.trashTicked(image.path, downloads: downloads, preferred: installTrash), inDownloads: inDownloads) else { return }
+        if let e = existing {
+            let what = e.map { "\($0.name)\($0.version.isEmpty ? "" : " " + $0.version)" } ?? dest.lastPathComponent
+            guard confirm("Replace \(what)?", "\(dest.path) will be moved to the Trash, where you can get it back, and replaced with \(app.name)\(app.version.isEmpty ? "" : " " + app.version) from “\(name)”.", button: "Move to Trash and Replace") else { return }
+        }
+        guard isRunning else { return }
+        installing.insert(dest.path)
+        let src = app.url, r = await Task.detached(priority: .userInitiated) { AppInstaller.install(src, into: dest.deletingLastPathComponent(), trash: { SafeFiles.trash($0) }) }.value
+        Task { [weak self] in try? await Task.sleep(for: .seconds(60)); self?.installing.remove(dest.path) }
+        switch r {
+        case .failure(let e): note(e.message, "exclamationmark.triangle"); return
+        case .success: note("Installed \(app.name) in Applications.", "checkmark.circle")
+        }
+        let ejected = await eject(image)
+        guard answer.trashImage else { return }
+        guard ejected else { note("“\(name)” is still mounted, so it was not moved to the Trash.", "exclamationmark.triangle"); return }
+        await trashImage(URL(fileURLWithPath: image.path))
+    }
+    /// Never forced: a busy image means something is still being copied or running from it. True when it is no longer mounted.
+    private func eject(_ image: DiskImage) async -> Bool {
+        let name = (image.path as NSString).lastPathComponent, dev = image.device
+        var r = await Shell.run("/usr/bin/hdiutil", ["detach", dev], timeout: 60)
+        if !r.ok { try? await Task.sleep(for: .seconds(5)); r = await Shell.run("/usr/bin/hdiutil", ["detach", dev], timeout: 60) }
+        guard r.ok else { note("“\(name)” is still in use and was left alone.", "exclamationmark.triangle"); return false }
+        seen[image.path] = nil; offered.remove(image.path)
+        return true
+    }
+    private func trashImage(_ url: URL) async {
+        let name = url.lastPathComponent
+        let (o, size) = await Task.detached { () -> (SafeFiles.Outcome, Int64) in let s = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0; return (SafeFiles.trash([url]), s) }.value
+        if let e = o.failed.first { note("Could not remove “\(name)”: \(e.1)", "exclamationmark.triangle") } else { note("Moved “\(name)” (\(size.fileSize)) to the Trash.", "trash") }
     }
     private func changed() {
         task?.cancel()
@@ -113,6 +169,7 @@ struct AppArrivals {
         }
     }
     private func handle(_ app: AppIdentity) async {
+        guard !installing.contains(app.path) else { return }
         let now = await Task.detached { DiskImages.mounted().map { ($0, DiskImages.contents($0)) } }.value
         var all = seen; for i in now { all[i.0.path] = i }
         if let m = DiskImages.source(of: app, images: Array(all.values)) {
@@ -124,18 +181,10 @@ struct AppArrivals {
                 guard confirm("\(app.name) is installed. Clean up its disk image?", "“\(name)” will be ejected" + (trash ? " and moved to the Trash." : ". The file is not in Downloads or on the Desktop, so it stays where it is.")
                     + (m.onlyApp ? "" : "\n\nThe image also contains other apps."), button: trash ? "Eject and Move to Trash" : "Eject", destructive: false) else { return }
             }
-            if mounted {
-                // Never forced: a busy image means something is still being copied or running from it.
-                let dev = m.image.device
-                var r = await Shell.run("/usr/bin/hdiutil", ["detach", dev], timeout: 60)
-                if !r.ok { try? await Task.sleep(for: .seconds(5)); r = await Shell.run("/usr/bin/hdiutil", ["detach", dev], timeout: 60) }
-                guard r.ok else { note("“\(name)” is still in use and was left alone.", "exclamationmark.triangle"); return }
-            }
+            if mounted { guard await eject(m.image) else { return } }
             seen[m.image.path] = nil
             guard trash else { note("Ejected “\(name)”.", "eject"); return }
-            let url = URL(fileURLWithPath: m.image.path), size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
-            let o = await Task.detached { SafeFiles.trash([url]) }.value
-            if let e = o.failed.first { note("Could not remove “\(name)”: \(e.1)", "exclamationmark.triangle") } else { note("Moved “\(name)” (\(size.fileSize)) to the Trash.", "trash") }
+            await trashImage(URL(fileURLWithPath: m.image.path))
         } else if archives {
             let f = folders, url = app.url
             let l = await Task.detached(priority: .utility) { DiskImages.archives(for: url, folders: f) }.value
@@ -151,6 +200,10 @@ struct AppArrivals {
 struct DmgView: View {
     @ObservedObject var f: DmgCleaner
     var body: some View {
+        SettingsGroup("When you open a disk image", footer: "Skipped for images that software mounts out of sight, images in temporary folders, and images in a folder that holds a file named \(InstallOffer.marker) (it also covers the folders inside). Images outside Downloads are only moved to the Trash when you tick the box for that install.") {
+            SettingsRow("Offer to install the app", detail: "Copies it to Applications, asks before replacing a copy that is already there, then ejects the image.") { Toggle("Offer to install the app", isOn: $f.offerInstall).toggleStyle(.switch) }
+            SettingsRow("Tick “Move to the Trash” for images in Downloads", detail: "You can still untick it each time.") { Toggle("Tick “Move to the Trash” for images in Downloads", isOn: $f.installTrash).toggleStyle(.switch) }.disabled(!f.offerInstall)
+        }
         SettingsGroup("After an app is installed") {
             SettingsRow("When the disk image is found", detail: "Automatic still asks when an image holds more than one app.") {
                 Picker("When the disk image is found", selection: $f.automatic) { Text("Ask me").tag(false); Text("Clean up automatically").tag(true) }.fixedSize()

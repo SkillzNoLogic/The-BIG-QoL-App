@@ -9,6 +9,6 @@ import QoLCore
          WeatherFeature(), StocksFeature(), CameraMirrorFeature(), TeleprompterFeature(),
          NotchPetFeature(), QuickNoteFeature(), NotchTerminalFeature(),
          CountdownsFeature(), WorldClockFeature(), YearProgressFeature(),
-         QuickLaunchFeature(), QuickTogglesFeature(), FringeFeature(), BatteryLiveFeature()]
+         QuickLaunchFeature(), QuickTogglesFeature(), FringeFeature(), BatteryLiveFeature(), DeviceConnectFeature()]
     }
 }

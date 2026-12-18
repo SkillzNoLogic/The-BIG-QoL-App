@@ -65,11 +65,12 @@ struct ClipboardPanel: View {
             Spacer(minLength: 4)
             if m.marked.contains(e.id) { Image(systemName: "checkmark.circle.fill") }
             if e.pinned { Image(systemName: "pin.fill").font(.caption) }
+            if e.sensitive == true { Image(systemName: "lock.fill").font(.caption).accessibilityLabel("Sensitive") }
             if i < 9 { Text("⌘\(i + 1)").font(.caption2).foregroundStyle(on ? .white.opacity(0.8) : .secondary) }
         }
         .padding(.horizontal, 8).padding(.vertical, 5).foregroundStyle(on ? .white : .primary).background(on ? Color.accentColor : .clear, in: .rect(cornerRadius: 7)).contentShape(.rect)
         .onTapGesture { if NSEvent.modifierFlags.contains(.command) { m.toggleMark(e) } else if on { f.paste(e) } else { m.index = i } }
-        .contextMenu { Button("Paste") { f.paste(e) }; Button("Paste as Plain Text") { f.paste(e, plain: true) }; Button("Copy") { f.copy(e) }; Button(e.pinned ? "Unpin" : "Pin") { f.pin(e) }; Button("Delete") { f.delete([e.id]) } }
+        .contextMenu { Button("Paste") { f.paste(e) }; Button("Paste as Plain Text") { f.paste(e, plain: true) }; Button("Copy") { f.copy(e) }; Button(e.pinned ? "Unpin" : "Pin") { f.pin(e) }; Button(e.sensitive == true ? "Unmark Sensitive" : "Mark as Sensitive") { f.toggleSensitive(e) }; Button("Delete") { f.delete([e.id]) } }
         .accessibilityElement(children: .combine).accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
 }
@@ -115,6 +116,16 @@ struct ClipboardSettings: View {
                 Toggle("Make text in images searchable", isOn: $f.ocr).disabled(!f.saveImages)
                 Toggle("Clear history when BigQoL quits or this is turned off", isOn: $f.clearOnQuit)
                 SettingsRow("\(f.entries.count) entries") { Button("Clear History…") { f.askClear() }.disabled(f.entries.isEmpty) }
+            }
+            SettingsGroup("Clear the clipboard", footer: "Empties the system clipboard, only if it still holds what was copied. History stays, except entries marked as sensitive (right-click an entry). Passwords from password managers are never saved in history.") {
+                SettingsRow("After copying") { Picker("After copying", selection: $f.autoClearAfter) { ForEach(ClipboardAutoClear.delays, id: \.0) { Text($0.1).tag($0.0) } }.frame(width: 140) }
+                Toggle("When the Mac goes to sleep", isOn: $f.autoClearOnSleep)
+                Toggle("When the screen locks", isOn: $f.autoClearOnLock)
+                SettingsRow("Applies to") { Picker("Applies to", selection: $f.autoClearScope) { ForEach(ClipboardAutoClear.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.frame(width: 220) }.disabled(f.autoClearAfter == 0 && !f.autoClearOnSleep && !f.autoClearOnLock)
+            }
+            SettingsGroup("Images", footer: "Saves the copied image as a PNG in the folder of the front Finder window, or on the Desktop. Existing files are never replaced. Also available as the command “Paste Image as File”.") {
+                Toggle("Press ⌘V in Finder to save a copied image as a file", isOn: Binding(get: { f.finderPasteImage }, set: { f.finderPasteImage = $0; f.syncFinderTap(active: f.isRunning) }))
+                if f.finderPasteImage, !Permissions.shared.isGranted(.accessibility) { SettingsRow("Needs Accessibility access") { Button("Allow…") { Permissions.shared.request(.accessibility) } } }
             }
             SettingsGroup("Pasting") { Toggle("Always paste as plain text", isOn: $f.plainByDefault)
                 SettingsRow("Paste stack", detail: "Copy several things, then paste them one after another.") { Button(f.stackMode ? "Stop" : "Start") { f.toggleStack() }.disabled(!f.isRunning) } }

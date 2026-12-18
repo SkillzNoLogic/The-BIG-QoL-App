@@ -43,7 +43,7 @@ final class TextClarityFeature: Feature {
             let px = CGSize(width: s.frame.width * s.backingScaleFactor, height: s.frame.height * s.backingScaleFactor)
             let native = DisplayConfig.modes(s.displayID).map(\.0).filter { !$0.isHiDPI }.max { $0.pixelWidth < $1.pixelWidth }
             let n = native.map { CGSize(width: $0.pixelWidth, height: $0.pixelHeight) } ?? px
-            return (s.localizedName, TextClarityLogic.advice(scale: s.backingScaleFactor, ppi: TextClarityLogic.ppi(pixels: n, millimeters: CGDisplayScreenSize(s.displayID)), pixels: px, native: n))
+            return (s.deskName, TextClarityLogic.advice(scale: s.backingScaleFactor, ppi: TextClarityLogic.ppi(pixels: n, millimeters: CGDisplayScreenSize(s.displayID)), pixels: px, native: n))
         }
     }
     override var settingsView: AnyView? { AnyView(TextClaritySettings(f: self)) }
@@ -115,7 +115,7 @@ final class DisplayDisconnectFeature: Feature {
         if let r = DisconnectRule.refusal(id, active: active.filter { !covered.contains($0) || $0 == id }) { Toast.show(r, icon: "display"); return }
         guard trial == nil else { return }
         // Recorded first: if the app dies in between, the next start brings the display back.
-        off.append(Off(id: id, name: s.localizedName))
+        off.append(Off(id: id, name: s.deskName))
         do { try setEnabled(id, false) } catch { off.removeAll { $0.id == id }; Toast.show(error.localizedDescription, icon: "exclamationmark.triangle"); return }
         trial = TrialCountdown(); trialID = id
         timer = every(1) { [weak self] in
@@ -187,7 +187,7 @@ struct DisconnectSettings: View {
         SettingsGroup("Displays", footer: f.isRunning ? nil : "Turn this on to use the buttons.") {
             ForEach(NSScreen.screens, id: \.displayID) { s in
                 HStack {
-                    Image(systemName: CGDisplayIsBuiltin(s.displayID) != 0 ? "laptopcomputer" : "display"); Text(s.localizedName); Spacer()
+                    Image(systemName: CGDisplayIsBuiltin(s.displayID) != 0 ? "laptopcomputer" : "display"); Text(s.deskName); Spacer()
                     Button(f.covered.contains(s.displayID) ? "Show" : "Black Out") { f.toggleCover(s) }
                     Button("Disconnect") { f.disconnect(s) }.disabled(NSScreen.screens.count < 2)
                 }
@@ -357,7 +357,7 @@ struct XDRSettings: View {
                 SettingsRow("Pause on battery") { Toggle("Pause on battery", isOn: $f.offOnBattery).toggleStyle(.switch) }
             }
             SettingsGroup("Your displays") {
-                ForEach(NSScreen.screens, id: \.displayID) { s in SettingsRow(s.localizedName) { Text(XDRBrightnessFeature.supports(s) ? "Supported" : "No XDR headroom").foregroundStyle(.secondary) } }
+                ForEach(NSScreen.screens, id: \.displayID) { s in SettingsRow(s.deskName) { Text(XDRBrightnessFeature.supports(s) ? "Supported" : "No XDR headroom").foregroundStyle(.secondary) } }
             }
         }
     }

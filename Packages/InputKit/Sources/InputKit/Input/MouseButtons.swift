@@ -29,7 +29,7 @@ final class MouseButtons: Feature {
                 if !rules.contains(where: { $0.button == n }) { rules.append(Rule(button: n, action: .none)) }
                 return .consume
             }
-            guard let r = rules.first(where: { $0.button == n }), r.action != .none else { return .pass }
+            guard let r = rules.first(where: { $0.button == n }), r.action != .none, !LeaveAlone.shared.applies() else { return .pass }
             if r.action == .middleClick { asMiddle.insert(n); e.setIntegerValueField(.mouseEventButtonNumber, value: 2); return .pass }
             held.insert(n)
             r.action.perform(); return .consume
@@ -59,6 +59,7 @@ private struct MouseButtonsView: View {
             Button(f.learning ? "Press a mouse button… (click to cancel)" : "Add Button") { f.learning.toggle() }.disabled(!f.isRunning)
             if !f.isRunning { Text("Turn the feature on to add a button.").font(.caption).foregroundStyle(.secondary) }
         }
+        LeaveAloneSection()
     }
 }
 

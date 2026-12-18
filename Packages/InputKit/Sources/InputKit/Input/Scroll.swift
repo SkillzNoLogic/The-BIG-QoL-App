@@ -35,6 +35,12 @@ struct ScrollDelta: Equatable {
         }
         axis(&lineY, &pointY, &fixedY); axis(&lineX, &pointX, &fixedX)
     }
+    /// Wheel turned vertically becomes a horizontal scroll, keeping its direction convention (down → right).
+    mutating func sideways() {
+        guard lineY != 0 || pointY != 0 || fixedY != 0 else { return }
+        lineX += lineY; pointX += pointY; fixedX += fixedY
+        lineY = 0; pointY = 0; fixedY = 0
+    }
     /// Slow notches report line 1 but fixed 0.1, fast ones the same in both.
     var notches: (y: Double, x: Double) {
         func v(_ l: Int64, _ f: Double) -> Double { l != 0 ? (abs(f) > abs(Double(l)) ? f : Double(l)) : f }
@@ -52,6 +58,17 @@ enum ScrollSource: Equatable {
     }
 }
 
+/// Modifier that turns the vertical wheel sideways while held.
+enum SidewaysKey: String, Codable, CaseIterable {
+    case off, option, shift, command, control
+    var mask: CGEventFlags {
+        switch self { case .off: []; case .option: .maskAlternate; case .shift: .maskShift; case .command: .maskCommand; case .control: .maskControl }
+    }
+    var title: String { switch self { case .off: "Off"; case .option: "⌥ Option"; case .shift: "⇧ Shift"; case .command: "⌘ Command"; case .control: "⌃ Control" } }
+    /// Held is "this one is down", other modifiers may be down as well.
+    func isHeld(_ flags: CGEventFlags) -> Bool { self != .off && flags.contains(mask) }
+}
+
 /// The smoothing runs after reversal and swallows the event; what it posts is tagged, so it is never reversed again.
 enum ScrollOrder { static let reverse = 200, smooth = 100 }
 
@@ -60,16 +77,19 @@ final class ScrollReverser: Feature {
     @Setting("scroll-reverser.mouse-horizontal") var mouseHorizontal = false
     @Setting("scroll-reverser.trackpad-vertical") var trackpadVertical = false
     @Setting("scroll-reverser.trackpad-horizontal") var trackpadHorizontal = false
+    /// Linear scrolling: lines per notch, 0 = off (system acceleration).
     @Setting("scroll-reverser.lines") var linesPerNotch = 0
+    @Setting("scroll-reverser.sideways") var sidewaysKey = SidewaysKey.off
     @Setting("scroll-reverser.magic-mouse") var magicMouseIsMouse = true { didSet { syncTouch() } }
     private var token: UUID?
     private var touch: TouchHub.Token?
     private var touchedMouse = false
+    private var gestureLeftAlone = false
 
     init() {
-        super.init(FeatureInfo(id: "scroll-reverser", title: "Scroll Reverser", summary: "Set the scroll direction for mouse and trackpad separately.",
-            icon: "arrow.up.arrow.down", category: .input, permissions: [.accessibility], keywords: ["natural", "wheel", "direction", "lines"],
-            limitations: "Directions are relative to “Natural scrolling” in System Settings. Telling a Magic Mouse from a trackpad uses a private framework; without it, a Magic Mouse counts as a trackpad."))
+        super.init(FeatureInfo(id: "scroll-reverser", title: "Scroll Reverser", summary: "Set the scroll direction for mouse and trackpad separately, with linear and sideways mouse scrolling.",
+            icon: "arrow.up.arrow.down", category: .input, permissions: [.accessibility], keywords: ["natural", "wheel", "direction", "lines", "linear", "acceleration", "horizontal", "sideways", "shift scroll"],
+            limitations: "Directions are relative to “Natural scrolling” in System Settings. Telling a Magic Mouse from a trackpad uses a private framework; without it, a Magic Mouse counts as a trackpad. Linear scrolling applies to notched wheels only: wheels that a driver makes smooth, and trackpads, keep their own feel. A very fast spin that macOS merges into one event counts as one notch. Sideways scrolling removes the held modifier from the scroll, so the app sees a plain horizontal scroll; Control is also the system zoom gesture when that is turned on in Accessibility settings."))
     }
     override func start() throws {
         token = try EventHub.shared.add([.scrollWheel], priority: ScrollOrder.reverse) { [weak self] _, e in self?.handle(e); return .pass }
@@ -87,12 +107,18 @@ final class ScrollReverser: Feature {
     func handle(_ e: CGEvent) {
         let phase = e.getIntegerValueField(.scrollWheelEventScrollPhase), momentum = e.getIntegerValueField(.scrollWheelEventMomentumPhase)
         // Decide once per gesture, so that momentum keeps the direction of the fingers that caused it.
-        if phase == 1 || phase == 128 { touchedMouse = magicMouseIsMouse && TouchHub.shared.lastTouchWasMouse }
+        if phase == 1 || phase == 128 { touchedMouse = magicMouseIsMouse && TouchHub.shared.lastTouchWasMouse; gestureLeftAlone = LeaveAlone.shared.applies() }
+        let leftAlone = (phase != 0 || momentum != 0) ? gestureLeftAlone : LeaveAlone.shared.applies()
+        if leftAlone { return }
         let continuous = e.getIntegerValueField(.scrollWheelEventIsContinuous) != 0
         let s = ScrollSource.classify(continuous: continuous, phase: phase, momentum: momentum, touchedMouse: touchedMouse)
         var d = ScrollDelta(e)
         if s == .wheel, !continuous { d.setLinesPerNotch(linesPerNotch) }
         d.reverse(vertical: s == .wheel ? mouseVertical : trackpadVertical, horizontal: s == .wheel ? mouseHorizontal : trackpadHorizontal)
+        if s == .wheel, sidewaysKey.isHeld(e.flags) {
+            d.sideways()
+            e.flags.remove(sidewaysKey.mask) // otherwise the app sees, for example, an Option-scroll
+        }
         d.write(to: e)
     }
     override var settingsView: AnyView? { AnyView(ScrollReverserView(f: self)) }
@@ -104,10 +130,13 @@ private struct ScrollReverserView: View {
         SettingsGroup("Mouse") {
             SettingsRow("Reverse vertical") { Toggle("Reverse mouse vertical", isOn: $f.mouseVertical).toggleStyle(.switch) }
             SettingsRow("Reverse horizontal") { Toggle("Reverse mouse horizontal", isOn: $f.mouseHorizontal).toggleStyle(.switch) }
-            SettingsRow("Lines per notch", detail: "A fixed amount turns off scroll acceleration.") {
-                Picker("Lines per notch", selection: $f.linesPerNotch) {
-                    Text("System").tag(0); ForEach([1, 2, 3, 4, 5, 8, 10], id: \.self) { Text("\($0)").tag($0) }
+            SettingsRow("Linear scrolling", detail: "Every notch scrolls the same number of lines, however fast the wheel turns. Mouse wheels only, never the trackpad.") {
+                Picker("Linear scrolling", selection: $f.linesPerNotch) {
+                    Text("Off").tag(0); ForEach([1, 2, 3, 4, 5, 8, 10], id: \.self) { Text($0 == 1 ? "1 line" : "\($0) lines").tag($0) }
                 }.frame(width: 110)
+            }
+            SettingsRow("Scroll sideways while holding", detail: "The wheel scrolls horizontally while this key is held.") {
+                Picker("Scroll sideways while holding", selection: $f.sidewaysKey) { ForEach(SidewaysKey.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 130)
             }
             SettingsRow("Treat Magic Mouse as a mouse") { Toggle("Treat Magic Mouse as a mouse", isOn: $f.magicMouseIsMouse).toggleStyle(.switch) }
         }
@@ -115,6 +144,7 @@ private struct ScrollReverserView: View {
             SettingsRow("Reverse vertical") { Toggle("Reverse trackpad vertical", isOn: $f.trackpadVertical).toggleStyle(.switch) }
             SettingsRow("Reverse horizontal") { Toggle("Reverse trackpad horizontal", isOn: $f.trackpadHorizontal).toggleStyle(.switch) }
         }
+        LeaveAloneSection()
     }
 }
 
@@ -151,7 +181,6 @@ struct ScrollAnimator {
 final class SmoothScroll: Feature {
     @Setting("smooth-scroll.step") var step = 40.0
     @Setting("smooth-scroll.duration") var duration = 0.35
-    @Setting("smooth-scroll.excluded") var excluded: [String] = []
     private var token: UUID?
     private let ticker = FrameTicker()
     private(set) var animator = ScrollAnimator()
@@ -161,7 +190,7 @@ final class SmoothScroll: Feature {
     init() {
         super.init(FeatureInfo(id: "smooth-scroll", title: "Smooth Scrolling", summary: "Gives notched mouse wheels a smooth, gliding scroll.",
             icon: "wind", category: .input, permissions: [.accessibility], keywords: ["inertia", "mos", "wheel", "momentum"],
-            limitations: "Trackpads and Magic Mouse are already smooth and are left alone. Games that read the wheel directly should be excluded."))
+            limitations: "Trackpads and Magic Mouse are already smooth and are left alone. Games that read the wheel directly belong in “Apps to leave alone”."))
     }
     override func start() throws {
         token = try EventHub.shared.add([.scrollWheel], priority: ScrollOrder.smooth) { [weak self] _, e in self?.handle(e) ?? .pass }
@@ -174,7 +203,7 @@ final class SmoothScroll: Feature {
         guard e.getIntegerValueField(.scrollWheelEventIsContinuous) == 0 else { settle(); return .pass }
         // Control-scroll is the system zoom, and many apps zoom with Command: they want real notches.
         if !e.flags.intersection([.maskControl, .maskCommand]).isEmpty { settle(); return .pass }
-        if !excluded.isEmpty, let id = UnderCursor.bundleID(), excluded.contains(id) { settle(); return .pass }
+        if LeaveAlone.shared.applies() { settle(); return .pass }
         let n = ScrollDelta(e).notches
         guard n.y != 0 || n.x != 0 else { return .pass }
         flags = e.flags
@@ -202,6 +231,6 @@ private struct SmoothScrollView: View {
             SliderRow("Distance per notch", value: $f.step, in: 10...150) { "\(Int($0)) px" }
             SliderRow("Glide time", value: $f.duration, in: 0.1...1.2) { String(format: "%.2f s", $0) }
         }
-        SettingsGroup(footer: "The app under the cursor counts.") { AppListEditor(title: "Off in these apps", bundleIDs: $f.excluded) }
+        LeaveAloneSection()
     }
 }

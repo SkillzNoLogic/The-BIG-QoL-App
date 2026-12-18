@@ -86,7 +86,7 @@ final class MiddleClick: Feature {
         guard TouchHub.isAvailable else { throw FeatureError("This version of macOS does not offer trackpad contact data.") }
         token = try EventHub.shared.add([.leftMouseDown, .leftMouseDragged, .leftMouseUp], priority: 50) { [weak self] t, e in self?.handle(t, e); return .pass }
         touch = TouchHub.shared.add { [weak self] g in
-            guard let self, self.onTap, g == TouchGesture(fingers: self.fingers, kind: .tap) else { return }
+            guard let self, self.onTap, g == TouchGesture(fingers: self.fingers, kind: .tap), !LeaveAlone.shared.applies() else { return }
             Post.click(.center, at: Post.cursor)
         }
     }
@@ -96,7 +96,7 @@ final class MiddleClick: Feature {
     }
     /// Rewrites a physical click made with three fingers, including its drag and release.
     func handle(_ t: CGEventType, _ e: CGEvent) {
-        if t == .leftMouseDown { converting = onClick && fingersDown() == fingers }
+        if t == .leftMouseDown { converting = onClick && fingersDown() == fingers && !LeaveAlone.shared.applies() }
         guard converting else { return }
         e.type = t == .leftMouseDown ? .otherMouseDown : t == .leftMouseUp ? .otherMouseUp : .otherMouseDragged
         e.setIntegerValueField(.mouseEventButtonNumber, value: 2)
@@ -113,5 +113,6 @@ private struct MiddleClickView: View {
             SettingsRow("Tap") { Toggle("Tap", isOn: $f.onTap).toggleStyle(.switch) }
             SettingsRow("Press") { Toggle("Press", isOn: $f.onClick).toggleStyle(.switch) }
         }
+        LeaveAloneSection()
     }
 }

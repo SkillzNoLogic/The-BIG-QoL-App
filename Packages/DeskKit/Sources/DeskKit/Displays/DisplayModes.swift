@@ -31,6 +31,7 @@ final class DisplayModesFeature: Feature {
     }
     override func start() throws {
         observers.on(NSApplication.didChangeScreenParametersNotification) { [weak self] _ in after(0.5) { self?.reload() } }
+        observers.on(DisplayNames.changed) { [weak self] _ in self?.reload() }
         reload()
     }
     override func stop() {
@@ -40,7 +41,7 @@ final class DisplayModesFeature: Feature {
     }
 
     func reload() {
-        let s = NSScreen.screens.map { ($0.displayID, $0.localizedName) }, only = hiDPIOnly, virtualID = virtual?.id
+        let s = NSScreen.screens.map { ($0.displayID, $0.deskName) }, only = hiDPIOnly, virtualID = virtual?.id
         // A mirrored display has no NSScreen of its own, but must stay reachable to undo the mirroring.
         var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
         CGGetOnlineDisplayList(16, &ids, &n)
@@ -49,7 +50,7 @@ final class DisplayModesFeature: Feature {
         background(.global(qos: .userInitiated), { () -> [DisplayModesInfo] in
             online.map { id in
                 let modes = DisplayConfig.modes(id).map(\.0)
-                return DisplayModesInfo(id: id, uuid: DisplayID.uuid(id), name: s.first { $0.0 == id }?.1 ?? "Display \(id)",
+                return DisplayModesInfo(id: id, uuid: DisplayID.uuid(id), name: s.first { $0.0 == id }?.1 ?? DisplayNames.name(id, fallback: "Display \(id)"),
                                         groups: ModeCatalog.groups(modes, hiDPIOnly: only), current: DisplayConfig.current(id).map(DisplayConfig.info),
                                         isMain: CGDisplayIsMain(id) != 0, mirrorOf: CGDisplayMirrorsDisplay(id), canRotate: rotatable[id] ?? false,
                                         rotation: Int(CGDisplayRotation(id)), native: modes.filter { !$0.isHiDPI }.max { $0.pixelWidth < $1.pixelWidth })

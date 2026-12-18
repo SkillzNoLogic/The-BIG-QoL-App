@@ -3,19 +3,43 @@ import QoLCore
 
 private let tapLimits = "Needs macOS permission to record system audio; nothing is recorded or stored. An app that starts playing can be heard at its normal volume for a fraction of a second. Multi-output and aggregate devices are not supported, and protected audio in some apps cannot be changed."
 
+/// Order of the mixer: pinned apps first, in the order the user gave them, whether or not they are playing;
+/// then every other app that plays or has its own level, by name. Pure.
+enum MixerList {
+    static func rows(apps: [AudioApp], pinned: [String], levels: [String: AppLevel], name: (String) -> String) -> [AudioApp] {
+        let byID = Dictionary(apps.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let top = pinned.map { byID[$0] ?? AudioApp(id: $0, name: name($0), processes: [], isPlaying: false) }
+        let rest = apps.filter { !pinned.contains($0.id) && ($0.isPlaying || levels[$0.id] != nil) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        return top + rest
+    }
+    static func togglePin(_ pinned: [String], _ id: String) -> [String] { pinned.contains(id) ? pinned.filter { $0 != id } : pinned + [id] }
+    /// Moves a pinned app up (negative) or down (positive); stops at the ends.
+    static func move(_ pinned: [String], _ id: String, by d: Int) -> [String] {
+        guard let i = pinned.firstIndex(of: id) else { return pinned }
+        let j = min(max(i + d, 0), pinned.count - 1)
+        var p = pinned; p.remove(at: i); p.insert(id, at: j); return p
+    }
+}
+
 final class AppVolume: Feature {
     @Setting("app-volume.levels") var levels: [String: AppLevel] = [:] { didSet { if isRunning { AppAudio.shared.levels = levels } } }
+    /// Bundle identifiers, in the order shown.
+    @Setting("app-volume.pinned") var pinned: [String] = []
 
     init() {
-        super.init(FeatureInfo(id: "app-volume", title: "App Volume", summary: "Volume, mute and output device for each app, up to 150%.",
-            icon: "slider.vertical.3", category: .audio, maturity: .beta, keywords: ["mixer", "per app", "mute", "soundsource", "background music", "output"], limitations: tapLimits))
+        super.init(FeatureInfo(id: "app-volume", title: "App Volume", summary: "Volume, mute and output device for each app, up to 200%, with favourite apps pinned on top.",
+            icon: "slider.vertical.3", category: .audio, maturity: .beta, keywords: ["mixer", "per app", "mute", "soundsource", "background music", "output", "boost", "pin", "favourite"],
+            limitations: tapLimits + " Above 100% a limiter keeps the sound from clipping, so loud passages are boosted less than quiet ones."))
     }
     override func start() throws { AppAudio.shared.levels = levels }
     override func stop() { AppAudio.shared.levels = nil }
     func level(_ id: String) -> AppLevel { levels[id] ?? AppLevel() }
+    func togglePin(_ id: String) { pinned = MixerList.togglePin(pinned, id) }
+    func move(_ id: String, by d: Int) { pinned = MixerList.move(pinned, id, by: d) }
     func set(_ id: String, _ f: (inout AppLevel) -> Void) {
         var l = level(id); f(&l)
-        l.volume = min(max(l.volume, 0), 1.5)
+        l.volume = min(max(l.volume, 0), DSPChain.maxLevel)
         if abs(l.volume - 1) < 0.015 { l.volume = 1 } // 100% must be reachable, because it frees the engine
         let new: AppLevel? = l.isDefault ? nil : l
         if levels[id] != new { levels[id] = new }
@@ -69,26 +93,35 @@ struct MixerView: View {
     @ObservedObject var system: AudioSystem
     /// Fixed list for previews and tests.
     var sample: [AudioApp]?
-    private var apps: [AudioApp] { sample ?? audio.apps.filter { $0.isPlaying || f.levels[$0.id] != nil } }
+    private var apps: [AudioApp] { MixerList.rows(apps: sample ?? audio.apps, pinned: f.pinned, levels: f.levels, name: AppNames.name) }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !f.isRunning, sample == nil { Text("Turn this on to see the apps that are playing sound.").foregroundStyle(.secondary) }
             else {
                 if sample == nil { AudioAccessBanner(audio: audio) }
-                if apps.isEmpty { Label("No app is playing sound.", systemImage: "speaker.zzz").foregroundStyle(.secondary) }
+                if apps.isEmpty { Label("No app is playing sound. Pin an app to keep it here.", systemImage: "speaker.zzz").foregroundStyle(.secondary) }
                 ForEach(apps) { row($0) }
             }
         }
     }
     private func row(_ a: AudioApp) -> some View {
-        let l = f.level(a.id)
+        let l = f.level(a.id), pin = f.pinned.firstIndex(of: a.id)
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
+                Button { f.togglePin(a.id) } label: { Image(systemName: pin == nil ? "pin" : "pin.fill").frame(width: 14) }
+                    .buttonStyle(.plain).foregroundStyle(pin == nil ? Color.secondary : Color.accentColor).help(pin == nil ? "Pin to the top" : "Unpin")
+                    .accessibilityLabel(pin == nil ? "Pin \(a.name)" : "Unpin \(a.name)")
+                if let pin {
+                    VStack(spacing: 0) {
+                        Button { f.move(a.id, by: -1) } label: { Image(systemName: "chevron.up").font(.caption2) }.buttonStyle(.plain).disabled(pin == 0).accessibilityLabel("Move \(a.name) up")
+                        Button { f.move(a.id, by: 1) } label: { Image(systemName: "chevron.down").font(.caption2) }.buttonStyle(.plain).disabled(pin == f.pinned.count - 1).accessibilityLabel("Move \(a.name) down")
+                    }.frame(width: 12).foregroundStyle(.secondary)
+                } else { Color.clear.frame(width: 12, height: 1) }
                 AppIcon(bundleID: a.id).frame(width: 22, height: 22)
                 Text(a.name).lineLimit(1).frame(width: 110, alignment: .leading).foregroundStyle(a.isPlaying ? .primary : .secondary)
                 Button { f.set(a.id) { $0.muted.toggle() } } label: { Image(systemName: l.muted ? "speaker.slash.fill" : "speaker.wave.2.fill").frame(width: 20) }
                     .buttonStyle(.plain).foregroundStyle(l.muted ? .red : .secondary).accessibilityLabel(l.muted ? "Unmute \(a.name)" : "Mute \(a.name)")
-                Slider(value: Binding(get: { l.volume }, set: { v in f.set(a.id) { $0.volume = v; $0.muted = false } }), in: 0...1.5)
+                Slider(value: Binding(get: { l.volume }, set: { v in f.set(a.id) { $0.volume = v; $0.muted = false } }), in: 0...DSPChain.maxLevel)
                     .accessibilityLabel("\(a.name) volume").opacity(l.muted ? 0.5 : 1)
                 Text("\(Int((l.volume * 100).rounded()))%").monospacedDigit().frame(width: 44, alignment: .trailing).foregroundStyle(l.volume > 1 ? .orange : .secondary)
                 Menu {

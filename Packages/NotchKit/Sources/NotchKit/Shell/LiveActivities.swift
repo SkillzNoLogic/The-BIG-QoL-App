@@ -5,11 +5,11 @@ import Combine
 @MainActor
 struct LiveActivity: Identifiable {
     enum Kind: String, CaseIterable, Identifiable, Codable {
-        case toast, hud, notification, battery, meeting, timer, calendar, music, pet, external
+        case toast, hud, device, notification, battery, meeting, timer, calendar, music, pet, external
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .toast: "Messages from this app"; case .hud: "Volume and brightness"; case .notification: "Notifications"
+            case .toast: "Messages from this app"; case .hud: "Volume and brightness"; case .device: "Headphones connecting"; case .notification: "Notifications"
             case .battery: "Charging"; case .meeting: "Calls"; case .timer: "Timers and breaks"; case .calendar: "Upcoming events"
             case .music: "Now playing"; case .pet: "Pet"; case .external: "Other modules"
             }
@@ -17,7 +17,7 @@ struct LiveActivity: Identifiable {
         /// Higher wins.
         nonisolated var priority: Int {
             switch self {
-            case .toast: 100; case .hud: 90; case .notification: 80; case .battery: 70; case .external: 65
+            case .toast: 100; case .hud: 90; case .device: 85; case .notification: 80; case .battery: 70; case .external: 65
             case .meeting: 60; case .timer: 50; case .calendar: 45; case .music: 40; case .pet: 5
             }
         }

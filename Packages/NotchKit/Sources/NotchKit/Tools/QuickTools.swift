@@ -87,6 +87,8 @@ struct LaunchItem: Codable, Equatable, Identifiable { var id = UUID(); var targe
 @MainActor
 final class QuickLaunchFeature: Feature {
     @Setting("quick-launch.items") var items: [LaunchItem] = []
+    /// Items stacked into folders, by `LaunchItem.id`.
+    @Setting("quick-launch.folders") var folders = Folders()
     init() { super.init(FeatureInfo(id: "quick-launch", title: "Quick Launch", summary: "Your favourite apps, files and links as tiles in the notch.", icon: "square.grid.3x2", category: .notch, keywords: ["apps", "shortcuts", "launcher"])) }
     func open(_ i: LaunchItem) {
         guard let u = i.url else { return }
@@ -97,6 +99,15 @@ final class QuickLaunchFeature: Feature {
         let p = NSOpenPanel(); p.allowsMultipleSelection = true; p.canChooseDirectories = true; p.directoryURL = URL(fileURLWithPath: "/Applications"); p.prompt = "Add"; NSApp.activate()
         if p.runModal() == .OK { items += p.urls.filter { u in !items.contains { $0.target == u.path } }.map { LaunchItem(target: $0.path, title: FileManager.default.displayName(atPath: $0.path)) } }
     }
+    /// Top level of the tile: loose items and folders, in the order of the list.
+    var entries: [String] { folders.entries(items.map(\.id.uuidString)) }
+    func item(_ id: String) -> LaunchItem? { items.first { $0.id.uuidString == id } }
+    func members(_ folder: String) -> [LaunchItem] { folders.members(folder, available: items.map(\.id.uuidString)).compactMap(item) }
+    func stack(_ item: String, onto target: String) { var f = folders; f.stack(item, onto: target); folders = f }
+    func unstack(_ item: String) { var f = folders; f.remove(item); folders = f }
+    func dissolve(_ folder: String) { var f = folders; f.dissolve(folder); folders = f }
+    /// Removing an item also takes it out of its folder.
+    func remove(_ id: UUID) { unstack(id.uuidString); items.removeAll { $0.id == id } }
     override var notchWidgets: [NotchWidget] { [NotchWidget(id: "quick-launch.tile", title: "Quick Launch", icon: "square.grid.3x2", size: .medium) { LaunchTile(f: self) }] }
     override var settingsView: AnyView? { AnyView(LaunchSettings(f: self)) }
 }
@@ -104,16 +115,40 @@ private struct LaunchSettings: View {
     @ObservedObject var f: QuickLaunchFeature
     @State private var link = ""
     var body: some View {
-        SettingsGroup("Tiles", footer: "The notch shows the first twelve.") {
+        SettingsGroup("Tiles", footer: "The notch shows the first twelve; a folder counts as one and opens on click.") {
             ForEach($f.items) { $i in
                 HStack {
                     LaunchIcon(item: i, size: 20); TextField("Title", text: $i.title).textFieldStyle(.plain)
+                    if let folder = f.folders.folder(containing: i.id.uuidString) { Text(folder.title).font(.caption).foregroundStyle(.secondary) }
+                    folderMenu(i)
                     Button { if let n = f.items.firstIndex(where: { $0.id == i.id }), n > 0 { f.items.swapAt(n, n - 1) } } label: { Image(systemName: "chevron.up") }.accessibilityLabel("Move \(i.title) up")
-                    Button { f.items.removeAll { $0.id == i.id } } label: { Image(systemName: "minus.circle") }.accessibilityLabel("Remove \(i.title)")
+                    Button { f.remove(i.id) } label: { Image(systemName: "minus.circle") }.accessibilityLabel("Remove \(i.title)")
                 }.buttonStyle(.borderless)
             }
             HStack { Button("Add apps or files…") { f.pick() }; TextField("Add a web address and press Return", text: $link).textFieldStyle(.roundedBorder).onSubmit { if let i = LaunchItem.link(link) { f.items.append(i); link = "" } else { NSSound.beep() } } }
         }
+        if !f.folders.isEmpty {
+            SettingsGroup("Folders") {
+                ForEach(f.folders.list) { folder in
+                    HStack {
+                        Image(systemName: "folder.fill").frame(width: 20).foregroundStyle(.secondary)
+                        TextField("Name", text: Binding(get: { folder.title }, set: { f.folders.rename(folder.id, $0) })).textFieldStyle(.plain)
+                        Text("\(f.members(folder.id).count) items").foregroundStyle(.secondary)
+                        Button("Unstack") { f.dissolve(folder.id) }.buttonStyle(.borderless)
+                    }
+                }
+            }
+        }
+    }
+    private func folderMenu(_ i: LaunchItem) -> some View {
+        let id = i.id.uuidString, current = f.folders.folder(containing: id)
+        let others = f.items.filter { $0.id != i.id && f.folders.folder(containing: $0.id.uuidString) == nil }
+        return Menu {
+            if let current { Button("Take Out of “\(current.title)”") { f.unstack(id) } }
+            ForEach(f.folders.list.filter { $0.id != current?.id }) { folder in Button("Move to “\(folder.title)”") { f.stack(id, onto: folder.id) } }
+            if !others.isEmpty { Menu("New Folder With") { ForEach(others) { o in Button(o.title) { f.stack(id, onto: o.id.uuidString) } } } }
+        } label: { Image(systemName: current == nil ? "folder.badge.plus" : "folder") }
+            .menuIndicator(.hidden).fixedSize().accessibilityLabel("Folder for \(i.title)")
     }
 }
 struct LaunchIcon: View {
@@ -125,13 +160,38 @@ struct LaunchIcon: View {
 }
 struct LaunchTile: View {
     @ObservedObject var f: QuickLaunchFeature
+    @State private var open: String?
     var body: some View {
         if f.items.isEmpty { VStack(spacing: 6) { EmptyHint(icon: "plus.app", title: "No tiles yet").fixedSize(horizontal: false, vertical: true); Button("Add apps…") { f.pick() }.buttonStyle(PillButtonStyle()) }.frame(maxHeight: .infinity) }
-        else {
+        else if let id = open, let folder = f.folders.folder(id), case let m = f.members(id), m.count >= 2 {
+            VStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    Button { withAnimation(Motion.content) { open = nil } } label: { Image(systemName: "chevron.left").font(.system(size: 11, weight: .bold)) }
+                        .buttonStyle(PressStyle()).accessibilityLabel("Close folder")
+                    Text(folder.title).font(.system(size: 11.5, weight: .semibold)).lineLimit(1); Spacer()
+                }
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 6), spacing: 8) {
+                    ForEach(m.prefix(12)) { i in icon(i, 32) }
+                }
+            }.frame(maxHeight: .infinity)
+        } else {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 6), spacing: 10) {
-                ForEach(f.items.prefix(12)) { i in Button { f.open(i) } label: { LaunchIcon(item: i, size: 38) }.buttonStyle(PressStyle()).help(i.title).accessibilityLabel(i.title) }
+                ForEach(f.entries.prefix(12), id: \.self) { id in
+                    if Folders.isFolder(id), let folder = f.folders.folder(id) { folderIcon(folder) } else if let i = f.item(id) { icon(i, 38) }
+                }
             }.frame(maxHeight: .infinity)
         }
+    }
+    private func icon(_ i: LaunchItem, _ size: CGFloat) -> some View {
+        Button { f.open(i) } label: { LaunchIcon(item: i, size: size) }.buttonStyle(PressStyle()).help(i.title).accessibilityLabel(i.title)
+    }
+    private func folderIcon(_ folder: Folder) -> some View {
+        let m = f.members(folder.id)
+        return Button { withAnimation(Motion.content) { open = folder.id } } label: {
+            LazyVGrid(columns: [GridItem(.fixed(15), spacing: 2), GridItem(.fixed(15), spacing: 2)], spacing: 2) {
+                ForEach(m.prefix(4)) { LaunchIcon(item: $0, size: 15) }
+            }.frame(width: 38, height: 38).background(.white.opacity(0.14), in: .rect(cornerRadius: 9, style: .continuous))
+        }.buttonStyle(PressStyle()).help(folder.title).accessibilityLabel("Folder \(folder.title), \(m.count) items")
     }
 }
 

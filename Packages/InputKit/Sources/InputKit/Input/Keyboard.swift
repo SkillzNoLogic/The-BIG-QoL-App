@@ -75,11 +75,16 @@ struct HyperState {
     static let f18: Int64 = Int64(kVK_F18)
     var tapTime = 0.35
     private(set) var isHeld = false
+    /// The press started in an excluded app: the key goes to the app as F18, from press to release.
+    private(set) var isBypassed = false
     private var used = false, since = 0.0
     init(tapTime: Double = 0.35) { self.tapTime = tapTime }
 
-    mutating func handle(_ type: CGEventType, key: Int64, at t: Double, physicallyDown: @autoclosure () -> Bool) -> Output {
+    /// `excluded` is only asked when the key goes down, so a press never changes meaning halfway.
+    mutating func handle(_ type: CGEventType, key: Int64, at t: Double, physicallyDown: @autoclosure () -> Bool, excluded: @autoclosure () -> Bool = false) -> Output {
         if key == Self.f18, type == .keyDown || type == .keyUp {
+            if isBypassed { if type == .keyUp { isBypassed = false }; return .pass }
+            if type == .keyDown, !isHeld, excluded() { isBypassed = true; return .pass }
             if type == .keyDown {
                 if !isHeld { isHeld = true; used = false; since = t } // later downs are autorepeat
                 return .swallow
@@ -93,7 +98,7 @@ struct HyperState {
         if type == .keyDown || type == .leftMouseDown { used = true }
         return .addFlags
     }
-    mutating func release() { isHeld = false }
+    mutating func release() { isHeld = false; isBypassed = false }
 }
 
 /// The `UserKeyMapping` list that `hidutil` edits.
@@ -120,8 +125,14 @@ enum KeyMapping {
 }
 
 final class HyperKey: Feature {
-    @Setting("hyper-key.escape") var escapeOnTap = true
+    static let escape = UserAction.shortcut(Hotkey(kVK_Escape, []))
+    /// Keys that make sense on their own, without modifiers. Anything else goes through the action picker.
+    static let plainKeys: [(String, Int)] = [("Escape", kVK_Escape), ("Return", kVK_Return), ("Tab", kVK_Tab), ("Delete", kVK_Delete), ("Forward Delete", kVK_ForwardDelete),
+        ("Space", kVK_Space), ("F13", kVK_F13), ("F14", kVK_F14), ("F15", kVK_F15), ("F16", kVK_F16), ("F17", kVK_F17), ("F19", kVK_F19), ("F20", kVK_F20)]
+    @Setting("hyper-key.tap") var tapAction: UserAction = HyperKey.escape
     @Setting("hyper-key.shift") var includeShift = true
+    /// Frontmost apps in which Caps Lock is left as it reaches them (F18) and adds no modifiers.
+    @Setting("hyper-key.excluded") var excluded: [String] = []
     private var machine = HyperState()
     private var token: UUID?
     private var original: [KeyMapping.Entry] = []
@@ -130,9 +141,11 @@ final class HyperKey: Feature {
     private let observers = Observers()
 
     init() {
-        super.init(FeatureInfo(id: "hyper-key", title: "Hyper Key", summary: "Caps Lock becomes ⌃⌥⇧⌘ when held and Escape when tapped.",
-            icon: "capslock", category: .input, maturity: .beta, permissions: [.accessibility], keywords: ["caps lock", "escape", "modifier", "karabiner"],
-            limitations: "Caps Lock stops locking capitals while this is on. If the app is force-quit, Caps Lock stays remapped until you open the app again or restart the Mac. Karabiner-Elements rules for Caps Lock take precedence, and hidutil mappings made for a single keyboard are applied to all keyboards."))
+        super.init(FeatureInfo(id: "hyper-key", title: "Hyper Key", summary: "Caps Lock becomes ⌃⌥⇧⌘ when held, and Escape or any key or command when tapped.",
+            icon: "capslock", category: .input, maturity: .beta, permissions: [.accessibility], keywords: ["caps lock", "escape", "modifier", "karabiner", "tap"],
+            limitations: "Caps Lock stops locking capitals while this is on. In apps you exclude, Caps Lock reaches the app as the F18 key: the remapping is system-wide, so it cannot lock capitals there either. If the app is force-quit, Caps Lock stays remapped until you open the app again or restart the Mac. Karabiner-Elements rules for Caps Lock take precedence, and hidutil mappings made for a single keyboard are applied to all keyboards."))
+        // Before the tap action could be chosen there was only an Escape switch.
+        if Settings.load("hyper-key.tap", as: UserAction.self) == nil, Settings.load("hyper-key.escape", as: Bool.self) == false { tapAction = .none }
     }
     override func start() throws {
         machine = HyperState()
@@ -179,15 +192,23 @@ final class HyperKey: Feature {
     func handle(_ t: CGEventType, _ e: CGEvent) -> EventHub.Verdict {
         let isKey = t == .keyDown || t == .keyUp
         let o = machine.handle(t, key: isKey ? e.getIntegerValueField(.keyboardEventKeycode) : -1, at: ProcessInfo.processInfo.systemUptime,
-                               physicallyDown: Settings.isTesting || CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_F18)))
+                               physicallyDown: Settings.isTesting || CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_F18)),
+                               excluded: self.isExcluded(NSWorkspace.shared.frontmostApplication?.bundleIdentifier))
         switch o {
         case .pass: return .pass
         case .swallow: return .consume
-        case .tap: if escapeOnTap { Synth.key(CGKeyCode(kVK_Escape)) }; return .consume
+        case .tap:
+            let a = tapAction
+            // A key goes out at once, in order with the typing; anything slower runs after this event is handled.
+            if case .shortcut = a { a.perform() } else if a != .none { DispatchQueue.main.async { a.perform() } }
+            return .consume
         case .addFlags:
             e.flags.formUnion(includeShift ? [.maskControl, .maskAlternate, .maskCommand, .maskShift] : [.maskControl, .maskAlternate, .maskCommand])
             return .pass
         }
+    }
+    func isExcluded(_ bundleID: String?) -> Bool {
+        AppMatch.excluded(Set(excluded), scope: .frontmost, frontmost: bundleID, underPointer: nil)
     }
     override var settingsView: AnyView? { AnyView(HyperKeyView(f: self)) }
 }
@@ -195,8 +216,18 @@ private struct HyperKeyView: View {
     @ObservedObject var f: HyperKey
     var body: some View {
         SettingsGroup {
-            SettingsRow("Tap for Escape") { Toggle("Tap for Escape", isOn: $f.escapeOnTap).toggleStyle(.switch) }
+            SettingsRow("When tapped", detail: "A quick press on its own.") {
+                HStack(spacing: 6) {
+                    Menu("Key") {
+                        ForEach(HyperKey.plainKeys, id: \.1) { k in Button(k.0) { f.tapAction = .shortcut(Hotkey(k.1, [])) } }
+                    }.frame(width: 70).accessibilityLabel("Choose a key to press when tapped")
+                    ActionPicker(action: $f.tapAction)
+                }
+            }
             SettingsRow("Include Shift", detail: "Off gives ⌃⌥⌘.") { Toggle("Include Shift", isOn: $f.includeShift).toggleStyle(.switch) }
+        }
+        SettingsGroup(footer: "In these apps Caps Lock adds no modifiers and runs no tap action. The frontmost app counts.") {
+            AppListEditor(title: "Off in these apps", bundleIDs: $f.excluded)
         }
     }
 }

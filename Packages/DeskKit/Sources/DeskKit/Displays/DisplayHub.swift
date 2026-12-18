@@ -16,9 +16,31 @@ enum AppleBrightness {
     static func set(_ d: CGDirectDisplayID, _ v: Double) -> Bool { setter?(d, Float(v)) == 0 }
 }
 
+/// How far one press of a brightness key goes. A full step is a sixteenth, like macOS's own.
+enum BrightnessStep: String, Codable, CaseIterable {
+    case full, half, quarter
+    var title: String { switch self { case .full: "Full"; case .half: "Half"; case .quarter: "Quarter" } }
+    var size: Double { switch self { case .full: 1 / 16; case .half: 1 / 32; case .quarter: 1 / 64 } }
+    /// ⇧⌥ always gives the finest step, as on Apple keyboards.
+    func size(fine: Bool) -> Double { fine ? Self.quarter.size : size }
+}
+
+/// Where extra dimming is drawn.
+enum DimMethod: String, Codable, CaseIterable {
+    case gamma, overlay
+    var title: String { switch self { case .gamma: "Colour tables"; case .overlay: "Dark overlay" } }
+}
+
 /// Brightness below what the hardware offers: first the backlight goes down to 0, then gamma dims further.
 enum BrightnessScale {
     static let maxDim = 0.85
+    /// Never let an overlay turn a display fully black.
+    static let maxOverlay = 0.95
+    /// How much light is left: 1 = untouched. `soft` is the share software brightness leaves on displays without DDC.
+    static func remaining(softwareBrightness b: Double?, dim: Double) -> Double {
+        let soft = b.map { 0.12 + 0.88 * min(max($0, 0), 1) } ?? 1
+        return soft * (1 - min(max(dim, 0), maxDim))
+    }
     static func step(brightness b: Double, dim d: Double, up: Bool, size: Double = 1 / 16, allowDim: Bool) -> (brightness: Double, dim: Double) {
         func snap(_ v: Double) -> Double { (v / size).rounded() * size }
         if up {
@@ -32,8 +54,13 @@ enum BrightnessScale {
 
 @MainActor final class DisplayModel: ObservableObject, Identifiable {
     enum Backend: String { case apple = "Built-in control", ddc = "DDC/CI", software = "Software dimming" }
-    let id: CGDirectDisplayID, uuid: String, name: String, isBuiltin: Bool
+    let id: CGDirectDisplayID, uuid: String, isBuiltin: Bool
+    /// What macOS calls it; `name` is the user's own name if they gave one.
+    let systemName: String
+    @Published fileprivate(set) var name: String
     fileprivate(set) var backend: Backend
+    /// Dim with a window rather than gamma: chosen by the user, or because this display ignores gamma tables.
+    fileprivate(set) var dimByOverlay = false { didSet { if dimByOverlay != oldValue { applyGamma() } } }
     @Published fileprivate(set) var brightness = 1.0
     @Published fileprivate(set) var contrast: Double?
     @Published fileprivate(set) var volume: Double?
@@ -46,10 +73,11 @@ enum BrightnessScale {
     private static let apple = DispatchQueue(label: "qol.desk.brightness")
     private var appleBusy = false, appleNext: Double?
 
-    init(id: CGDirectDisplayID, uuid: String, name: String, builtin: Bool, backend: Backend) {
-        self.id = id; self.uuid = uuid; self.name = name; isBuiltin = builtin; self.backend = backend
+    init(id: CGDirectDisplayID, uuid: String, name: String, systemName: String? = nil, builtin: Bool, backend: Backend) {
+        self.id = id; self.uuid = uuid; self.name = name; self.systemName = systemName ?? name; isBuiltin = builtin; self.backend = backend
     }
     var hasDDC: Bool { ddc != nil }
+    fileprivate(set) var gammaWorks = true
 
     func setBrightness(_ v: Double) {
         let v = min(max(v, 0), 1)
@@ -80,8 +108,13 @@ enum BrightnessScale {
     /// 0 = none, above: darker than the hardware minimum.
     func setDim(_ v: Double) { dim = min(max(v, 0), BrightnessScale.maxDim); applyGamma() }
     fileprivate func applyGamma() {
-        let soft = backend == .software ? 0.12 + 0.88 * brightness : 1
-        GammaCoordinator.shared.set(.dim, id, RGB() * (soft * (1 - dim)))
+        let k = BrightnessScale.remaining(softwareBrightness: backend == .software ? brightness : nil, dim: dim)
+        if dimByOverlay {
+            GammaCoordinator.shared.set(.dim, id, RGB()); DimOverlay.shared.set(id, alpha: 1 - k)
+        } else {
+            if DimOverlay.shared.displays.contains(id) { DimOverlay.shared.set(id, alpha: 0) }
+            GammaCoordinator.shared.set(.dim, id, RGB() * k)
+        }
     }
 }
 
@@ -90,6 +123,9 @@ enum BrightnessScale {
     static let shared = DisplayHub()
     @Published private(set) var displays: [DisplayModel] = []
     @Published private(set) var isScanning = false
+    /// Set by Display Control.
+    var dimMethod = DimMethod.gamma { didSet { displays.forEach { $0.dimByOverlay = overlay(gammaWorks: $0.gammaWorks) } } }
+    private func overlay(gammaWorks: Bool) -> Bool { dimMethod == .overlay || !gammaWorks }
     private var users = 0, generation = 0
     private var observers = Observers()
 
@@ -98,13 +134,14 @@ enum BrightnessScale {
         guard users == 1 else { return }
         observers.on(NSApplication.didChangeScreenParametersNotification) { [weak self] _ in self?.scheduleScan() }
         observers.workspace(NSWorkspace.didWakeNotification) { [weak self] _ in self?.scheduleScan() }
+        observers.on(DisplayNames.changed) { [weak self] _ in self?.displays.forEach { $0.name = DisplayNames.name($0.id, fallback: $0.systemName) } }
         scan()
     }
     func release() {
         users = max(0, users - 1)
         guard users == 0 else { return }
         generation += 1; observers.removeAll(); displays = []; isScanning = false
-        GammaCoordinator.shared.clear(.dim)
+        GammaCoordinator.shared.clear(.dim); DimOverlay.shared.clear()
     }
     private func scheduleScan() {
         generation += 1
@@ -112,7 +149,7 @@ enum BrightnessScale {
         after(1.5) { [weak self] in if let self, g == generation, users > 0 { scan() } }
     }
 
-    private struct Probe { var id: CGDirectDisplayID, uuid: String, name: String, builtin: Bool, apple: Bool, level: Double?, ddc: DDCChannel? }
+    private struct Probe { var id: CGDirectDisplayID, uuid: String, name: String, systemName: String, builtin: Bool, apple: Bool, gamma: Bool, level: Double?, ddc: DDCChannel? }
 
     func scan() {
         generation += 1
@@ -124,14 +161,16 @@ enum BrightnessScale {
             let match = DDCMatch.match(screens.map { Self.identity($0.0) }, transports.map { .init(edid: $0.edid, path: $0.path) })
             return screens.map { id, name in
                 let apple = AppleBrightness.supports(id)
-                return Probe(id: id, uuid: DisplayID.uuid(id), name: name, builtin: CGDisplayIsBuiltin(id) != 0, apple: apple,
+                return Probe(id: id, uuid: DisplayID.uuid(id), name: DisplayNames.name(id, fallback: name), systemName: name, builtin: CGDisplayIsBuiltin(id) != 0, apple: apple,
+                             gamma: CGDisplayGammaTableCapacity(id) > 1,
                              level: apple ? AppleBrightness.get(id) : nil, ddc: apple ? nil : match[id].map { DDCChannel(transports[$0]) })
             }
         }) { [weak self] found in
             guard let self, g == generation, users > 0 else { return }
             let old = Dictionary(displays.map { ($0.uuid, $0) }, uniquingKeysWith: { a, _ in a })
             displays = found.map { p in
-                let m = DisplayModel(id: p.id, uuid: p.uuid, name: p.name, builtin: p.builtin, backend: p.apple ? .apple : .software)
+                let m = DisplayModel(id: p.id, uuid: p.uuid, name: p.name, systemName: p.systemName, builtin: p.builtin, backend: p.apple ? .apple : .software)
+                m.gammaWorks = p.gamma; m.dimByOverlay = self.overlay(gammaWorks: p.gamma)
                 m.brightness = p.level ?? old[p.uuid]?.brightness ?? 1
                 if let o = old[p.uuid] { m.setDim(o.dim) }
                 if let c = p.ddc { self.read(c, into: m) }

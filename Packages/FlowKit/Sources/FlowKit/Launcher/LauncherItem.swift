@@ -16,7 +16,7 @@ enum LauncherIcon: Equatable { case symbol(String), file(String), text(String) }
 
 @MainActor struct LauncherItem: Identifiable {
     enum Kind: String, CaseIterable, Codable {
-        case answer = "Answer", app = "Application", command = "Command", script = "Script", setting = "System Setting", system = "System", window = "Window", running = "Running App",
+        case answer = "Answer", app = "Application", command = "Command", script = "Script", setting = "System Setting", system = "System", window = "Window", menu = "Menu Command", running = "Running App",
              file = "File", clipboard = "Clipboard", snippet = "Snippet", emoji = "Emoji", link = "Link", dictionary = "Dictionary", ai = "AI", web = "Web"
     }
     let id: String

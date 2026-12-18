@@ -37,22 +37,49 @@ struct Biquad {
     mutating func clear() { l1 = 0; l2 = 0; r1 = 0; r2 = 0 }
 }
 
+/// Keeps boosted audio from clipping. Peaks above `knee` are bent smoothly towards `ceiling` instead of being cut
+/// off there, gain reduction starts on the very sample that needs it (no overshoot) and recovers over `release`.
+/// The output never exceeds `ceiling`. No allocation, safe on the audio thread.
+struct PeakLimiter {
+    static let ceiling: Float = 0.97
+    static let knee: Float = 0.75
+    private(set) var reduction: Float = 1
+    private let release: Float
+    init(rate: Double, release seconds: Double = 0.09) { release = Float(1 - exp(-1 / (seconds * rate))) }
+    var isIdle: Bool { reduction >= 0.999 }
+
+    /// Level a peak is allowed to reach: unchanged below the knee, approaching the ceiling above it.
+    static func target(_ peak: Float) -> Float {
+        guard peak > knee else { return peak }
+        let room = ceiling - knee
+        return knee + room * Float(tanh(Double((peak - knee) / room)))
+    }
+    @inline(__always) mutating func process(_ l: inout Float, _ r: inout Float) {
+        let peak = max(abs(l), abs(r))
+        let need = peak > Self.knee ? Self.target(peak) / peak : 1
+        reduction = need < reduction ? need : reduction + (need - reduction) * release
+        if peak * reduction > Self.ceiling { reduction = Self.ceiling / peak } // rounding can never let a sample through
+        l *= reduction; r *= reduction
+    }
+}
+
 /// Stereo chain: bass and voice EQ → loudness evening → volume → limiter. No allocation, safe on the audio thread.
 struct DSPChain {
-    static let ceiling: Float = 0.97
+    static let ceiling = PeakLimiter.ceiling
     let rate: Double
     private var applied = AudioParams()
     private var bass = Biquad(), voice = Biquad()
     private var gain: Float = 0          // fades in from silence, so starting does not click
     private var level: Float = 0         // mean square
     private var evenGain: Float = 1
-    private var limit: Float = 1
-    private let gainStep: Float, levelUp: Float, levelDown: Float, evenStep: Float, limitRelease: Float
+    private var limiter: PeakLimiter
+    private let gainStep: Float, levelUp: Float, levelDown: Float, evenStep: Float
 
     init(rate: Double) {
         self.rate = rate
         func k(_ s: Double) -> Float { Float(1 - exp(-1 / (s * rate))) }
-        gainStep = k(0.012); levelUp = k(0.02); levelDown = k(0.35); evenStep = k(0.03); limitRelease = k(0.09)
+        gainStep = k(0.012); levelUp = k(0.02); levelDown = k(0.35); evenStep = k(0.03)
+        limiter = PeakLimiter(rate: rate)
     }
 
     /// Target gain for a mean-square level. Quiet sound is raised, loud sound lowered, near-silence left alone.
@@ -69,7 +96,7 @@ struct DSPChain {
         if p.bassDB != applied.bassDB { bass.setLowShelf(hz: 110, db: Double(p.bassDB), rate: rate); if p.bassDB == 0 { bass.clear() } }
         if p.voiceDB != applied.voiceDB { voice.setPeak(hz: 2600, q: 0.8, db: Double(p.voiceDB), rate: rate); if p.voiceDB == 0 { voice.clear() } }
         applied = p
-        let useBass = p.bassDB != 0, useVoice = p.voiceDB != 0, useEven = p.evening > 0 || abs(evenGain - 1) > 0.001, useLimit = p.needsLimiter || limit < 0.999
+        let useBass = p.bassDB != 0, useVoice = p.voiceDB != 0, useEven = p.evening > 0 || abs(evenGain - 1) > 0.001, useLimit = p.needsLimiter || !limiter.isIdle
         var want: Float = 1
         for i in 0..<n {
             var l = left[i], r = right[i]
@@ -85,18 +112,15 @@ struct DSPChain {
             }
             gain += (p.gain - gain) * gainStep
             l *= gain; r *= gain
-            if useLimit {
-                let peak = max(abs(l), abs(r)), need = peak > Self.ceiling ? Self.ceiling / peak : 1
-                limit = need < limit ? need : limit + (need - limit) * limitRelease
-                if peak * limit > Self.ceiling { limit = need }
-                l *= limit; r *= limit
-            }
+            if useLimit { limiter.process(&l, &r) }
             left[i] = l; right[i] = r
         }
         if abs(gain - p.gain) < 1e-5 { gain = p.gain }
         if abs(evenGain - 1) < 0.001, p.evening == 0 { evenGain = 1 }
     }
 
-    /// Slider position (0…1.5) to amplitude. Below 100% the curve follows hearing more closely than a straight line.
-    static func gain(level v: Double) -> Float { v <= 0 ? 0 : v <= 1 ? Float(v * v) : Float(min(v, 1.5)) }
+    /// Highest slider position: 200%, +6 dB. The limiter keeps the boosted signal below `ceiling`.
+    static let maxLevel = 2.0
+    /// Slider position (0…2) to amplitude. Below 100% the curve follows hearing more closely than a straight line.
+    static func gain(level v: Double) -> Float { v <= 0 ? 0 : v <= 1 ? Float(v * v) : Float(min(v, maxLevel)) }
 }

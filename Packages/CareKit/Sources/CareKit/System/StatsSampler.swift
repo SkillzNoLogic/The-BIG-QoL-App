@@ -1,12 +1,32 @@
 import Foundation
 import IOKit
+import IOKit.ps
 import Darwin
+
+/// The internal battery as the power-source API reports it. Times are in minutes; nil while macOS is still estimating.
+struct PowerReading: Equatable, Sendable {
+    var percent: Int, charging = false, onAC = false, toEmpty: Int? = nil, toFull: Int? = nil
+    /// One entry of `IOPSCopyPowerSourcesInfo`. nil for anything that is not a present internal battery.
+    static func parse(_ d: [String: Any]) -> PowerReading? {
+        guard d["Type"] as? String == "InternalBattery", (d["Is Present"] as? Bool) != false,
+              let cur = (d["Current Capacity"] as? NSNumber)?.intValue, let max = (d["Max Capacity"] as? NSNumber)?.intValue, max > 0 else { return nil }
+        func minutes(_ k: String) -> Int? { (d[k] as? NSNumber).map(\.intValue).flatMap { $0 > 0 && $0 < 6000 ? $0 : nil } }
+        let ac = d["Power Source State"] as? String == "AC Power", charging = (d["Is Charging"] as? Bool) ?? false
+        return PowerReading(percent: min(100, Swift.max(0, cur * 100 / max)), charging: charging, onAC: ac, toEmpty: ac ? nil : minutes("Time to Empty"), toFull: charging ? minutes("Time to Full Charge") : nil)
+    }
+    static func read() -> PowerReading? {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(), let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] else { return nil }
+        for ps in list { if let d = IOPSGetPowerSourceDescription(info, ps)?.takeUnretainedValue() as? [String: Any], let r = parse(d) { return r } }
+        return nil
+    }
+}
 
 struct StatsSample: Equatable, Sendable {
     struct Core: Equatable, Sendable { let performance: Bool?; let load: Double }
     var cores: [Core] = [], cpu = 0.0, gpu: Double?, memory = MemoryStatus()
     var read = 0.0, write = 0.0, down = 0.0, up = 0.0 // bytes per second
     var cpuTemp: Double?, gpuTemp: Double?, batteryTemp: Double?, watts: Double?, fans: [SMC.Fan] = []
+    var battery: PowerReading?
     func average(performance: Bool) -> Double? { let c = cores.filter { $0.performance == performance }; return c.isEmpty ? nil : c.reduce(0) { $0 + $1.load } / Double(c.count) }
 }
 
@@ -31,7 +51,7 @@ actor StatsSampler {
         if let io, !first { s.read = Self.rate(io.0, d.0, dt); s.write = Self.rate(io.1, d.1, dt) }
         if let net, !first { s.down = Self.rate(net.0, n.0, dt); s.up = Self.rate(net.1, n.1, dt) }
         io = d; net = n; at = now
-        s.gpu = Self.gpuLoad(); s.memory = .read()
+        s.gpu = Self.gpuLoad(); s.memory = .read(); s.battery = PowerReading.read()
         if let smc {
             s.cpuTemp = TemperatureMap.average(map.cpu, smc.value); s.gpuTemp = TemperatureMap.average(map.gpu, smc.value); s.batteryTemp = TemperatureMap.average(map.battery, smc.value)
             s.watts = smc.value("PSTR").flatMap { $0 > 0 && $0 < 500 ? $0 : nil }; s.fans = smc.fans()

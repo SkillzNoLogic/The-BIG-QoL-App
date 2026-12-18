@@ -49,6 +49,58 @@ import Carbon.HIToolbox
         d = ScrollDelta(lineY: 5); d.setLinesPerNotch(0); XCTAssertEqual(d.lineY, 5)
         let e = wheel(1); ScrollDelta(lineY: 3, pointY: 30, fixedY: 3).write(to: e); XCTAssertEqual(ScrollDelta(e), ScrollDelta(lineY: 3, pointY: 30, fixedY: 3))
     }
+    /// Linear scrolling: slow and fast notches scroll the same, trackpads and smooth wheels keep their own deltas.
+    func testLinearScrollIgnoresWheelSpeed() {
+        let f = ScrollReverser(); f.mouseVertical = false; f.linesPerNotch = 3
+        for speed: Int32 in [1, 4, 12, -1, -9] {
+            let e = wheel(speed); f.handle(e); let d = ScrollDelta(e)
+            XCTAssertEqual(d.lineY, 3 * Int64(speed.signum()), "\(speed)"); XCTAssertEqual(d.fixedY, Double(3 * speed.signum()), accuracy: 0.001); XCTAssertEqual(d.pointY, 30 * Int64(speed.signum()))
+        }
+        let slow = wheel(1); slow.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: 0.1); f.handle(slow); XCTAssertEqual(ScrollDelta(slow).lineY, 3, "slow notch is a whole notch")
+        let pad = trackpad(9), before = ScrollDelta(pad); f.handle(pad); XCTAssertEqual(ScrollDelta(pad), before, "never the trackpad")
+        let smooth = wheel(5); smooth.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1); let b2 = ScrollDelta(smooth); f.handle(smooth); XCTAssertEqual(ScrollDelta(smooth), b2, "continuous wheels keep their feel")
+        f.mouseVertical = true; let r = wheel(7); f.handle(r); XCTAssertEqual(ScrollDelta(r).lineY, -3, "linear, then reversed")
+        f.linesPerNotch = 0; f.mouseVertical = true
+    }
+    func testSidewaysWhileHoldingModifier() {
+        let f = ScrollReverser(); f.mouseVertical = false; f.sidewaysKey = .option
+        let e = wheel(-3, 1); e.flags = [.maskAlternate, .maskShift]; let b = ScrollDelta(e); f.handle(e); let d = ScrollDelta(e)
+        XCTAssertEqual(d.lineY, 0); XCTAssertEqual(d.pointY, 0); XCTAssertEqual(d.fixedY, 0)
+        XCTAssertEqual(d.lineX, b.lineY + b.lineX); XCTAssertEqual(d.pointX, b.pointY + b.pointX); XCTAssertEqual(d.fixedX, b.fixedY + b.fixedX, accuracy: 0.001)
+        XCTAssertEqual(e.flags.intersection([.maskAlternate, .maskShift]), .maskShift, "only the chosen modifier is taken off")
+        let plain = wheel(-3); let pb = ScrollDelta(plain); f.handle(plain); XCTAssertEqual(ScrollDelta(plain), pb, "not held: vertical")
+        let pad = trackpad(9); pad.flags = .maskAlternate; let tb = ScrollDelta(pad); f.handle(pad); XCTAssertEqual(ScrollDelta(pad), tb, "mouse only"); XCTAssertTrue(pad.flags.contains(.maskAlternate))
+        f.mouseVertical = true; let r = wheel(2); r.flags = .maskAlternate; f.handle(r); XCTAssertEqual(ScrollDelta(r).lineX, -2, "keeps the direction chosen for vertical")
+        f.sidewaysKey = .off; let off = wheel(2); off.flags = .maskAlternate; f.handle(off); XCTAssertEqual(ScrollDelta(off).lineX, 0)
+        XCTAssertFalse(SidewaysKey.off.isHeld(.maskAlternate)); XCTAssertTrue(SidewaysKey.command.isHeld([.maskCommand, .maskShift]))
+        var z = ScrollDelta(); z.sideways(); XCTAssertEqual(z, ScrollDelta())
+    }
+    func testAppMatch() {
+        let l: Set = ["game", "vm"]
+        XCTAssertTrue(AppMatch.excluded(l, scope: .either, frontmost: "game", underPointer: "finder")); XCTAssertTrue(AppMatch.excluded(l, scope: .either, frontmost: "finder", underPointer: "vm"))
+        XCTAssertFalse(AppMatch.excluded(l, scope: .pointer, frontmost: "game", underPointer: "finder")); XCTAssertTrue(AppMatch.excluded(l, scope: .frontmost, frontmost: "game", underPointer: "finder"))
+        XCTAssertFalse(AppMatch.excluded(l, scope: .frontmost, frontmost: nil, underPointer: "vm")); XCTAssertFalse(AppMatch.excluded([], scope: .either, frontmost: "game", underPointer: "game"))
+        XCTAssertFalse(AppMatch.excluded(l, scope: .either, frontmost: "Game", underPointer: nil), "bundle identifiers are exact")
+    }
+    /// Every mouse enhancement stands aside in an app on the shared list.
+    func testLeaveAloneIsHonouredEverywhere() {
+        let list = LeaveAlone.shared, oldProbe = list.probe
+        list.apps = ["game"]; list.scope = .either; var front = "game"; list.probe = { _ in (front, "finder") }
+        defer { list.apps = []; list.scope = .either; list.probe = oldProbe }
+        XCTAssertEqual(LeaveAlone().apps, ["game"], "stored")
+
+        let r = ScrollReverser(); r.linesPerNotch = 3; r.sidewaysKey = .option
+        let e = wheel(5); e.flags = .maskAlternate; let b = ScrollDelta(e); r.handle(e); XCTAssertEqual(ScrollDelta(e), b, "reverser, linear and sideways"); XCTAssertEqual(e.flags, .maskAlternate)
+        let s = SmoothScroll(); XCTAssertEqual(s.handle(wheel(2)), .pass, "smooth scrolling"); XCTAssertTrue(s.animator.isIdle)
+        let mb = MouseButtons(); mb.rules = [.init(button: 3, action: .back)]; XCTAssertEqual(mb.handle(.otherMouseDown, mouse(.otherMouseDown, .zero, .center, n: 3)), .pass, "mouse buttons")
+        let g = MouseGestures(); XCTAssertEqual(g.handle(.rightMouseDown, mouse(.rightMouseDown, .zero)), .pass, "mouse gestures")
+        let m = MiddleClick(); m.fingersDown = { 3 }; let d = mouse(.leftMouseDown, .zero, .left); m.handle(.leftMouseDown, d); XCTAssertEqual(d.type, .leftMouseDown, "middle click")
+
+        front = "notes"; XCTAssertFalse(list.applies())
+        let e2 = wheel(5); r.handle(e2); XCTAssertEqual(ScrollDelta(e2).lineY, -3, "other apps get the enhancements")
+        list.scope = .frontmost; list.probe = { _ in ("notes", "game") }; XCTAssertFalse(list.applies()); list.scope = .pointer; XCTAssertTrue(list.applies())
+        r.linesPerNotch = 0; r.sidewaysKey = .off
+    }
     func testAnimatorCoversExactDistanceAndEnds() {
         for target in [40.0, -40, 3, 401.4, 0.6] {
             var a = ScrollAnimator(); a.add(y: target, x: 0); var sum: Int64 = 0, n = 0
@@ -211,6 +263,26 @@ import Carbon.HIToolbox
         XCTAssertEqual(h.handle(.keyUp, key: f, at: 1.2, physicallyDown: false), .swallow, "used as a modifier: no Escape"); XCTAssertEqual(h.handle(.keyDown, key: 0, at: 1.3, physicallyDown: false), .pass)
         _ = h.handle(.keyDown, key: f, at: 2, physicallyDown: true); XCTAssertEqual(h.handle(.keyUp, key: f, at: 3, physicallyDown: false), .swallow, "long press")
         _ = h.handle(.keyDown, key: f, at: 4, physicallyDown: true); XCTAssertEqual(h.handle(.keyDown, key: 0, at: 9, physicallyDown: false), .pass, "lost key-up"); XCTAssertFalse(h.isHeld)
+    }
+    func testHyperExcludedAppsGetTheKey() {
+        var h = HyperState(); let f = HyperState.f18
+        XCTAssertEqual(h.handle(.keyDown, key: f, at: 0, physicallyDown: true, excluded: true), .pass); XCTAssertTrue(h.isBypassed)
+        XCTAssertEqual(h.handle(.keyDown, key: 0, at: 0.1, physicallyDown: true, excluded: false), .pass, "no modifiers added")
+        XCTAssertEqual(h.handle(.keyDown, key: f, at: 0.1, physicallyDown: true, excluded: false), .pass, "autorepeat of the same press")
+        XCTAssertEqual(h.handle(.keyUp, key: f, at: 0.2, physicallyDown: false, excluded: false), .pass, "no tap action"); XCTAssertFalse(h.isBypassed)
+        XCTAssertEqual(h.handle(.keyDown, key: f, at: 1, physicallyDown: true, excluded: false), .swallow)
+        XCTAssertEqual(h.handle(.keyDown, key: f, at: 1.05, physicallyDown: true, excluded: true), .swallow, "decided when the key went down")
+        XCTAssertEqual(h.handle(.keyUp, key: f, at: 1.1, physicallyDown: false, excluded: true), .tap)
+    }
+    func testHyperTapAction() {
+        let f = HyperKey(); XCTAssertEqual(f.tapAction, HyperKey.escape, "Escape by default"); XCTAssertEqual(f.tapAction, .shortcut(Hotkey(kVK_Escape, [])))
+        f.tapAction = .command("mic-mute.toggle"); XCTAssertEqual(HyperKey().tapAction, .command("mic-mute.toggle"), "stored")
+        f.excluded = ["com.example.vm"]; XCTAssertTrue(f.isExcluded("com.example.vm")); XCTAssertFalse(f.isExcluded("com.apple.Notes")); XCTAssertFalse(f.isExcluded(nil))
+        f.tapAction = .none; run(f)
+        XCTAssertFalse(EventHub.shared.dispatch(.keyDown, key(kVK_F18, true))); XCTAssertFalse(EventHub.shared.dispatch(.keyUp, key(kVK_F18, false)), "tap with nothing to do is still swallowed")
+        f.stop(); f.tapAction = HyperKey.escape; f.excluded = []
+        Settings.defaults.removeObject(forKey: "hyper-key.tap"); Settings.save(false, "hyper-key.escape"); XCTAssertEqual(HyperKey().tapAction, UserAction.none, "old Escape switch carried over")
+        Settings.defaults.removeObject(forKey: "hyper-key.tap"); Settings.defaults.removeObject(forKey: "hyper-key.escape"); XCTAssertEqual(HyperKey().tapAction, HyperKey.escape)
     }
     func testHyperFlagsOnEvent() throws {
         let f = HyperKey(); run(f); XCTAssertFalse(EventHub.shared.dispatch(.keyDown, key(kVK_F18, true)))

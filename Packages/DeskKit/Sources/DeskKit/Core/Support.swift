@@ -38,6 +38,7 @@ enum Private {
         on(name, NSWorkspace.shared.notificationCenter, block)
     }
     func removeAll() { tokens.forEach { $0.0.removeObserver($0.1) }; tokens = [] }
+    var isEmpty: Bool { tokens.isEmpty }
 }
 
 extension Notification {

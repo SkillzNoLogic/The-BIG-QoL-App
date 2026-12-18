@@ -16,6 +16,8 @@ struct ClipEntry: Codable, Identifiable, Equatable {
     var date = Date()
     var app: String?
     var pinned = false
+    /// Removed from history when the clipboard is cleared automatically. Optional, so that older histories still load.
+    var sensitive: Bool?
     var hash: String
 
     var title: String {

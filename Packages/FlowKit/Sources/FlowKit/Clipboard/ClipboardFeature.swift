@@ -11,6 +11,11 @@ import QoLCore
     @Setting("clipboard.ocr") var ocr = true
     @Setting("clipboard.clearOnQuit") var clearOnQuit = false
     @Setting("clipboard.plainByDefault") var plainByDefault = false
+    @Setting("clipboard.autoClearAfter") var autoClearAfter = 0.0 { didSet { syncAutoClear() } }
+    @Setting("clipboard.autoClearOnSleep") var autoClearOnSleep = false { didSet { syncAutoClear() } }
+    @Setting("clipboard.autoClearOnLock") var autoClearOnLock = false { didSet { syncAutoClear() } }
+    @Setting("clipboard.autoClearScope") var autoClearScope = ClipboardAutoClear.Scope.everything { didSet { syncAutoClear() } }
+    @Setting("clipboard.finderPasteImage") var finderPasteImage = false
     @Setting("clipboard.denied") var denied = ["com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop", "com.apple.keychainaccess", "com.apple.Passwords", "com.dashlane.Dashlane", "com.lastpass.LastPass",
                                                "org.keepassxc.keepassxc", "in.sinew.Enpass-Desktop", "me.proton.pass.electron"]
     @Published private(set) var entries: [ClipEntry] = []
@@ -24,13 +29,18 @@ import QoLCore
     private var timer: Timer?, seen = 0, lastPrune = Date.distantPast
     private let panel = PanelHost()
     private var monitor: Any?
+    private(set) var autoClear = ClipboardAutoClear()
+    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
+    private var finderTap: UUID?
+    /// The history entry the clipboard holds right now.
+    private var onClipboard: (count: Int, id: UUID)?
     private(set) lazy var list = ClipboardListModel(self)
 
     init(directory: URL = Settings.supportDirectory.appendingPathComponent("Clipboard", isDirectory: true), pasteboard: NSPasteboard = .general) {
         self.directory = directory; self.pasteboard = pasteboard
         super.init(FeatureInfo(id: "clipboard", title: "Clipboard History", summary: "Keeps what you copy so that you can search and paste it later. Everything stays on this Mac in a folder only your account can read.", icon: "doc.on.clipboard", category: .productivity,
             risk: .caution, keywords: ["copy", "paste", "history", "ocr"],
-            limitations: "Privacy: anything you copy is stored, unencrypted apart from FileVault. Data marked as a password is skipped, but not every app marks it. Pasting into other apps needs Accessibility access. macOS may ask whether BigQoL may read the clipboard."))
+            limitations: "Privacy: anything you copy is stored, unencrypted apart from FileVault. Data marked as a password is skipped, but not every app marks it. Pasting into other apps needs Accessibility access. macOS may ask whether BigQoL may read the clipboard. Automatic clearing checks every half second, so it can be up to that late. Saving an image into the open Finder folder needs permission to control Finder (Automation); without it the image goes to the Desktop. ⌘V in Finder needs Accessibility."))
         panel.onClose = { [weak self] in self?.removeMonitor() }
     }
 
@@ -38,35 +48,106 @@ import QoLCore
         let s = ClipboardStore(directory: directory); s.load()
         store = s; prune(); publish()
         seen = pasteboard.changeCount
+        syncAutoClear(); autoClear.disarm()
         guard !Settings.isTesting else { return }
+        let ws = NSWorkspace.shared.notificationCenter, dist = DistributedNotificationCenter.default()
+        observers = [(ws, ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.autoClearNow(.sleep) } }),
+                     (dist, dist.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.autoClearNow(.lock) } })]
+        syncFinderTap(active: true)
         // macOS has no notification for clipboard changes; comparing a counter costs next to nothing.
         let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
         t.tolerance = 0.2; RunLoop.main.add(t, forMode: .common); timer = t
     }
     override func stop() {
         timer?.invalidate(); timer = nil; panel.close()
+        observers.forEach { $0.0.removeObserver($0.1) }; observers = []
+        EventHub.shared.remove(finderTap); finderTap = nil; autoClear.disarm()
         if clearOnQuit { store?.clear(keepPinned: true) }
         store?.flush(); store = nil; entries = []; stack = []; stackMode = false; pausedUntil = nil
     }
     private func publish() { entries = store?.entries ?? []; stack.removeAll { id in !entries.contains { $0.id == id } } }
     private func prune() { store?.prune(maxItems: Int(maxItems), maxDays: Int(maxDays)); lastPrune = Date() }
 
-    func tick() {
+    func tick(now: Date = Date()) {
+        if autoClear.due(.timer, changeCount: pasteboard.changeCount, now: now) != nil { autoClearNow(.timer, now: now); return }
         guard pasteboard.changeCount != seen else { return }
         seen = pasteboard.changeCount
         if TextBridge.isBorrowing { return }
-        if let p = pausedUntil { if p > Date() { return }; pausedUntil = nil }
         let front = NSWorkspace.shared.frontmostApplication
-        capture(from: front?.bundleIdentifier, name: front?.localizedName)
+        let sensitive = ClipContent.isPrivate(pasteboard.types ?? []) || (front?.bundleIdentifier.map { denied.contains($0) } ?? false)
+        autoClear.copied(changeCount: seen, sensitive: sensitive, at: now)
+        if let p = pausedUntil { if p > now { return }; pausedUntil = nil }
+        guard let e = capture(from: front?.bundleIdentifier, name: front?.localizedName) else { return }
+        onClipboard = (seen, e.id)
+        if e.sensitive == true { autoClear.copied(changeCount: seen, sensitive: true, entry: e.id, at: now) } else { autoClear.attach(e.id, changeCount: seen) }
     }
-    func capture(from bundleID: String?, name: String?) {
-        guard let store, !(bundleID.map { denied.contains($0) } ?? false), let c = ClipContent.read(pasteboard, images: saveImages) else { return }
+    @discardableResult func capture(from bundleID: String?, name: String?) -> ClipEntry? {
+        guard let store, !(bundleID.map { denied.contains($0) } ?? false), let c = ClipContent.read(pasteboard, images: saveImages) else { return nil }
         do {
             let e = try store.add(c, app: name)
             if stackMode { stack.append(e.id) }
             prune(); publish()
             if c.kind == .image, ocr, e.text.isEmpty, let d = c.blob { recognise(d, for: e.id) }
-        } catch { Toast.show("Clipboard history: \(error.localizedDescription)", icon: "exclamationmark.triangle") }
+            return e
+        } catch { Toast.show("Clipboard history: \(error.localizedDescription)", icon: "exclamationmark.triangle"); return nil }
+    }
+
+    // MARK: auto-clear
+
+    private func syncAutoClear() {
+        autoClear.delay = autoClearAfter; autoClear.onSleep = autoClearOnSleep; autoClear.onLock = autoClearOnLock; autoClear.scope = autoClearScope
+        if !autoClear.isActive { autoClear.disarm() }
+    }
+    /// Empties the system clipboard if it still holds what was copied. History stays, apart from entries marked sensitive.
+    func autoClearNow(_ t: ClipboardAutoClear.Trigger, now: Date = Date()) {
+        guard store != nil, let a = autoClear.due(t, changeCount: pasteboard.changeCount, now: now) else { return }
+        pasteboard.clearContents(); seen = pasteboard.changeCount; autoClear.disarm()
+        if let id = a.entry, entries.first(where: { $0.id == id })?.sensitive == true { delete([id]) }
+        Log.info("clipboard: cleared after \(t)")
+    }
+    func toggleSensitive(_ e: ClipEntry) {
+        store?.update(e.id) { $0.sensitive = $0.sensitive == true ? nil : true }; publish()
+        // Marking what is on the clipboard right now starts its timer.
+        if let c = onClipboard, c.id == e.id, c.count == pasteboard.changeCount, entries.first(where: { $0.id == e.id })?.sensitive == true {
+            autoClear.copied(changeCount: c.count, sensitive: true, entry: e.id, at: Date())
+        }
+    }
+
+    // MARK: images as files
+
+    /// Saves the image on the clipboard as a PNG in the folder of the front Finder window, or on the Desktop.
+    func saveImageAsFile(into folder: URL? = nil) async -> URL? {
+        guard let png = ImageFiles.pngData(pasteboard) else {
+            Toast.show(ImageFiles.holdsImageOnly(pasteboard.types ?? []) ? "The image on the clipboard could not be read" : "The clipboard holds no image", icon: "photo"); return nil
+        }
+        var target = folder, note: String?
+        if target == nil {
+            if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder" { (target, note) = await ImageFiles.finderFolder() }
+            else { target = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]; note = "Finder was not in front." }
+        }
+        guard let dir = target else { return nil }
+        let base = ImageFiles.baseName(Date())
+        do {
+            let u = try await Task.detached(priority: .userInitiated) { try ImageFiles.save(png, in: dir, base: base) }.value
+            Toast.show("Saved \(u.lastPathComponent) to \(dir.lastPathComponent)\(note.map { ". \($0)" } ?? "")", icon: "photo.badge.arrow.down")
+            return u
+        } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle"); return nil }
+    }
+    /// ⌘V in Finder with only an image on the clipboard saves it as a file. Anything else passes through untouched.
+    func syncFinderTap(active: Bool) {
+        EventHub.shared.remove(finderTap); finderTap = nil
+        guard finderPasteImage, active, !Settings.isTesting else { return }
+        do {
+            finderTap = try EventHub.shared.add([.keyDown]) { [weak self] _, e in
+                guard let self, e.getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_ANSI_V),
+                      e.flags.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl]) == .maskCommand,
+                      e.getIntegerValueField(.keyboardEventAutorepeat) == 0,
+                      NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder",
+                      ImageFiles.holdsImageOnly(self.pasteboard.types ?? [], allowText: false) else { return .pass }
+                Task { await self.saveImageAsFile() }
+                return .consume
+            }
+        } catch { Toast.show("Pasting images in Finder needs Accessibility access", icon: "exclamationmark.triangle") }
     }
     private func recognise(_ d: Data, for id: UUID) {
         Task { [weak self] in
@@ -130,6 +211,8 @@ import QoLCore
         [QoLCommand(id: "clipboard.show", title: "Show Clipboard History", icon: "doc.on.clipboard", keywords: ["paste"], defaultHotkey: Hotkey(kVK_ANSI_V, [.command, .shift])) { [weak self] in self?.showPanel() },
          QoLCommand(id: "clipboard.stack", title: "Start or Stop Paste Stack", icon: "square.stack") { [weak self] in self?.toggleStack() },
          QoLCommand(id: "clipboard.paste-next", title: "Paste Next From Stack", icon: "square.stack.3d.down.right") { [weak self] in self?.pasteNext() },
+         QoLCommand(id: "clipboard.save-image", title: "Paste Image as File", subtitle: "Saves the copied image as a PNG in the front Finder window's folder, or on the Desktop.", icon: "photo.badge.arrow.down", keywords: ["png", "screenshot", "finder", "save"]) { [weak self] in Task { await self?.saveImageAsFile() } },
+         QoLCommand(id: "clipboard.clear-now", title: "Clear the Clipboard", subtitle: "Empties the system clipboard. History stays.", icon: "clipboard") { [weak self] in self?.pasteboard.clearContents(); self?.autoClear.disarm(); Toast.show("Clipboard cleared", icon: "clipboard") },
          QoLCommand(id: "clipboard.pause", title: "Pause Clipboard History for 5 Minutes", icon: "pause.circle") { [weak self] in self?.pause(5); Toast.show("Clipboard history paused", icon: "pause.circle") },
          QoLCommand(id: "clipboard.clear", title: "Clear Clipboard History", subtitle: "Deletes all entries that are not pinned.", icon: "trash", isDestructive: true) { [weak self] in self?.askClear() }]
     }

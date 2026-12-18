@@ -21,6 +21,11 @@ final class NotchFeature: Feature {
     @Setting("notch.hiddenActivities") var hiddenActivities: Set<LiveActivity.Kind> = []
     @Setting("notch.home") var home = Arrangement()
     @Setting("notch.tabs") var tabs = Arrangement()
+    /// Orders of single displays, keyed by `ScreenInfo.stableID`.
+    @Setting("notch.homeByDisplay") var homeByDisplay: [String: Arrangement] = [:]
+    @Setting("notch.tabsByDisplay") var tabsByDisplay: [String: Arrangement] = [:]
+    /// Widgets stacked into folders on Home. Shared by every display.
+    @Setting("notch.folders") var folders = Folders()
 
     /// Tests replace this with invented displays.
     var screenProvider: @MainActor () -> [ScreenInfo] = ScreenInfo.current
@@ -48,6 +53,55 @@ final class NotchFeature: Feature {
     }
     func layout(for s: ScreenInfo) -> NotchLayout {
         NotchLayout(screen: s, style: style, idle: idle, size: size, cornerRadius: radius)
+    }
+
+    // MARK: Order per display and folders
+
+    var homeSet: ArrangementSet {
+        get { ArrangementSet(global: home, displays: homeByDisplay) }
+        set { if newValue.global != home { home = newValue.global }; if newValue.displays != homeByDisplay { homeByDisplay = newValue.displays } }
+    }
+    var tabsSet: ArrangementSet {
+        get { ArrangementSet(global: tabs, displays: tabsByDisplay) }
+        set { if newValue.global != tabs { tabs = newValue.global }; if newValue.displays != tabsByDisplay { tabsByDisplay = newValue.displays } }
+    }
+    func isCustom(_ key: String?) -> Bool { homeSet.isCustom(key) || tabsSet.isCustom(key) }
+    func setCustom(_ on: Bool, for key: String) { homeSet.setCustom(on, for: key); tabsSet.setCustom(on, for: key) }
+
+    /// Home tiles with folders in place of their members. `folderView` draws a folder's tile.
+    func homeEntries(_ tiles: [NotchWidget], folderView: @escaping @MainActor (Folder, [NotchWidget]) -> AnyView = { _, _ in AnyView(EmptyView()) }) -> [NotchWidget] {
+        let ids = tiles.map(\.id), by = Dictionary(tiles.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return folders.entries(ids).compactMap { id in
+            guard Folders.isFolder(id), let f = folders.folder(id) else { return by[id] }
+            let members = folders.members(id, available: ids).compactMap { by[$0] }
+            return NotchWidget(id: f.id, title: f.title, icon: "folder.fill", size: .small) { folderView(f, members) }
+        }
+    }
+    /// Stacks one Home widget onto another or onto a folder; the folder takes the target's place in every order.
+    func stack(_ item: String, onto target: String) {
+        var f = folders
+        guard let r = f.stack(item, onto: target) else { return }
+        folders = f
+        var h = homeSet
+        if let l = r.left { h.editAll { $0.release(l.released, from: l.folder, dissolved: l.dissolved) } }
+        if r.created { h.editAll { $0.put(r.folder, at: target) } }
+        homeSet = h
+    }
+    /// Takes a widget out of its folder; it appears right after the folder, or in its place when the folder dissolves.
+    func unstack(_ member: String) {
+        var f = folders
+        guard let c = f.remove(member) else { return }
+        folders = f; apply(c)
+    }
+    func dissolve(_ folder: String) {
+        var f = folders
+        guard let c = f.dissolve(folder) else { return }
+        folders = f; apply(c)
+    }
+    private func apply(_ c: FolderChange) {
+        var h = homeSet
+        h.editAll { $0.release(c.released, from: c.folder, dissolved: c.dissolved) }
+        homeSet = h
     }
 
     // MARK: Lifecycle

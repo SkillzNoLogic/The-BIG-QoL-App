@@ -93,33 +93,59 @@ import QoLCore
         }
     }
 
-    struct WindowRef: @unchecked Sendable { let element: AXUIElement; let title: String; let pid: pid_t; let app: String; let path: String? }
-    /// Asks each app for its window titles. Runs off the main thread; apps that hang are skipped after 0.15 s.
+    /// Open windows: the window server lists them on every Space, Accessibility supplies titles and raises the one picked.
+    /// Runs off the main thread; apps that hang are skipped after 0.15 s.
     static func windows() async -> [LauncherItem] {
-        guard AXIsProcessTrusted() else { return [] }
-        let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.processIdentifier != getpid() }.map { ($0.processIdentifier, $0.localizedName ?? "", $0.bundleURL?.path) }
-        let refs: [WindowRef] = await Task.detached(priority: .userInitiated) {
-            apps.flatMap { pid, name, path -> [WindowRef] in
-                let e = AXUIElementCreateApplication(pid); AXUIElementSetMessagingTimeout(e, 0.15)
-                var v: CFTypeRef?
-                guard AXUIElementCopyAttributeValue(e, kAXWindowsAttribute as CFString, &v) == .success, let ws = v as? [AXUIElement] else { return [] }
-                return ws.compactMap { w in
-                    AXUIElementSetMessagingTimeout(w, 0.15)
-                    var t: CFTypeRef?
-                    guard AXUIElementCopyAttributeValue(w, kAXTitleAttribute as CFString, &t) == .success, let s = t as? String, !s.isEmpty else { return nil }
-                    return WindowRef(element: w, title: s, pid: pid, app: name, path: path)
+        let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.processIdentifier != getpid() }
+        let apps = Dictionary(running.map { ($0.processIdentifier, ($0.localizedName ?? "", $0.bundleURL?.path)) }, uniquingKeysWith: { a, _ in a })
+        let trusted = AXIsProcessTrusted()
+        let (entries, refs): ([WindowList.Entry], [pid_t: [Int: AXRef]]) = await Task.detached(priority: .userInitiated) {
+            let cg = WindowList.windowServer(pids: Set(apps.keys))
+            // Only apps with a window are asked, which keeps slow apps without windows out of the way.
+            var ax: [WindowList.AXWin] = [], refs: [pid_t: [Int: AXRef]] = [:]
+            if trusted {
+                for pid in Set(cg.map(\.pid)) {
+                    for (w, r) in AXRead.windows(pid: pid) { ax.append(w); refs[pid, default: [:]][w.index] = r }
                 }
             }
+            return (WindowList.merge(cg: cg, ax: ax, appNames: apps.mapValues(\.0)), refs)
         }.value
-        return refs.enumerated().map { i, r in
-            LauncherItem(id: "window:\(r.pid):\(i)", title: r.title, subtitle: "\(r.app) window", icon: r.path.map { .file($0) } ?? .symbol("macwindow"), kind: .window, keywords: ["\(r.app) \(r.title)"], actions: [
-                LauncherAction(title: "Switch to Window", icon: "macwindow", shortcut: "↩") {
-                    AXUIElementSetAttributeValue(r.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
-                    AXUIElementPerformAction(r.element, kAXRaiseAction as CFString)
-                    NSRunningApplication(processIdentifier: r.pid)?.activate()
-                },
-                LauncherAction(title: "Copy Title", icon: "doc.on.doc", shortcut: "⌘C") { copy(r.title) },
+        return entries.enumerated().map { i, e in
+            let path = apps[e.pid]?.1, ref = e.axIndex.flatMap { refs[e.pid]?[$0] }
+            let sub = e.axIndex == nil && e.title == e.app ? "\(e.count) window\(e.count == 1 ? "" : "s")\(trusted ? "" : " · titles need Accessibility")" : "\(e.app) window"
+            return LauncherItem(id: "window:\(e.pid):\(i)", title: e.title, subtitle: sub, icon: path.map { .file($0) } ?? .symbol("macwindow"), kind: .window, keywords: ["\(e.app) \(e.title)"], actions: [
+                LauncherAction(title: "Switch to Window", icon: "macwindow", shortcut: "↩") { focus(pid: e.pid, ref) },
+                LauncherAction(title: "Copy Title", icon: "doc.on.doc", shortcut: "⌘C") { copy(e.title) },
             ])
+        }
+    }
+    /// Raises the window when Accessibility knows it, otherwise brings its app forward (macOS then switches Space).
+    static func focus(pid: pid_t, _ ref: AXRef?) {
+        let app = NSRunningApplication(processIdentifier: pid)
+        guard let ref else { app?.activate(); return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            AXUIElementSetAttributeValue(ref.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            AXUIElementPerformAction(ref.element, kAXRaiseAction as CFString)
+            AXUIElementSetAttributeValue(ref.element, kAXMainAttribute as CFString, kCFBooleanTrue)
+            DispatchQueue.main.async { app?.activate() }
+        }
+    }
+
+    /// Commands from the menu bar of the app that was in front when the launcher opened.
+    static func menuItems(_ cs: [(MenuCommand, AXRef?)], app: NSRunningApplication) -> [(MenuCommand, LauncherItem)] {
+        let name = app.localizedName ?? "App", icon: LauncherIcon = app.bundleURL.map { .file($0.path) } ?? .symbol("menubar.rectangle")
+        return cs.enumerated().compactMap { i, x in
+            guard let ref = x.1 else { return nil }
+            let c = x.0
+            return (c, LauncherItem(id: "menu:\(app.bundleIdentifier ?? name):\(c.path.joined(separator: "/"))", title: c.title, subtitle: "\(name) › \(c.location)\(c.shortcut.isEmpty ? "" : "   \(c.shortcut)")", icon: icon, kind: .menu, keywords: [], actions: [
+                LauncherAction(title: "Choose Menu Item", icon: "filemenu.and.selection", shortcut: "↩") {
+                    // Pressing waits for the app; a dialog it opens must not freeze BigQoL.
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        let r = AXUIElementPerformAction(ref.element, kAXPressAction as CFString)
+                        if r != .success, r != .cannotComplete { DispatchQueue.main.async { Toast.show("\(name) did not accept “\(c.title)”", icon: "exclamationmark.triangle") } }
+                    }
+                },
+            ]))
         }
     }
 

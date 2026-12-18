@@ -29,19 +29,21 @@ final class DisplayControlFeature: Feature {
     @Setting("display-control.sync") var sync = false
     @Setting("display-control.keys") var handleKeys = true
     @Setting("display-control.extraDim") var extraDim = true
+    @Setting("display-control.keyStep") var keyStep = BrightnessStep.full
+    @Setting("display-control.dimMethod") var dimMethod = DimMethod.gamma
     let hub = DisplayHub.shared
     private var tap: UUID?
 
     init() {
         super.init(FeatureInfo(
             id: "display-control", title: "Display Control",
-            summary: "Real brightness, contrast, volume and input controls for external monitors, dimming below the minimum, and brightness keys for the display under the pointer.",
+            summary: "Real brightness, contrast, volume and input controls for external monitors, dimming below the minimum, your own names for monitors, and brightness keys for the display under the pointer.",
             icon: "sun.max", category: .displays, maturity: .experimental,
             keywords: ["brightness", "ddc", "monitor", "betterdisplay", "lunar", "contrast", "volume", "input"],
-            limitations: "Needs a monitor with DDC/CI switched on in its own menu. Many docks, some HDMI ports and DisplayLink adapters block it; those displays are dimmed in software instead, which does not save power and does not show in screenshots. Uses private API. Brightness keys need Accessibility access."))
+            limitations: "Needs a monitor with DDC/CI switched on in its own menu. Many docks, some HDMI ports and DisplayLink adapters block it; those displays are dimmed in software instead, which does not save power and does not show in screenshots. Dimming below the minimum is also software: it darkens the picture, not the backlight. The dark overlay does not cover the pointer and may sit under some system alerts. A monitor without a serial number in its EDID keeps its name per model, or per port when two identical ones are attached. Uses private API. Brightness keys need Accessibility access."))
     }
     override var requiredPermissions: [Permission] { handleKeys ? [.accessibility] : [] }
-    override func start() throws { hub.retain(); do { try updateKeys() } catch { hub.release(); retained = false; throw error }; retained = true }
+    override func start() throws { hub.dimMethod = dimMethod; hub.retain(); do { try updateKeys() } catch { hub.release(); retained = false; throw error }; retained = true }
     private var retained = false
     override func stop() {
         EventHub.shared.remove(tap); tap = nil
@@ -63,14 +65,14 @@ final class DisplayControlFeature: Feature {
         }
         // macOS handles its own panel, including the on-screen indicator.
         guard let m = hub.underMouse, !(m.isBuiltin && !sync && !(extraDim && needsDim(m, up: up))) else { return .pass }
-        if pressed { step(m, up: up, fine: e.flags.contains([.maskShift, .maskAlternate])) }
+        if pressed { step(m, up: up, fine: e.flags.contains([.maskShift, .maskAlternate]), size: keyStep.size(fine: e.flags.contains([.maskShift, .maskAlternate]))) }
         return .consume
     }
     private func needsDim(_ m: DisplayModel, up: Bool) -> Bool { up ? m.dim > 0 : (AppleBrightness.get(m.id) ?? 1) < 0.005 }
 
-    func step(_ m: DisplayModel, up: Bool, fine: Bool = false) {
+    func step(_ m: DisplayModel, up: Bool, fine: Bool = false, size: Double? = nil) {
         let from = m.backend == .apple ? AppleBrightness.get(m.id) ?? m.brightness : m.brightness
-        let n = BrightnessScale.step(brightness: from, dim: m.dim, up: up, size: fine ? 1 / 64 : 1 / 16, allowDim: extraDim)
+        let n = BrightnessScale.step(brightness: from, dim: m.dim, up: up, size: size ?? keyStep.size(fine: fine), allowDim: extraDim)
         for d in sync ? hub.displays : [m] {
             if n.brightness != from || sync { d.setBrightness(n.brightness) }
             if n.dim != d.dim { d.setDim(n.dim) }
@@ -132,11 +134,22 @@ struct DisplayControlSettings: View {
             ForEach(hub.displays) { DisplayCard(f: f, m: $0) }
             SettingsGroup("Options") {
                 SettingsRow("Sync brightness", detail: "Moving one slider sets every display.") { Toggle("Sync brightness", isOn: $f.sync).toggleStyle(.switch) }
-                SettingsRow("Brightness keys", detail: "Control the display under the pointer. Hold ⇧⌥ for small steps.") {
+                SettingsRow("Brightness keys", detail: "Control the display under the pointer. Hold ⇧⌥ for quarter steps.") {
                     Toggle("Brightness keys", isOn: $f.handleKeys).toggleStyle(.switch)
                         .onChange(of: f.handleKeys) { if f.isRunning { do { try f.updateKeys() } catch { f.handleKeys = false; Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") } } }
                 }
-                SettingsRow("Keys dim below the minimum", detail: "After 0%, pressing on darkens the picture.") { Toggle("Keys dim below the minimum", isOn: $f.extraDim).toggleStyle(.switch) }
+                SettingsRow("Key step", detail: "How far one press goes: a full step is 1/16, like macOS.") {
+                    Picker("Key step", selection: $f.keyStep) { ForEach(BrightnessStep.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                }
+                SettingsRow("Dim below the minimum", detail: "After 0%, the keys and the Extra dimming slider darken the picture further. Software only: it does not lower the backlight.") {
+                    Toggle("Dim below the minimum", isOn: $f.extraDim).toggleStyle(.switch).onChange(of: f.extraDim) { if !f.extraDim { hub.displays.forEach { $0.setDim(0) } } }
+                }
+                if f.extraDim {
+                    SettingsRow("Dim with", detail: "Colour tables also darken the pointer and are invisible in screenshots. Use the overlay if another app (f.lux, calibration tools) resets them. Displays that ignore colour tables always use the overlay.") {
+                        Picker("Dim with", selection: $f.dimMethod) { ForEach(DimMethod.allCases, id: \.self) { Text($0.title).tag($0) } }.labelsHidden().fixedSize()
+                            .onChange(of: f.dimMethod) { hub.dimMethod = f.dimMethod }
+                    }
+                }
                 Button("Look for displays again") { hub.scan() }.disabled(!f.isRunning || hub.isScanning)
             }
         }
@@ -144,15 +157,16 @@ struct DisplayControlSettings: View {
 }
 
 struct DisplayCard: View {
-    let f: DisplayControlFeature
+    @ObservedObject var f: DisplayControlFeature
     @ObservedObject var m: DisplayModel
     var body: some View {
         SettingsGroup(m.name, footer: m.backend == .software ? "This display does not answer DDC/CI, so brightness only darkens the picture." : nil) {
             SettingsRow("Control") { Text(m.backend.rawValue).foregroundStyle(.secondary) }
+            if !m.isBuiltin { DisplayNameField(id: m.id, systemName: m.systemName, current: m.name) }
             SliderRow("Brightness", value: Binding(get: { m.brightness }, set: { f.hub.setBrightness($0, on: m, sync: f.sync) }), in: 0...1, format: percent)
             if let c = m.contrast { SliderRow("Contrast", value: Binding(get: { c }, set: { m.setContrast($0) }), in: 0...1, format: percent) }
             if let v = m.volume { SliderRow("Volume", value: Binding(get: { v }, set: { m.setVolume($0) }), in: 0...1, format: percent) }
-            SliderRow("Extra dimming", value: Binding(get: { m.dim }, set: { m.setDim($0) }), in: 0...BrightnessScale.maxDim, format: percent)
+            if f.extraDim { SliderRow("Extra dimming", value: Binding(get: { m.dim }, set: { m.setDim($0) }), in: 0...BrightnessScale.maxDim, format: percent) }
             if m.hasDDC {
                 SettingsRow("Input", detail: "Switching away may leave this Mac without a picture on this display.") {
                     Menu(m.input.map { v in InputSource(rawValue: v)?.title ?? String(format: "Input 0x%02X", v) } ?? "Choose") {

@@ -25,6 +25,10 @@ import QoLCore
         let music = NowPlayingFeature(); music.detail = { (CGSize(width: 260, height: 26), AnyView(Text("We count the quiet hours").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Ink.orange).padding(.bottom, 6))) }
         try RenderShellTests.playing(music); music.refreshActivity(); try shot("lyrics-glow"); NotchGlow.shared.color = nil; NotchGlow.shared.strength = 0; Fake.clear()
         l.post(ToastActivity.make("Could not receive the file because the disk it lives on was disconnected while copying", "exclamationmark.triangle")); try shot("long-toast"); try shot("toast-open", [.open]); Fake.clear()
+        try act("device", DeviceConnectFeature.activity(BluetoothAudioDevice(address: "A", name: "Aarav’s AirPods Pro"), DeviceBattery(left: 100, right: 18, caseLevel: 64)))
+        try act("device-plain", DeviceConnectFeature.activity(BluetoothAudioDevice(address: "B", name: "WH-1000XM6"), nil))
+        shell.folders = Folders(); shell.home = Arrangement(); shell.stack(note.notchWidgets[0].id, onto: pomo.notchWidgets[0].id); try shot("folder", [.open])
+        shell.folders = Folders(); shell.home = Arrangement()
         let t = TeleprompterFeature(); t.text = "Hello everyone, and welcome. Today I want to show you three small things that save time every single day. First, the shelf."; try Render.png(PrompterView(f: t), CGSize(width: 560, height: 210), "z-prompter")
         try Render.png(BasketView(f: shelf, store: shelf.store), CGSize(width: 190, height: 170), "z-basket")
     }

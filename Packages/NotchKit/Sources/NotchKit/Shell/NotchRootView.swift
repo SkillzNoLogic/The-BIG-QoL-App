@@ -208,7 +208,7 @@ struct NotchHeader: View {
     private func tab(_ id: String, _ title: String, _ icon: String) -> some View {
         let on = (display.selectedPage?.id ?? NotchDisplay.homeTab) == id
         return Button {
-            withAnimation(Motion.content) { display.tab = id; display.editing = false }
+            withAnimation(Motion.content) { display.tab = id; display.editing = false; display.openFolder = nil }
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: icon).font(.system(size: 12, weight: .semibold)).frame(width: 16)

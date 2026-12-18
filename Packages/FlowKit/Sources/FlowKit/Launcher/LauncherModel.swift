@@ -17,6 +17,7 @@ import QoLCore
 
     unowned let feature: LauncherFeature
     private var apps: [IndexedItem] = [], fixed: [IndexedItem] = [], live: [IndexedItem] = [], windows: [IndexedItem] = [], marks: [IndexedItem] = []
+    private var menus: [(MenuCommand, LauncherItem)] = []
     private var appsScanned = Date.distantPast
     private let files = FileSearch()
     private var fileItems: [LauncherItem] = [], extra: [LauncherItem] = []
@@ -55,7 +56,9 @@ import QoLCore
     func prepare(initial: String = "") {
         mode = .search; output = ""; fileItems = []; extra = []; historyIndex = nil; showPreview = false
         live = (LauncherSources.commands() + LauncherSources.system() + LauncherSources.runningApps() + feature.scriptItems(self)).map(IndexedItem.init)
-        windows = []
+        windows = []; menus = []
+        // The launcher does not take the focus, so the front app is still the one the user was in.
+        let front = NSWorkspace.shared.frontmostApplication
         if query != initial { query = initial } else { refresh() }
         if Date().timeIntervalSince(appsScanned) > 120 { scanApps() }
         guard !Settings.isTesting else { return }
@@ -63,6 +66,14 @@ import QoLCore
             let w = await LauncherSources.windows().map(IndexedItem.init)
             guard let self else { return }
             self.windows = w; if !self.query.isEmpty { self.refresh(keepSelection: true, restartAsync: false) }
+        }
+        if feature.menuCommands, let front, front.processIdentifier != getpid() {
+            Task { [weak self] in
+                let found = await MenuReader.shared.commands(pid: front.processIdentifier)
+                guard let self, NSWorkspace.shared.frontmostApplication == front else { return }
+                self.menus = LauncherSources.menuItems(found, app: front)
+                if !self.query.isEmpty { self.refresh(keepSelection: true, restartAsync: false) }
+            }
         }
     }
     func tearDown() { debounce?.cancel(); currencyTask?.cancel(); files.cancel(); searchingFiles = false }
@@ -97,6 +108,7 @@ import QoLCore
             guard let s = i.score(folded) else { continue }
             scored.append((i.item, s + Self.weight(i.item.kind) + l.boost(i.item.id, query: q)))
         }
+        for (c, item) in menus { if let s = MenuCommands.score(c, folded) { scored.append((item, s + Self.weight(.menu) + l.boost(item.id, query: q))) } }
         for link in feature.quicklinks {
             let word = q.split(separator: " ", maxSplits: 1).map(String.init)
             if link.needsQuery, word.count == 2, FuzzyMatcher.fold(word[0]) == FuzzyMatcher.fold(link.name) || feature.aliases[word[0].lowercased()] == "link:\(link.id)" {
@@ -132,7 +144,7 @@ import QoLCore
         return Array(instant.filter { seen.insert($0.id).inserted }.prefix(60))
     }
     static func weight(_ k: LauncherItem.Kind) -> Double {
-        switch k { case .app: 60; case .script: 30; case .command: 20; case .setting, .system: 10; case .window: -20; case .running: -60; case .link: -30; default: 0 }
+        switch k { case .app: 60; case .script: 30; case .command: 20; case .setting, .system: 10; case .window: -20; case .menu: -10; case .running: -60; case .link: -30; default: 0 }
     }
 
     private func answers(_ q: String) -> [LauncherItem] {

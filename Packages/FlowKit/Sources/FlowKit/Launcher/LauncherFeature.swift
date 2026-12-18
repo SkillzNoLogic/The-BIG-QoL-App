@@ -38,6 +38,7 @@ enum LauncherKey: Equatable {
     @Setting("launcher.webSearch") var webSearch = false
     @Setting("launcher.webSearchURL") var webSearchURL = "https://duckduckgo.com/?q={query}"
     @Setting("launcher.browserBookmarks") var browserBookmarks = false
+    @Setting("launcher.menuCommands") var menuCommands = true
     @Setting("launcher.quicklinks") var quicklinks = [
         Quicklink(name: "Maps", url: "https://maps.apple.com/?q={query}"), Quicklink(name: "YouTube", url: "https://www.youtube.com/results?search_query={query}"),
         Quicklink(name: "GitHub", url: "https://github.com/search?q={query}"), Quicklink(name: "Wikipedia", url: "https://en.wikipedia.org/w/index.php?search={query}")]
@@ -60,7 +61,7 @@ enum LauncherKey: Equatable {
         store = JSONStore("launcher.json")
         super.init(FeatureInfo(id: "launcher", title: "Launcher", summary: "Open apps, files, settings and every BigQoL command from the keyboard. Also calculates, converts and defines words. Contacts frankfurter.dev only when you type a currency conversion.",
             icon: "magnifyingglass", category: .launcher, enabledByDefault: true, keywords: ["spotlight", "raycast", "alfred", "search", "calculator"],
-            limitations: "File search uses the Spotlight index, so folders excluded from Spotlight are not found. Window titles need Accessibility access."))
+            limitations: "File search uses the Spotlight index, so folders excluded from Spotlight are not found. Window titles and menu commands need Accessibility access; without it windows are listed per app, with titles only if Screen Recording is allowed. Windows on other Spaces are brought forward by switching to their app. Menu commands are those of the app in front when the launcher opens; menus an app fills only when opened are not found."))
     }
 
     override func start() throws {
@@ -215,6 +216,7 @@ struct LauncherSettings: View {
             SettingsGroup("Results") {
                 Toggle("Currency conversion (frankfurter.dev)", isOn: $f.currency)
                 Toggle("Browser bookmarks", isOn: $f.browserBookmarks)
+                Toggle("Menu commands of the app in front (needs Accessibility)", isOn: $f.menuCommands)
                 Toggle("Offer web search as the last result", isOn: $f.webSearch)
                 if f.webSearch { TextField("Search address", text: $f.webSearchURL).textFieldStyle(.roundedBorder) }
                 SettingsRow("Remember searches and rank by use") { HStack { Toggle("", isOn: $f.keepHistory); Button("Clear") { f.clearMemory() } } }

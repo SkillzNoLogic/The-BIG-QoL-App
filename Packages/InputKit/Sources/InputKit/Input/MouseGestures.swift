@@ -34,7 +34,6 @@ final class MouseGestures: Feature {
     @Setting("mouse-gestures.button") var button = 1   // 1 right, 2 middle
     @Setting("mouse-gestures.rules") var rules: [Rule] = [Rule(strokes: "L", action: .back), Rule(strokes: "R", action: .forward)]
     @Setting("mouse-gestures.trail") var showTrail = true
-    @Setting("mouse-gestures.excluded") var excluded: [String] = []
 
     private enum Mode { case idle, waiting, drawing, passing }
     private var mode = Mode.idle
@@ -74,7 +73,7 @@ final class MouseGestures: Feature {
         case .rightMouseDown, .otherMouseDown:
             reset()
             guard e.flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty else { return .pass }
-            if !excluded.isEmpty, let id = UnderCursor.bundleID(), excluded.contains(id) { return .pass }
+            if LeaveAlone.shared.applies() { return .pass }
             heldButton = button; mode = .waiting; origin = p; flags = e.flags
             clicks = max(1, e.getIntegerValueField(.mouseEventClickState)); parser = StrokeParser(start: p)
             let w = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.heldStill() } }
@@ -170,6 +169,6 @@ private struct MouseGesturesView: View {
             }
             Button("Add Gesture") { f.rules.append(.init(strokes: "", action: .none)) }
         }
-        SettingsGroup { AppListEditor(title: "Off in these apps", bundleIDs: $f.excluded) }
+        LeaveAloneSection()
     }
 }
