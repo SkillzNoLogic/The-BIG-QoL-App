@@ -2,7 +2,7 @@
 
 Thank you for testing The BIG QoL App. Automated tests pass for every feature, but most features have **never been tried on a real Mac by a person**. That is what you are here for: finding what breaks with real hardware, real apps and real habits.
 
-This guide covers the latest prerelease. Features marked **(beta 3)** are not in a published build yet.
+This guide covers beta 3 and later.
 
 ---
 
@@ -122,10 +122,10 @@ Priority: **P1** = depends on real hardware or changes the system; test these fi
 |---|---|---|
 | Instant Screenshots | P2 | ⇧⌘3 and ⇧⌘4 save straight to the folder, no floating thumbnail. |
 | Screenshots | P1 | Area, window and full screen on each display; correct on Retina and non-Retina displays. Copy, save, pin, drag out. |
-| Screenshot editor **(beta 3)** | P1 | Every tool (arrows, shapes, text, steps, highlighter, crop, redact, blur), undo/redo, backgrounds, watermark. Saved image is full resolution. Redacted areas are truly unreadable in the saved file. |
-| Capture picker **(beta 3)** | P2 | One shortcut; switching between screenshot, record, text, QR and colour works. |
-| Screen Recorder | P1 | Record screen, window and area, with and without system audio and microphone. File plays in QuickTime, sound in sync. Pause/stop. Stops cleanly if you quit the app mid-recording. GIF export. **(beta 3)** System audio and mic are separate tracks. |
-| Recording editor **(beta 3)** | P1 | Trim, cut a middle part, automatic zoom, blur over time, export MP4 and GIF. Export can be cancelled. |
+| Screenshot editor | P1 | Every tool (arrows, shapes, text, steps, highlighter, crop, redact, blur), undo/redo, backgrounds, watermark. Saved image is full resolution. Redacted areas are truly unreadable in the saved file. |
+| Capture picker | P2 | One shortcut; switching between screenshot, record, text, QR and colour works. |
+| Screen Recorder | P1 | Record screen, window and area, with and without system audio and microphone. File plays in QuickTime, sound in sync. Pause/stop. Stops cleanly if you quit the app mid-recording. GIF export. System audio and mic are separate tracks. |
+| Recording editor | P1 | Trim, cut a middle part, automatic zoom, blur over time, export MP4 and GIF. Export can be cancelled. |
 | Grab Text | P2 | Text from screen in several languages; QR codes and barcodes. |
 | Colour Picker, Pixel Ruler | P3 | Correct values on each display. |
 
@@ -145,7 +145,7 @@ Priority: **P1** = depends on real hardware or changes the system; test these fi
 | Window Layouts | P2 | Save, then restore after moving windows and after reopening apps. |
 | Pin Window on Top, Tile All, Tidy, Focus Follows Mouse, Hide Idle Apps | P2 | Do what they say; Focus Follows Mouse doesn't steal focus while typing in menus or popovers. |
 | Borderless Window | P2 | Fills the display with title bar hidden; restores fully when undone. |
-| Radial Menu **(beta 3)** | P2 | Opens at the pointer on each display; release over a slice runs it; submenus; per-app profiles; keyboard navigation; Escape closes. |
+| Radial Menu | P2 | Opens at the pointer on each display; release over a slice runs it; submenus; per-app profiles; keyboard navigation; Escape closes. |
 
 ### Displays & power
 | Feature | Priority | What to check |
@@ -165,7 +165,7 @@ Priority: **P1** = depends on real hardware or changes the system; test these fi
 | Notch | P1 | Opens on hover at the top centre of every display, incl. Macs without a notch. Doesn't open by accident when using menus. Doesn't cover full-screen apps. Widget order per display; folders. |
 | Now Playing, Lyrics, Floating Player | P1 | Works with Music, Spotify, a browser (YouTube). Controls work. Lyrics in sync. Floating Player pops out, remembers position, Up Next for Music. |
 | Volume & Brightness HUD | P1 | Replaces the system HUD for volume, brightness and mic changes. |
-| File Shelf, Floating Basket **(beta 3)** | P1 | Drop files on the notch, drag them out to Finder/Mail/Messages, AirDrop, zip. Basket appears when you shake a file drag; not during normal drags. |
+| File Shelf, Floating Basket | P1 | Drop files on the notch, drag them out to Finder/Mail/Messages, AirDrop, zip. Basket appears when you shake a file drag; not during normal drags. |
 | Headphones pop-up | P2 | Connect AirPods/headphones: name and real battery levels (or none shown, never made up). |
 | Calendar, Reminders, Meeting Controls | P2 | Real events; join button opens the call; meeting controls appear during calls. |
 | Notifications in the Notch | P2 | Notifications repeat in the notch. |
@@ -183,7 +183,7 @@ Priority: **P1** = depends on real hardware or changes the system; test these fi
 | Snippets, Paste as Plain Text, Text Tools, Emoji, Translate, Dictionary | P2 | Work in native apps, browsers and Electron apps. |
 | Quick Notes | P2 | Tabs, Markdown preview, export to .md/.txt/.pdf; notes survive quitting. |
 | Bookmarks, Focus Session, Habits, Time Tracker, Background Remover | P3 | Do what they say. |
-| Media Tools **(beta 3)** | P2 | Compress/convert/trim video, GIF, batch image conversion, watermark, shrink, zip, extract text. Originals untouched; outputs never overwrite. |
+| Media Tools | P2 | Compress/convert/trim video, GIF, batch image conversion, watermark, shrink, zip, extract text. Originals untouched; outputs never overwrite. |
 
 ### AI & integrations
 Use test accounts or keys with a spending limit. Never paste a key into an issue.
@@ -215,7 +215,7 @@ Use test accounts or keys with a spending limit. Never paste a key into an issue
 | Smoother macOS, Finder Tweaks, Hidden Settings, Dock Tweaks | P2 | Each switch takes effect and is undone when turned off. |
 | Menu Bar Organizer, Dock Widgets, Quick Bar, Fold Animation | P3 | Do what they say. Menu Bar Organizer may not work on macOS 26+; tell us what happens. |
 | System Monitor | P2 | Values match Activity Monitor; menu bar readouts; alerts fire at thresholds and don't repeat constantly. |
-| Fans / Fan Control **(beta 3)** | P1 | Speeds match reality. Manual and curve modes change fan speed. Fans return to automatic when you stop, quit, force-quit the app, and sleep. **Watch temperatures.** |
+| Fans / Fan Control | P1 | Speeds match reality. Manual and curve modes change fan speed. Fans return to automatic when you stop, quit, force-quit the app, and sleep. **Watch temperatures.** |
 | Batteries, Processes, Ports, Network Tools, App Updates, Privacy Check, USB Watch, Restart Reminder, Spotlight Index, Finder Actions | P3 | Correct data; actions work. |
 
 ---

@@ -1,0 +1,352 @@
+import AppKit
+import SwiftUI
+import QoLCore
+
+struct MediaJob: Identifiable {
+    enum Status { case queued, running, done(URL?, String), failed(String), cancelled }
+    let id = UUID()
+    let action: MediaAction
+    let name: String
+    var progress = 0.0
+    var status: Status = .queued
+    var isActive: Bool { switch status { case .queued, .running: true; default: false } }
+}
+
+enum MediaTab: String, CaseIterable { case video = "Video", images = "Images", watermark = "Watermark", shrink = "Shrink", archive = "Zip", text = "Text" }
+
+@MainActor final class MediaToolsFeature: Feature {
+    @Setting("media-tools.compress") var compress = VideoCompressOptions()
+    @Setting("media-tools.edit") var edit = VideoEditOptions()
+    @Setting("media-tools.gif") var gif = GIFOptions()
+    @Setting("media-tools.convert") var convert = ImageConvertOptions()
+    @Setting("media-tools.watermark") var watermark = WatermarkOptions()
+    @Setting("media-tools.shrink") var shrink = ShrinkOptions()
+    @Setting("media-tools.keep-metadata") var keepMetadata = false
+    @Setting("media-tools.zip-together") var zipTogether = true
+    /// Empty: next to the originals.
+    @Setting("media-tools.folder") var folder = ""
+    @Setting("media-tools.parallel") var parallel = MediaToolsFeature.defaultParallel
+
+    @Published var inputs: [URL] = []
+    @Published var tab: MediaTab = .video
+    @Published private(set) var jobs: [MediaJob] = []
+    private var running: [UUID: (Task<Void, Never>, Cancel)] = [:]
+    private var limiter: Limiter?, videoLimiter: Limiter?
+    private let panel = PanelHost(closesOnBlur: false)
+
+    static let defaultParallel = max(2, min(4, ProcessInfo.processInfo.activeProcessorCount / 2))
+
+    init() {
+        super.init(FeatureInfo(id: "media-tools", title: "Media Tools",
+            summary: "Compress and trim videos, make GIFs, convert, watermark and shrink pictures and PDFs, zip and unzip, and pull text out of scans. Everything runs on this Mac; results are saved as new files next to the originals.",
+            icon: "photo.stack", category: .productivity, maturity: .beta,
+            keywords: ["video", "compress", "gif", "trim", "mp4", "image", "convert", "heic", "webp", "watermark", "pdf", "zip", "unzip", "ocr", "text"],
+            limitations: "WebP can be read but not written: macOS's ImageIO has no WebP encoder. Compressed video decodes to 8-bit, so HDR becomes SDR. Only the first frame of animated pictures is converted. PDF shrinking re-compresses the pictures inside (Quartz filter) and keeps the result only if it is smaller; text-only PDFs rarely shrink, and password-protected PDFs are skipped. Zipping and unzipping cannot be interrupted halfway; a cancelled result is discarded."))
+    }
+
+    override func stop() {
+        for (_, (t, c)) in running { c.cancel(); t.cancel() }
+        running = [:]; jobs = []; inputs = []
+        limiter = nil; videoLimiter = nil
+        panel.close()
+    }
+
+    var plan: OutputPlan { OutputPlan(folder: folder.isEmpty ? nil : URL(fileURLWithPath: folder, isDirectory: true)) }
+    var settings: MediaSettings {
+        MediaSettings(compress: compress, edit: edit, gif: gif, convert: convert, watermark: watermark, shrink: shrink, keepMetadata: keepMetadata, zipTogether: zipTogether)
+    }
+    var hasActiveJobs: Bool { jobs.contains(where: \.isActive) }
+
+    func show(_ tab: MediaTab? = nil) {
+        if let tab { self.tab = tab }
+        panel.show(CGSize(width: 600, height: 640)) { MediaToolsPanel(f: self, close: { [weak self] in self?.panel.close() }) }
+    }
+
+    /// Starts one job per file (or one archive), at most `parallel` at a time.
+    func run(_ action: MediaAction, _ urls: [URL]) {
+        guard isRunning else { return }
+        let (groups, skipped) = MediaEngine.jobs(action, urls, zipTogether: zipTogether)
+        guard !groups.isEmpty else { report(urls.isEmpty ? "Select some files first" : "\(action.title) works on \(action.accepts); nothing suitable selected", error: true); return }
+        if !skipped.isEmpty { report("Skipped \(skipped.count) item\(skipped.count == 1 ? "" : "s") that \(action.title) cannot handle", error: true) }
+        if let f = plan.folder, !FileManager.default.isWritableFile(atPath: f.path) { report("The output folder “\(f.lastPathComponent)” is not writable", error: true); return }
+        let n = max(1, parallel)
+        if limiter?.limit != n { limiter = Limiter(n); videoLimiter = Limiter(min(2, n)) }
+        guard let gate = action.isVideo ? videoLimiter : limiter else { return }
+        let s = settings, plan = plan
+        for g in groups {
+            let job = MediaJob(action: action, name: g.count == 1 ? g[0].lastPathComponent : "\(g.count) items")
+            jobs.insert(job, at: 0)
+            let id = job.id, cancel = Cancel()
+            let relay = ProgressRelay { [weak self] p in Task { @MainActor [weak self] in self?.update(id) { if $0.isActive { $0.progress = p } } } }
+            let started: @Sendable () -> Void = { [weak self] in Task { @MainActor [weak self] in self?.update(id) { if case .queued = $0.status { $0.status = .running } } } }
+            let task = Task { [weak self] in
+                let r: Result<MediaResult, Error> = await Task.detached(priority: .userInitiated) {
+                    do {
+                        return .success(try await gate.run {
+                            started()
+                            return try await MediaEngine.run(action, g, s, plan: plan, cancel: cancel, progress: { relay($0) })
+                        })
+                    } catch { return .failure(error) }
+                }.value
+                self?.finish(id, r, cancelled: cancel.isCancelled)
+            }
+            running[id] = (task, cancel)
+        }
+    }
+
+    private func update(_ id: UUID, _ change: (inout MediaJob) -> Void) {
+        guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
+        change(&jobs[i])
+    }
+
+    private func finish(_ id: UUID, _ r: Result<MediaResult, Error>, cancelled: Bool) {
+        running[id] = nil
+        update(id) { j in
+            switch r {
+            case .success(let m): j.status = .done(m.output, m.note); j.progress = 1
+            case .failure(let e): j.status = cancelled || e is CancellationError ? .cancelled : .failed(e.localizedDescription)
+            }
+        }
+        guard !panel.isOpen, running.isEmpty else { return }
+        let done = jobs.filter { if case .done(let u, _) = $0.status { u != nil } else { false } }.count
+        let failed = jobs.compactMap { if case .failed(let m) = $0.status { m } else { nil } }
+        report(failed.isEmpty ? "Media Tools: \(done) file\(done == 1 ? "" : "s") saved" : "Media Tools: \(failed.count) failed — \(failed[0])", error: !failed.isEmpty)
+    }
+
+    func cancel(_ id: UUID) {
+        guard let (t, c) = running[id] else { return }
+        c.cancel(); t.cancel()
+        update(id) { $0.status = .cancelled }
+    }
+    func cancelAll() { for id in running.keys { cancel(id) } }
+    func clearFinished() { jobs.removeAll { !$0.isActive } }
+
+    private func report(_ m: String, error: Bool) { Toast.show(m, icon: error ? "exclamationmark.triangle" : "checkmark.circle") }
+
+    func fromFinder(_ action: MediaAction) {
+        Task { [weak self] in
+            do { self?.run(action, try await TextBridge.finderSelection()) }
+            catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") }
+        }
+    }
+
+    func chooseFolder() { if let u = pickFiles(folders: true, multiple: false, prompt: "Save Here").first { folder = u.path } }
+
+    override var commands: [QoLCommand] {
+        let finder: [(MediaAction, String, String)] = [(.compress, "Compress Videos in Finder Selection", "film"), (.extractAudio, "Extract Audio From Finder Selection", "waveform"),
+                                                      (.convert, "Convert Pictures in Finder Selection", "photo.on.rectangle"), (.watermark, "Watermark Pictures in Finder Selection", "signature"),
+                                                      (.shrink, "Shrink Pictures and PDFs in Finder Selection", "arrow.down.right.and.arrow.up.left"), (.zip, "Zip Finder Selection", "doc.zipper"),
+                                                      (.unzip, "Unzip Finder Selection", "archivebox"), (.text, "Extract Text From Finder Selection", "text.viewfinder")]
+        return [QoLCommand(id: "media-tools.open", title: "Media Tools…", icon: "photo.stack", keywords: ["video", "image", "gif", "zip"]) { [weak self] in self?.show() }]
+            + finder.map { a, title, icon in
+                QoLCommand(id: "media-tools.\(Self.verb(a))", title: title, subtitle: "Saved as new files; originals stay unchanged", icon: icon, keywords: ["finder", a.accepts]) { [weak self] in self?.fromFinder(a) }
+            }
+    }
+    static func verb(_ a: MediaAction) -> String {
+        switch a { case .compress: "compress-video"; case .edit: "edit-video"; case .extractAudio: "extract-audio"; case .gif: "make-gif"; case .convert: "convert-images"
+        case .watermark: "watermark"; case .shrink: "shrink"; case .zip: "zip"; case .unzip: "unzip"; case .text: "extract-text" }
+    }
+
+    override var settingsView: AnyView? { AnyView(MediaToolsSettings(f: self)) }
+}
+
+// MARK: Views
+
+struct MediaToolsSettings: View {
+    @ObservedObject var f: MediaToolsFeature
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Window", footer: "Commands in the launcher work on the files selected in Finder; the window also accepts dropped files.") {
+                Button("Open Media Tools") { f.show() }.disabled(!f.isRunning)
+            }
+            SettingsGroup("Output", footer: "Originals are never changed. Existing files are never replaced: a number is added instead.") {
+                OutputFolderRow(f: f)
+                Toggle("Keep metadata (camera, date, location) in pictures", isOn: $f.keepMetadata)
+                SettingsRow("Jobs at once", detail: "Videos use at most two at a time.") { Stepper("\(f.parallel)", value: $f.parallel, in: 1...8).frame(width: 90) }
+            }
+        }
+    }
+}
+
+struct OutputFolderRow: View {
+    @ObservedObject var f: MediaToolsFeature
+    var body: some View {
+        SettingsRow("Save to", detail: f.folder.isEmpty ? "Next to the originals" : f.folder) {
+            HStack { Button("Choose…") { f.chooseFolder() }; if !f.folder.isEmpty { Button("Next to Originals") { f.folder = "" } } }
+        }
+    }
+}
+
+struct MediaToolsPanel: View {
+    @ObservedObject var f: MediaToolsFeature; let close: () -> Void
+    @State private var over = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Media Tools").font(.headline); Spacer()
+                Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction)
+            }
+            Picker("Tool", selection: $f.tab) { ForEach(MediaTab.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden()
+            inputArea
+            ScrollView { options.frame(maxWidth: .infinity, alignment: .leading) }.frame(height: 300)
+            Divider()
+            MediaJobList(f: f)
+        }.padding(14)
+    }
+
+    private var inputArea: some View {
+        ZStack {
+            if f.inputs.isEmpty { DropZone(text: "Drop files here, click to choose, or use the Finder selection", icon: "tray.and.arrow.down", over: over).onTapGesture { add(pickFiles()) } }
+            else {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(f.inputs.count == 1 ? f.inputs[0].lastPathComponent : "\(f.inputs.count) files: " + f.inputs.prefix(4).map(\.lastPathComponent).joined(separator: ", ") + (f.inputs.count > 4 ? "…" : ""))
+                        .lineLimit(2).font(.callout)
+                    HStack { Button("Add…") { add(pickFiles()) }; Button("Clear") { f.inputs = [] } }.controlSize(.small)
+                }.padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 10).strokeBorder(over ? Color.accentColor : .secondary.opacity(0.4)))
+            }
+        }.frame(height: 64).onFileDrop($over, add)
+            .overlay(alignment: .topTrailing) {
+                Button("Finder Selection") { Task { do { add(try await TextBridge.finderSelection()) } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") } } }
+                    .controlSize(.small).padding(6)
+            }
+    }
+    private func add(_ u: [URL]) { let have = Set(f.inputs); f.inputs += u.filter { !have.contains($0) } }
+    private func go(_ a: MediaAction) -> some View {
+        Button(a.title) { f.run(a, f.inputs) }.disabled(f.inputs.isEmpty).buttonStyle(.borderedProminent)
+    }
+
+    @ViewBuilder private var options: some View {
+        switch f.tab {
+        case .video: videoOptions
+        case .images:
+            VStack(alignment: .leading, spacing: 8) {
+                SettingsRow("Format") {
+                    Picker("Format", selection: $f.convert.format) { ForEach(ImageFormat.allCases.filter(\.writable), id: \.self) { Text($0.rawValue).tag($0) } }.frame(width: 120)
+                }
+                if !ImageFormat.webp.writable { Text("WebP pictures can be opened and converted, but this Mac cannot write WebP.").font(.caption).foregroundStyle(.secondary) }
+                ResizeRow(spec: $f.convert.resize)
+                if f.convert.format.lossy { SliderRow("Quality", value: $f.convert.quality, in: 0.1...1) { "\(Int($0 * 100)) %" } }
+                Toggle("Remove metadata (camera, date, location)", isOn: $f.convert.stripMetadata)
+                go(.convert)
+            }
+        case .watermark:
+            VStack(alignment: .leading, spacing: 8) {
+                Picker("Kind", selection: $f.watermark.kind) { Text("Text").tag(WatermarkOptions.Kind.text); Text("Picture").tag(WatermarkOptions.Kind.image) }.pickerStyle(.segmented).frame(width: 200)
+                if f.watermark.kind == .text { TextField("Watermark text", text: $f.watermark.text).textFieldStyle(.roundedBorder) }
+                else {
+                    HStack { Button("Choose Picture…") { if let u = pickFiles(multiple: false).first { f.watermark.imagePath = u.path } }; Text(f.watermark.imagePath.isEmpty ? "None" : URL(fileURLWithPath: f.watermark.imagePath).lastPathComponent).foregroundStyle(.secondary).lineLimit(1) }
+                }
+                SettingsRow("Position") {
+                    Picker("Position", selection: $f.watermark.position) { ForEach(WatermarkPosition.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 150)
+                }
+                SliderRow("Opacity", value: $f.watermark.opacity, in: 0.05...1) { "\(Int($0 * 100)) %" }
+                SliderRow("Size", value: $f.watermark.scale, in: 0.05...1) { "\(Int($0 * 100)) %" }
+                go(.watermark)
+            }
+        case .shrink:
+            VStack(alignment: .leading, spacing: 8) {
+                SliderRow("Picture quality", value: $f.shrink.quality, in: 0.2...0.95) { "\(Int($0 * 100)) %" }
+                SettingsRow("Longest side") { Picker("Longest side", selection: $f.shrink.longest) { Text("Keep").tag(0); ForEach([1024, 1600, 2048, 3000, 4096], id: \.self) { Text("\($0) px").tag($0) } }.frame(width: 110) }
+                SettingsRow("Pictures in PDFs") { Picker("PDF resolution", selection: $f.shrink.pdfDPI) { ForEach([72, 100, 144, 200, 300], id: \.self) { Text("\($0) dpi").tag($0) } }.frame(width: 110) }
+                Text("Pictures are re-encoded in their own format. In PDFs, pictures are resampled and re-compressed as JPEG with a Quartz filter; text stays sharp. A result is kept only if it is smaller.").font(.caption).foregroundStyle(.secondary)
+                go(.shrink)
+            }
+        case .archive:
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("Put several items into one Archive.zip", isOn: $f.zipTogether)
+                Text("Archives are created and opened next to the originals. Existing files and folders are never replaced.").font(.caption).foregroundStyle(.secondary)
+                HStack { go(.zip); go(.unzip) }
+            }
+        case .text:
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Recognises text in pictures and scanned PDFs with on-device Vision and saves it as a .txt next to each file. PDFs with a text layer use it directly.").font(.caption).foregroundStyle(.secondary)
+                go(.text)
+            }
+        }
+    }
+
+    private var videoOptions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Compress").font(.subheadline.bold())
+            HStack {
+                Picker("Quality", selection: $f.compress.quality) { ForEach(VideoCompressOptions.Quality.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.frame(width: 170)
+                if f.compress.quality == .target { TextField("MB", value: $f.compress.targetMB, format: .number).frame(width: 60); Text("MB") }
+                Picker("Codec", selection: $f.compress.codec) { ForEach(VideoCodec.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.frame(width: 130)
+                Picker("Max", selection: $f.compress.maxShortSide) { Text("Original").tag(0); ForEach([2160, 1080, 720, 480], id: \.self) { Text("\($0)p").tag($0) } }.frame(width: 130)
+            }
+            go(.compress)
+            Divider()
+            Text("Edit, audio and GIF").font(.subheadline.bold())
+            HStack {
+                Text("From"); TextField("s", value: $f.edit.range.start, format: .number).frame(width: 60)
+                Text("to"); TextField("end", value: $f.edit.range.end, format: .number).frame(width: 60)
+                Text("s (0 = end)").foregroundStyle(.secondary)
+            }
+            HStack {
+                Toggle("Mute", isOn: $f.edit.mute)
+                Picker("Save as", selection: $f.edit.container) { ForEach(VideoEditOptions.Container.allCases, id: \.self) { Text($0 == .same ? "Same format" : $0.rawValue).tag($0) } }.frame(width: 170)
+            }
+            HStack {
+                Stepper("GIF \(Int(f.gif.fps)) fps", value: $f.gif.fps, in: 2...30)
+                Stepper("width \(f.gif.width) px", value: $f.gif.width, in: 120...1280, step: 40)
+            }
+            HStack { go(.edit); go(.extractAudio); Button("Make GIF") { f.gif.range = f.edit.range; f.run(.gif, f.inputs) }.disabled(f.inputs.isEmpty).buttonStyle(.borderedProminent) }
+        }
+    }
+}
+
+struct ResizeRow: View {
+    @Binding var spec: ResizeSpec
+    private var mode: Binding<Int> {
+        Binding(get: { switch spec { case .none: 0; case .longest: 1; case .percent: 2 } },
+                set: { spec = $0 == 1 ? .longest(2048) : $0 == 2 ? .percent(50) : .none })
+    }
+    var body: some View {
+        HStack {
+            Text("Resize")
+            Picker("Resize", selection: mode) { Text("Keep size").tag(0); Text("Longest side").tag(1); Text("Percent").tag(2) }.labelsHidden().frame(width: 130)
+            switch spec {
+            case .longest(let l): TextField("px", value: Binding(get: { l }, set: { spec = .longest(max(1, $0)) }), format: .number).frame(width: 70); Text("px")
+            case .percent(let p): TextField("%", value: Binding(get: { p }, set: { spec = .percent(min(max(1, $0), 100)) }), format: .number).frame(width: 60); Text("%")
+            case .none: EmptyView()
+            }
+        }
+    }
+}
+
+struct MediaJobList: View {
+    @ObservedObject var f: MediaToolsFeature
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Jobs").font(.subheadline.bold()); Spacer()
+                OutputFolderRow(f: f).controlSize(.small).font(.caption)
+            }
+            if f.jobs.isEmpty { EmptyState("Results appear here", "square.stack.3d.up") }
+            else {
+                ScrollView {
+                    VStack(spacing: 6) { ForEach(f.jobs) { j in row(j) } }
+                }
+                HStack { Spacer(); if f.hasActiveJobs { Button("Cancel All") { f.cancelAll() } }; Button("Clear Finished") { f.clearFinished() } }.controlSize(.small)
+            }
+        }.frame(maxHeight: .infinity)
+    }
+    @ViewBuilder private func row(_ j: MediaJob) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(j.action.title): \(j.name)").lineLimit(1).font(.callout)
+                switch j.status {
+                case .queued: Text("Waiting…").font(.caption).foregroundStyle(.secondary)
+                case .running: ProgressView(value: j.progress).controlSize(.small)
+                case .done(let u, let note): Text(u.map { "\($0.lastPathComponent) — \(note)" } ?? note).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                case .failed(let m): ErrorLine(m)
+                case .cancelled: Text("Cancelled").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            if j.isActive { Button { f.cancel(j.id) } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plain).accessibilityLabel("Cancel") }
+            if case .done(let u?, _) = j.status { Button { NSWorkspace.shared.activateFileViewerSelecting([u]) } label: { Image(systemName: "magnifyingglass.circle") }.buttonStyle(.plain).accessibilityLabel("Show in Finder") }
+        }.padding(6).background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 8))
+    }
+}

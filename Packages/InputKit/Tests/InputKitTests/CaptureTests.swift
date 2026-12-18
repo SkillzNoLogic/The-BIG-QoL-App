@@ -43,12 +43,12 @@ import CoreImage
         let l = WindowPick.parse([["kCGWindowNumber": UInt32(1), "kCGWindowBounds": ["X": 0, "Y": 0, "Width": 500, "Height": 30], "kCGWindowLayer": 25], ["junk": 1], ["kCGWindowNumber": UInt32(2), "kCGWindowBounds": ["X": -50, "Y": 0, "Width": 300, "Height": 300], "kCGWindowLayer": 0], ["kCGWindowNumber": UInt32(3), "kCGWindowBounds": ["X": 0, "Y": 0, "Width": 900, "Height": 900], "kCGWindowLayer": 0]])
         XCTAssertEqual(l.count, 3); XCTAssertEqual(WindowPick.top(at: CGPoint(x: 10, y: 10), l)?.id, 2); XCTAssertEqual(WindowPick.top(at: CGPoint(x: 10, y: 10), l, excluding: [2])?.id, 3); XCTAssertNil(WindowPick.top(at: CGPoint(x: -500, y: 10), l))
     }
-    func testAnnotations() throws {
+    func testAnnotations() async throws {
         let base = image(400, 300) { c in c.setFillColor(CGColor(gray: 0, alpha: 1)); for x in stride(from: 0, to: 400, by: 4) { c.fill(CGRect(x: x, y: 0, width: 2, height: 100)) } }
         let m = AnnotationModel(Shot(image: base, scale: 1)); m.color = CodableColor(r: 1, g: 0, b: 0)
         m.tool = .box; m.add(m.make(CGPoint(x: 300, y: 280), CGPoint(x: 200, y: 200))); m.tool = .pixelate; m.add(m.make(CGPoint(x: 100, y: 10), CGPoint(x: 200, y: 90))); m.tool = .highlight; m.color = CodableColor(r: 1, g: 1, b: 0); m.add(m.make(CGPoint(x: 10, y: 200), CGPoint(x: 60, y: 240)))
         m.tool = .text; m.add(m.make(CGPoint(x: 5, y: 190), CGPoint(x: 5, y: 190), text: " ")); m.tool = .arrow; m.add(m.make(.zero, CGPoint(x: 1, y: 1))); XCTAssertEqual(m.marks.count, 3, "empty marks are dropped")
-        let r = m.result.image; XCTAssertEqual(r.width, 400)
+        let r = await m.render().image; XCTAssertEqual(r.width, 400)
         XCTAssertGreaterThan(pixel(r, 250, 200).0, 240); XCTAssertLessThan(pixel(r, 250, 200).1, 60); XCTAssertEqual(pixel(r, 250, 240).1, 255, "box is hollow"); XCTAssertLessThan(pixel(r, 30, 220).2, 200)
         let row = (120..<180).map { pixel(r, $0, 50).0 }, raw = (120..<180).map { pixel(base, $0, 50).0 }; XCTAssertGreaterThan(raw.max()! - raw.min()!, 200); XCTAssertLessThan(zip(row, row.dropFirst()).filter { abs($0 - $1) > 20 }.count, 8, "stripes are unreadable"); XCTAssertEqual(pixel(r, 50, 50).0, pixel(base, 50, 50).0)
         m.undo(); XCTAssertTrue(m.canRedo); m.redo(); XCTAssertEqual(m.marks.count, 3); m.undo(); m.tool = .box; m.add(m.make(.zero, CGPoint(x: 50, y: 50))); XCTAssertFalse(m.canRedo)

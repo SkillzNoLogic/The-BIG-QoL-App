@@ -13,15 +13,21 @@ final class ScreenshotTool: Feature {
     @Setting("screenshot-tool.cursor") var cursor = false
     @Setting("screenshot-tool.last") var last: Area? = nil
     @Setting("screenshot-tool.delay") var delay = 5
+    @Setting("screenshot-tool.open-editor") var openEditor = false
+    @Setting("screenshot-tool.background") var background = ShotBackground()
+    @Setting("screenshot-tool.watermark") var watermark = ShotWatermark()
+    @Setting("screenshot-tool.picker-kind") var pickerKind = CaptureKind.area
+    @Setting("screenshot-tool.picker-target") var pickerTarget = ScreenRecorder.Target.area
+    @Setting("screenshot-tool.loupe") var loupe = true
     private var previews: [ShotPreview] = []
     private var pins: [PinWindow] = []
     private var editors: [NSWindow] = []
     private var pending: Task<Void, Never>?
 
     init() {
-        super.init(FeatureInfo(id: "screenshot-tool", title: "Screenshots", summary: "Capture an area, window or screen, then copy, save, mark up, pin or drag it.",
+        super.init(FeatureInfo(id: "screenshot-tool", title: "Screenshots", summary: "Capture an area, window or screen, then mark it up, crop it, add a background, and copy, save, pin, drag or share it.",
             icon: "camera.viewfinder", category: .capture, permissions: [.screenRecording], keywords: ["capture", "annotate", "pin", "cleanshot", "snip"],
-            limitations: "Protected video appears black. Scrolling capture is not included."))
+            limitations: "Protected video appears black. Scrolling capture is not included. The capture picker's loupe and colour pick read a still of each display taken as the picker opens."))
     }
     override func stop() {
         pending?.cancel(); pending = nil; Selector.cancel()
@@ -32,6 +38,8 @@ final class ScreenshotTool: Feature {
             QoLCommand(id: "screenshot-tool.\(id)", title: t, icon: i, keywords: ["screenshot", "capture"] + k) { [weak self] in self?.take(f) }
         }
         return [
+            QoLCommand(id: "screenshot-tool.picker", title: "Capture…", subtitle: "Screenshot, record, grab text, scan a code or pick a colour", icon: "viewfinder",
+                       keywords: ["screenshot", "capture", "record", "ocr", "qr", "colour", "color", "picker"]) { [weak self] in self?.openPicker() },
             c("area", "Capture Area", "rectangle.dashed") { [weak self] in try await self?.pick(.area) },
             c("window", "Capture Window", "macwindow") { [weak self] in try await self?.pick(.window) },
             c("screen", "Capture Screen", "display") { [weak self] in
@@ -59,12 +67,48 @@ final class ScreenshotTool: Feature {
         }
     }
     private func pick(_ m: Selector.Mode) async throws -> Shot? {
-        switch await Selector.pick(m, hint: m == .area ? "Drag to capture an area" : "Click a window") {
+        guard let c = await Selector.pick(m, hint: m == .area ? "Drag to capture an area" : "Click a window") else { return nil }
+        return try await shoot(c)
+    }
+    private func shoot(_ c: Selector.Choice) async throws -> Shot? {
+        switch c {
         case .area(let r, let s):
             last = Area(display: s.displayID, rect: r.offsetBy(dx: -s.frame.minX, dy: -s.frame.minY))
             return try await Shooter.area(r, on: s)
         case .window(let id): return try await Shooter.window(id, shadow: shadow)
-        case nil: return nil
+        case .screen(let s): return try await Shooter.area(nil, on: s, cursor: cursor)
+        case .point: return nil
+        }
+    }
+    /// One overlay for every kind of capture. Kinds whose feature is off are shown but cannot be chosen.
+    func openPicker() {
+        guard isRunning, pending == nil, !Selector.isActive, !Settings.isTesting else { return }
+        let reg = FeatureRegistry.shared
+        var available = Set(CaptureKind.allCases.filter { $0.featureID == id || reg.feature($0.featureID)?.isRunning == true })
+        if reg.feature(ScreenRecorder.self)?.phase != .idle { available.remove(.record) }
+        let state = CapturePickerState(kind: pickerKind, target: pickerTarget, available: available), wantsLoupe = loupe
+        pending = Task { [weak self] in
+            var frozen: [CGDirectDisplayID: CGImage] = [:]
+            // A still of each display, taken before the overlay dims it, feeds the loupe and the colour pick.
+            if wantsLoupe { for s in NSScreen.screens { if let i = try? await Shooter.area(nil, on: s).image { frozen[s.displayID] = i } } }
+            let choice = Task.isCancelled ? nil : await Selector.pickCapture(state, frozen: frozen)
+            guard let self else { return }
+            self.pending = nil
+            guard let choice, self.isRunning else { return }
+            self.pickerKind = state.kind; self.pickerTarget = state.target
+            self.run(state.kind, target: state.target, choice, frozen: frozen)
+        }
+    }
+    private func run(_ k: CaptureKind, target: ScreenRecorder.Target, _ c: Selector.Choice, frozen: [CGDirectDisplayID: CGImage]) {
+        let reg = FeatureRegistry.shared
+        switch k {
+        case .area, .window, .screen: take { [weak self] in try await self?.shoot(c) }
+        case .record: reg.feature(ScreenRecorder.self)?.begin(target, choice: c)
+        case .text, .qr: if case .area(let r, let s) = c { reg.feature(OCRGrab.self)?.grab(r, on: s, codesOnly: k == .qr) }
+        case .colour:
+            guard case .point(let p, let s) = c, let f = reg.feature(ColorPickerTool.self), f.isRunning else { return }
+            if let i = frozen[s.displayID], let col = LoupeMath.color(i, at: LoupeMath.pixel(at: p, screen: s.frame, scale: CGFloat(i.width) / max(s.frame.width, 1))) { f.remember(col); f.copy(col) }
+            else { f.pick() }
         }
     }
     private func again() async throws -> Shot? {
@@ -74,6 +118,7 @@ final class ScreenshotTool: Feature {
     }
     private func received(_ s: Shot) {
         if autoCopy { copy(s) }
+        if openEditor { edit(s); return }
         let item = ShotItem(s)
         if autoSave { save(s, quiet: showPreview) { item.saved = $0 } }
         guard showPreview else { return }
@@ -109,10 +154,11 @@ final class ScreenshotTool: Feature {
         let p = PinWindow(s); p.onClose = { [weak self, weak p] in self?.pins.removeAll { $0 === p } }; pins.append(p); p.show()
     }
     private func edit(_ s: Shot) {
-        let m = AnnotationModel(s)
+        let m = AnnotationModel(s, background: background, watermark: watermark)
+        m.onStyleChange = { [weak self] b, w in self?.background = b; self?.watermark = w }
         let fit = Geo.fit(CGSize(width: CGFloat(s.image.width) / s.scale, height: CGFloat(s.image.height) / s.scale), in: CGSize(width: 1100, height: 720))
-        let w = NSWindow(contentRect: CGRect(x: 0, y: 0, width: max(720, fit.width + 24), height: max(360, fit.height + 80)), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
-        w.title = "Mark Up"; w.isReleasedWhenClosed = false; w.minSize = CGSize(width: 700, height: 320)
+        let w = NSWindow(contentRect: CGRect(x: 0, y: 0, width: max(860, fit.width + 24), height: max(420, fit.height + 120)), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        w.title = "Edit Screenshot"; w.isReleasedWhenClosed = false; w.minSize = CGSize(width: 820, height: 380)
         w.contentView = NSHostingView(rootView: AnnotationEditor(model: m) { [weak self, weak w] out, exit in
             switch exit {
             case .copy: self?.copy(out); Toast.show("Copied", icon: "doc.on.doc")
@@ -131,7 +177,7 @@ final class ScreenshotTool: Feature {
 }
 
 struct CaptureTile: View {
-    private let ids = ["screenshot-tool.area", "screenshot-tool.window", "screenshot-tool.screen", "screen-recorder.toggle", "ocr-grab.area", "color-picker.pick"]
+    private let ids = ["screenshot-tool.picker", "screenshot-tool.area", "screenshot-tool.window", "screen-recorder.toggle", "ocr-grab.area", "color-picker.pick"]
     @ObservedObject private var registry = FeatureRegistry.shared
     var body: some View {
         let c = registry.commands
@@ -149,12 +195,20 @@ struct CaptureTile: View {
 private struct ScreenshotToolView: View {
     @ObservedObject var f: ScreenshotTool
     var body: some View {
+        SettingsGroup("Capture picker", footer: "One overlay for screenshots, recordings, text, QR codes and colours. Number keys switch between them.") {
+            if let c = f.commands.first(where: { $0.id == "screenshot-tool.picker" }) {
+                SettingsRow("Shortcut") { HotkeyRecorder(Binding(get: { HotkeyCenter.shared.binding(for: c) }, set: { HotkeyCenter.shared.bind(c, to: $0) })) }
+            }
+            SettingsRow("Pixel loupe", detail: "Shows the pixels and colour under the pointer.") { Toggle("Pixel loupe", isOn: $f.loupe).toggleStyle(.switch) }
+            Button("Open Capture Picker") { f.openPicker() }.disabled(!f.isRunning)
+        }
         SettingsGroup("After a capture") {
             SettingsRow("Save to folder") { Toggle("Save to folder", isOn: $f.autoSave).toggleStyle(.switch) }
             SettingsRow("Copy to clipboard") { Toggle("Copy to clipboard", isOn: $f.autoCopy).toggleStyle(.switch) }
-            SettingsRow("Show preview", detail: "To copy, save, mark up, pin or drag the picture.") { Toggle("Show preview", isOn: $f.showPreview).toggleStyle(.switch) }
+            SettingsRow("Open the editor", detail: "Mark up, crop, add a background or watermark, then copy, save, pin, drag or share. Pictures are saved from the editor.") { Toggle("Open the editor", isOn: $f.openEditor).toggleStyle(.switch) }
+            SettingsRow("Show preview", detail: "To copy, save, mark up, pin or drag the picture.") { Toggle("Show preview", isOn: $f.showPreview).toggleStyle(.switch) }.disabled(f.openEditor)
             if f.showPreview { SliderRow("Preview stays for", value: $f.previewTime, in: 3...30) { "\(Int($0)) s" } }
-            if !f.autoSave, !f.autoCopy, !f.showPreview { Label("Captures go nowhere with everything turned off.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+            if !f.autoSave, !f.autoCopy, !f.showPreview, !f.openEditor { Label("Captures go nowhere with everything turned off.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
         }
         SettingsGroup("Files") {
             FolderRow(title: "Folder", path: $f.folder)

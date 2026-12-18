@@ -53,7 +53,7 @@ actor StatsSampler {
         io = d; net = n; at = now
         s.gpu = Self.gpuLoad(); s.memory = .read(); s.battery = PowerReading.read()
         if let smc {
-            s.cpuTemp = TemperatureMap.average(map.cpu, smc.value); s.gpuTemp = TemperatureMap.average(map.gpu, smc.value); s.batteryTemp = TemperatureMap.average(map.battery, smc.value)
+            s.cpuTemp = TemperatureMap.average(map.cpu, smc.value); s.gpuTemp = TemperatureMap.average(map.gpu, smc.value); s.batteryTemp = TemperatureMap.average(map.battery, smc.value, range: TemperatureMap.ambientRange)
             s.watts = smc.value("PSTR").flatMap { $0 > 0 && $0 < 500 ? $0 : nil }; s.fans = smc.fans()
         }
         return s

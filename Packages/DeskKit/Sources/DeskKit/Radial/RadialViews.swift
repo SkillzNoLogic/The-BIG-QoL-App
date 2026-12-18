@@ -1,0 +1,465 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+import QoLCore
+
+// MARK: - The wheel
+
+/// An annular sector, angles clockwise from 12 o'clock.
+struct RadialSector: Shape {
+    var start: Double, end: Double, inner: CGFloat
+    func path(in r: CGRect) -> Path {
+        let c = CGPoint(x: r.midX, y: r.midY), outer = min(r.width, r.height) / 2
+        // SwiftUI angles run clockwise from 3 o'clock in a y-down view.
+        let a0 = Angle.degrees(start - 90), a1 = Angle.degrees(end - 90)
+        var p = Path()
+        p.addArc(center: c, radius: outer, startAngle: a0, endAngle: a1, clockwise: false)
+        p.addArc(center: c, radius: inner, startAngle: a1, endAngle: a0, clockwise: true)
+        p.closeSubpath()
+        return p
+    }
+}
+
+struct RadialSliceIcon: View {
+    let slice: RadialSlice
+    let icons: RadialIcons
+    var size: CGFloat = 24
+    var body: some View {
+        Group {
+            if let img = appImage { Image(nsImage: img).resizable().interpolation(.high) }
+            else { Image(systemName: symbol).resizable().scaledToFit().fontWeight(.medium) }
+        }.frame(width: size, height: size).accessibilityHidden(true)
+    }
+    private var appImage: NSImage? {
+        switch slice.icon {
+        case .app(let id)?: return icons.app(id)
+        case .symbol?: return nil
+        case nil: if case .app(let id) = slice.action { return icons.app(id) }; return nil
+        }
+    }
+    private var symbol: String {
+        if case .symbol(let s)? = slice.icon, NSImage(systemSymbolName: s, accessibilityDescription: nil) != nil { return s }
+        if case .command(let id) = slice.action, let c = FeatureRegistry.shared.commands.first(where: { $0.id == id }) { return c.icon }
+        return slice.action.kind.symbol
+    }
+}
+
+/// Draws one level of the menu. Pure drawing: input is handled by the feature through EventHub.
+struct RadialWheel: View {
+    let slices: [RadialSlice]
+    let selected: Int?
+    let title: String
+    let depth: Int
+    let radius: CGFloat
+    let icons: RadialIcons
+
+    var body: some View {
+        let n = RadialGeometry.segments(slices.count), w = 360 / Double(n), inner = radius * 0.3
+        let iconSize = min(30, max(18, radius * 0.2)), ring = (radius + inner) / 2
+        ZStack {
+            Circle().fill(.regularMaterial)
+            ForEach(0..<n, id: \.self) { i in
+                let mid = RadialGeometry.centre(of: i, segments: n)
+                RadialSector(start: mid - w / 2 + 0.6, end: mid + w / 2 - 0.6, inner: inner + 3)
+                    .fill(i == selected ? Color.accentColor.opacity(0.85) : Color.primary.opacity(i < slices.count ? 0.06 : 0.02))
+                if i < slices.count {
+                    let s = slices[i], rad = mid * .pi / 180
+                    VStack(spacing: 2) {
+                        RadialSliceIcon(slice: s, icons: icons, size: iconSize)
+                        if n <= 8 || radius >= 130 {
+                            Text(s.label).font(.system(size: max(9, radius * 0.085), weight: .medium)).lineLimit(1).frame(maxWidth: radius * 0.55)
+                        }
+                    }
+                    .foregroundStyle(i == selected ? Color.white : Color.primary)
+                    .overlay(alignment: .topTrailing) {
+                        if s.submenu != nil { Image(systemName: "chevron.right.circle.fill").font(.system(size: 9)).offset(x: 6, y: -4).foregroundStyle(.secondary) }
+                    }
+                    .offset(x: ring * sin(rad), y: -ring * cos(rad))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(i < 9 ? "\(i + 1). " : "")\(s.label)")
+                    .accessibilityAddTraits(i == selected ? [.isButton, .isSelected] : .isButton)
+                }
+            }
+            VStack(spacing: 2) {
+                if depth > 1 { Image(systemName: "chevron.left").font(.caption2).foregroundStyle(.secondary) }
+                Text(centreText).font(.system(size: max(9, radius * 0.08), weight: .semibold)).multilineTextAlignment(.center).lineLimit(2)
+            }.frame(width: inner * 1.7).accessibilityHidden(true)
+        }
+        .frame(width: radius * 2, height: radius * 2)
+        .overlay(Circle().strokeBorder(.separator))
+        .shadow(color: .black.opacity(0.25), radius: 10, y: 3)
+        .animation(.easeOut(duration: 0.08), value: selected)
+    }
+    private var centreText: String {
+        if let selected, slices.indices.contains(selected) { return slices[selected].label }
+        return title
+    }
+}
+
+struct RadialPanelView: View {
+    @ObservedObject var f: RadialMenuFeature
+    @State private var shown = false
+    var body: some View {
+        ZStack {
+            if let n = f.nav {
+                VStack(spacing: 0) {
+                    RadialWheel(slices: n.slices, selected: n.selected, title: n.level.title, depth: n.depth, radius: f.radius, icons: f.icons)
+                }
+                .scaleEffect(shown ? 1 : 0.88).opacity(shown ? 1 : 0)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear { withAnimation(.easeOut(duration: 0.12)) { shown = true } }
+        .accessibilityElement(children: .contain).accessibilityLabel("Radial menu")
+    }
+}
+
+// MARK: - Settings
+
+struct RadialSettings: View {
+    @ObservedObject var f: RadialMenuFeature
+    /// Index into `allProfiles`: 0 is the default profile.
+    @State private var profileIndex = 0
+    /// Indices of the submenu slices being edited, from the top.
+    @State private var path: [Int] = []
+    @State private var editing: UUID?
+    @State private var message: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            SettingsGroup("Open", footer: "Hold the shortcut, point and let go to run a slice; or tap it, then click or use the keys. Arrows pick a direction, ⇥ moves round, 1–9, 0, - and = choose directly, ⎋ goes back.") {
+                SettingsRow("Keyboard shortcut") {
+                    HotkeyRecorder(Binding(get: { HotkeyCenter.shared.binding(for: f.showCommand) },
+                                           set: { HotkeyCenter.shared.bind(f.showCommand, to: $0); f.objectWillChange.send() }))
+                }
+                SettingsRow("Mouse", detail: "The chosen button no longer reaches apps, except those listed below.") {
+                    Picker("Mouse", selection: Binding(get: { f.mouseTrigger }, set: { f.mouseTrigger = $0; f.applyMouseTrigger() })) {
+                        ForEach(RadialMouseTrigger.allCases) { Text($0.title).tag($0) }
+                    }.frame(width: 220)
+                }
+                if f.mouseTrigger == .modifierRightClick {
+                    SettingsRow("Modifier") {
+                        Picker("Modifier", selection: $f.modifier) { ForEach(ModifierChoice.allCases) { Text($0.title).tag($0) } }.frame(width: 120)
+                    }
+                }
+                SliderRow("Size", value: $f.size, in: 0.8...1.5) { "\(Int($0 * 100))%" }
+            }
+            if f.mouseTrigger != .off { AppListEditor("Apps where the mouse button works as usual", apps: $f.mouseIgnored) }
+            profiles
+            slicesGroup
+            SettingsGroup("Share", footer: "Exports every profile as a JSON file. Importing replaces all profiles.") {
+                HStack {
+                    Button("Export…", action: export)
+                    Button("Import…", action: importFile)
+                    Spacer()
+                    Button("Start Over") {
+                        if confirm("Replace every profile with the starter wheel?", "Your slices and profiles will be lost unless you export them first.", button: "Replace") {
+                            f.config = .starter; profileIndex = 0; path = []
+                        }
+                    }
+                }
+                if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+        .onChange(of: profileIndex) { path = []; editing = nil }
+    }
+
+    // MARK: Profiles
+
+    private var profile: Binding<RadialProfile> {
+        Binding(get: {
+            let all = f.config.allProfiles
+            return all[min(profileIndex, all.count - 1)]
+        }, set: { p in
+            if profileIndex == 0 { f.config.defaultProfile = p }
+            else if f.config.appProfiles.indices.contains(profileIndex - 1) { f.config.appProfiles[profileIndex - 1] = p }
+        })
+    }
+
+    private var profiles: some View {
+        SettingsGroup("Profiles", footer: "The wheel follows the frontmost app. Apps without their own profile use Default.") {
+            SettingsRow("Profile") {
+                Picker("Profile", selection: $profileIndex) {
+                    ForEach(Array(f.config.allProfiles.enumerated()), id: \.offset) { i, p in Text(p.name).tag(i) }
+                }.frame(width: 220)
+            }
+            if profileIndex > 0 {
+                SettingsRow("Name") { TextField("Name", text: profile.name).frame(width: 220) }
+                ForEach(profile.wrappedValue.apps, id: \.self) { id in
+                    HStack {
+                        AppIcon(bundleID: id); Text(AppNames.name(id)); Spacer()
+                        Button { profile.wrappedValue.apps.removeAll { $0 == id } } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Remove \(AppNames.name(id))")
+                    }
+                }
+                HStack {
+                    AddAppButton(title: "Add App to Profile…") { id in if !profile.wrappedValue.apps.contains(id) { profile.wrappedValue.apps.append(id) } }
+                    Spacer()
+                    Button("Delete Profile", role: .destructive) {
+                        let i = profileIndex - 1
+                        guard f.config.appProfiles.indices.contains(i),
+                              confirm("Delete the profile “\(f.config.appProfiles[i].name)”?", "Its apps will use the Default wheel.", button: "Delete") else { return }
+                        profileIndex = 0; f.config.appProfiles.remove(at: i)
+                    }
+                }
+            }
+            AddAppButton(title: "New Profile for an App…") { id in
+                var p = RadialProfile(name: AppNames.name(id), apps: [id], slices: f.config.defaultProfile.slices)
+                p.slices = p.slices.map { var s = $0; s.id = UUID(); return s }
+                f.config.appProfiles.append(p); profileIndex = f.config.appProfiles.count
+            }
+        }
+    }
+
+    // MARK: Slices
+
+    /// The slices of the level being edited.
+    private var level: Binding<[RadialSlice]> {
+        Binding(get: { Self.slices(in: profile.wrappedValue.slices, at: path) },
+                set: { new in var p = profile.wrappedValue; p.slices = Self.replacing(p.slices, at: path, with: new); profile.wrappedValue = p })
+    }
+    static func slices(in top: [RadialSlice], at path: [Int]) -> [RadialSlice] {
+        var s = top
+        for i in path { guard s.indices.contains(i), let inner = s[i].submenu else { return [] }; s = inner }
+        return s
+    }
+    static func replacing(_ top: [RadialSlice], at path: [Int], with new: [RadialSlice]) -> [RadialSlice] {
+        guard let first = path.first else { return new }
+        guard top.indices.contains(first), let inner = top[first].submenu else { return top }
+        var out = top
+        out[first].action = .submenu(replacing(inner, at: Array(path.dropFirst()), with: new))
+        return out
+    }
+
+    private var slicesGroup: some View {
+        let items = level.wrappedValue
+        return SettingsGroup("Slices", footer: "Up to \(RadialConfig.maxSlices) slices per wheel. Fewer than \(RadialConfig.minSegments) leave empty places. Destructive commands ask before they run.") {
+            HStack(alignment: .top, spacing: 16) {
+                RadialWheel(slices: items, selected: items.firstIndex { $0.id == editing }, title: breadcrumb.last ?? "", depth: path.count + 1, radius: 90, icons: f.icons)
+                    .padding(6)
+                VStack(alignment: .leading, spacing: 6) {
+                    if !path.isEmpty {
+                        HStack(spacing: 4) {
+                            Button { path.removeLast(); editing = nil } label: { Label("Back", systemImage: "chevron.left") }
+                            Text(breadcrumb.joined(separator: " › ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    if items.isEmpty { Text("No slices yet").foregroundStyle(.secondary) }
+                    ForEach(Array(items.enumerated()), id: \.element.id) { i, s in row(i, s, count: items.count) }
+                    Button { add() } label: { Label("Add Slice", systemImage: "plus") }.disabled(items.count >= RadialConfig.maxSlices)
+                }
+            }
+            if let id = editing, let i = items.firstIndex(where: { $0.id == id }) {
+                Divider()
+                RadialSliceEditor(slice: Binding(get: { level.wrappedValue.indices.contains(i) ? level.wrappedValue[i] : items[i] },
+                                                 set: { var l = level.wrappedValue; if l.indices.contains(i) { l[i] = $0; level.wrappedValue = l } }),
+                                  canNest: path.count + 1 < RadialConfig.maxDepth, icons: f.icons,
+                                  openSubmenu: { path.append(i); editing = nil })
+            }
+        }
+    }
+
+    private var breadcrumb: [String] {
+        var names = [profile.wrappedValue.name], s = profile.wrappedValue.slices
+        for i in path { guard s.indices.contains(i) else { break }; names.append(s[i].label); s = s[i].submenu ?? [] }
+        return names
+    }
+
+    private func row(_ i: Int, _ s: RadialSlice, count: Int) -> some View {
+        HStack(spacing: 6) {
+            Text("\(i + 1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 16)
+            RadialSliceIcon(slice: s, icons: f.icons, size: 16)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(s.label.isEmpty ? "Untitled" : s.label).lineLimit(1)
+                Text(s.action.summary).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }
+            Spacer(minLength: 4)
+            Group {
+                Button { move(i, -1) } label: { Image(systemName: "arrow.up") }.disabled(i == 0).accessibilityLabel("Move \(s.label) up")
+                Button { move(i, 1) } label: { Image(systemName: "arrow.down") }.disabled(i == count - 1).accessibilityLabel("Move \(s.label) down")
+                Button { editing = editing == s.id ? nil : s.id } label: { Image(systemName: editing == s.id ? "pencil.circle.fill" : "pencil.circle") }
+                    .accessibilityLabel("Edit \(s.label)")
+                Button { var l = level.wrappedValue; l.remove(at: i); level.wrappedValue = l; if editing == s.id { editing = nil } } label: { Image(systemName: "minus.circle") }
+                    .accessibilityLabel("Remove \(s.label)")
+            }.buttonStyle(.plain).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 2).padding(.horizontal, 4)
+        .background(editing == s.id ? Color.accentColor.opacity(0.15) : .clear, in: .rect(cornerRadius: 6))
+    }
+
+    private func move(_ i: Int, _ d: Int) {
+        var l = level.wrappedValue; let j = i + d
+        guard l.indices.contains(i), l.indices.contains(j) else { return }
+        l.swapAt(i, j); level.wrappedValue = l
+    }
+    private func add() {
+        var l = level.wrappedValue
+        guard l.count < RadialConfig.maxSlices else { return }
+        let s = RadialSlice("New Slice", icon: .symbol("star"), .url("https://www.apple.com"))
+        l.append(s); level.wrappedValue = l; editing = s.id
+    }
+
+    // MARK: Import / export
+
+    private func export() {
+        let p = NSSavePanel(); p.allowedContentTypes = [.json]; p.nameFieldStringValue = "Radial Menu.json"
+        NSApp.activate()
+        guard p.runModal() == .OK, let u = p.url else { return }
+        do {
+            let data = try f.config.exportJSON()
+            offMain({ () -> String? in
+                do { try data.write(to: u, options: .atomic); return nil } catch { return error.localizedDescription }
+            }) { err in message = err.map { "Could not export: \($0)" } ?? "Exported to \(u.lastPathComponent)." }
+        } catch { message = "Could not export: \(error.localizedDescription)" }
+    }
+    private func importFile() {
+        let p = NSOpenPanel(); p.allowedContentTypes = [.json]; p.allowsMultipleSelection = false
+        NSApp.activate()
+        guard p.runModal() == .OK, let u = p.url else { return }
+        offMain({ () -> Result<RadialConfig.Imported, Error> in
+            Result {
+                let size = (try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                guard size <= 1_000_000 else { throw FeatureError("This file is too large to be a radial menu.") }
+                return try RadialConfig.importJSON(Data(contentsOf: u))
+            }
+        }) { r in
+            switch r {
+            case .success(let i):
+                f.config = i.config; profileIndex = 0; path = []; editing = nil
+                message = (["Imported \(i.config.allProfiles.count) profile\(i.config.allProfiles.count == 1 ? "" : "s")."] + i.warnings).joined(separator: " ")
+            case .failure(let e): message = "Could not import: \(e.localizedDescription)"
+            }
+        }
+    }
+}
+
+struct RadialSliceEditor: View {
+    @Binding var slice: RadialSlice
+    let canNest: Bool
+    let icons: RadialIcons
+    let openSubmenu: () -> Void
+    @State private var shortcuts: [String]?
+    @State private var loadingShortcuts = false
+
+    private enum IconChoice: String, CaseIterable, Identifiable { case automatic, symbol, app; var id: String { rawValue } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SettingsRow("Label") { TextField("Label", text: $slice.label).frame(width: 240) }
+            SettingsRow("Action") {
+                Picker("Action", selection: Binding(get: { slice.action.kind }, set: { k in if k != slice.action.kind { slice.action = k.blank } })) {
+                    ForEach(RadialAction.Kind.allCases.filter { canNest || $0 != .submenu || slice.action.kind == .submenu }) { Text($0.title).tag($0) }
+                }.frame(width: 240)
+            }
+            actionFields
+            iconFields
+        }
+    }
+
+    @ViewBuilder private var actionFields: some View {
+        switch slice.action {
+        case .app(let id):
+            SettingsRow("App", detail: id.isEmpty ? nil : id) {
+                HStack {
+                    if !id.isEmpty { AppIcon(bundleID: id); Text(AppNames.name(id)) }
+                    AddAppButton(title: "Choose…") { new in
+                        slice.action = .app(bundleID: new)
+                        if slice.label.isEmpty || slice.label == "New Slice" { slice.label = AppNames.name(new) }
+                    }
+                }
+            }
+        case .file(let path):
+            SettingsRow("File or folder", detail: path.isEmpty ? nil : (path as NSString).abbreviatingWithTildeInPath) {
+                Button("Choose…") {
+                    let p = NSOpenPanel(); p.canChooseFiles = true; p.canChooseDirectories = true; p.prompt = "Choose"
+                    NSApp.activate()
+                    if p.runModal() == .OK, let u = p.url {
+                        slice.action = .file(path: u.path)
+                        if slice.label.isEmpty || slice.label == "New Slice" { slice.label = FileManager.default.displayName(atPath: u.path) }
+                    }
+                }
+            }
+        case .url(let s):
+            SettingsRow("Link", detail: !s.isEmpty && RadialAction.normalizedURL(s) == nil ? "This is not a link that can be opened." : nil) {
+                TextField("https://…", text: Binding(get: { s }, set: { slice.action = .url($0) })).frame(width: 240)
+            }
+        case .command(let id):
+            let all = RadialCommandGate.choices(FeatureRegistry.shared.commands.map { .init(id: $0.id, title: $0.title, isDestructive: $0.isDestructive) })
+            SettingsRow("Command", detail: id.isEmpty ? "Only commands of features that are on are listed." :
+                            all.contains { $0.id == id } ? (all.first { $0.id == id }!.isDestructive ? "Asks for confirmation every time it runs." : id)
+                            : "\(id) is not available now. Turn on its feature.") {
+                Picker("Command", selection: Binding(get: { id }, set: { new in
+                    slice.action = .command(id: new)
+                    if let c = all.first(where: { $0.id == new }), slice.label.isEmpty || slice.label == "New Slice" { slice.label = c.title }
+                })) {
+                    Text("Choose…").tag("")
+                    if !id.isEmpty, !all.contains(where: { $0.id == id }) { Text(id).tag(id) }
+                    ForEach(all, id: \.id) { c in Text(c.isDestructive ? "\(c.title) (asks first)" : c.title).tag(c.id) }
+                }.frame(width: 240)
+            }
+        case .keys(let k):
+            SettingsRow("Shortcut", detail: "Sent to the frontmost app.") {
+                HotkeyRecorder(Binding(get: { k }, set: { if let new = $0 { slice.action = .keys(new) } }))
+            }
+        case .shortcut(let name):
+            SettingsRow("Shortcut name") {
+                HStack {
+                    TextField("Name in Shortcuts", text: Binding(get: { name }, set: { slice.action = .shortcut(name: $0) })).frame(width: 180)
+                    if let shortcuts {
+                        Menu("Pick") { ForEach(shortcuts, id: \.self) { s in Button(s) { slice.action = .shortcut(name: s); if slice.label.isEmpty || slice.label == "New Slice" { slice.label = s } } } }
+                            .fixedSize().disabled(shortcuts.isEmpty)
+                    } else {
+                        Button(loadingShortcuts ? "Loading…" : "List…", action: loadShortcuts).disabled(loadingShortcuts)
+                    }
+                }
+            }
+        case .submenu(let inner):
+            SettingsRow("Submenu", detail: "\(inner.count) slice\(inner.count == 1 ? "" : "s")") { Button("Edit Submenu…", action: openSubmenu) }
+        }
+    }
+
+    @ViewBuilder private var iconFields: some View {
+        let choice: IconChoice = switch slice.icon { case nil: .automatic; case .symbol?: .symbol; case .app?: .app }
+        SettingsRow("Icon") {
+            HStack {
+                RadialSliceIcon(slice: slice, icons: icons, size: 18)
+                Picker("Icon", selection: Binding(get: { choice }, set: { c in
+                    switch c {
+                    case .automatic: slice.icon = nil
+                    case .symbol: slice.icon = .symbol("star")
+                    case .app: if case .app(let id) = slice.action { slice.icon = .app(bundleID: id) } else { slice.icon = .app(bundleID: "com.apple.finder") }
+                    }
+                })) {
+                    Text("Automatic").tag(IconChoice.automatic); Text("SF Symbol").tag(IconChoice.symbol); Text("App Icon").tag(IconChoice.app)
+                }.frame(width: 140)
+            }
+        }
+        switch slice.icon {
+        case .symbol(let s)?:
+            SettingsRow("Symbol name", detail: NSImage(systemSymbolName: s, accessibilityDescription: nil) == nil ? "No SF Symbol has this name." : "Names as in Apple's SF Symbols app.") {
+                TextField("star.fill", text: Binding(get: { s }, set: { slice.icon = .symbol($0.trimmingCharacters(in: .whitespaces)) })).frame(width: 180)
+            }
+        case .app(let id)?:
+            SettingsRow("Icon of", detail: id) {
+                HStack { AppIcon(bundleID: id); AddAppButton(title: "Choose…") { slice.icon = .app(bundleID: $0) } }
+            }
+        case nil: EmptyView()
+        }
+    }
+
+    private func loadShortcuts() {
+        guard !Settings.isTesting else { return }
+        loadingShortcuts = true
+        Task { @MainActor in
+            let r = await Shell.run("/usr/bin/shortcuts", ["list"], timeout: 20)
+            loadingShortcuts = false
+            shortcuts = r.ok ? r.stdout.split(separator: "\n").map { String($0) }.filter { !$0.isEmpty }.sorted() : []
+            if !r.ok { Toast.show("Could not list shortcuts: \(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines))", icon: "exclamationmark.triangle") }
+        }
+    }
+}
+
+/// File work for the editor, off the main thread (a view's own `background` modifier shadows the module helper).
+private func offMain<T>(_ work: @escaping () -> T, then: @escaping @MainActor (T) -> Void) {
+    background(DispatchQueue.global(qos: .userInitiated), work, then: then)
+}

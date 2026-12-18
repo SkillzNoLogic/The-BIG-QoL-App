@@ -31,6 +31,12 @@ import SwiftUI
             let img = NSImage(size: CGSize(width: 800, height: 500), flipped: false) { r in NSGradient(starting: .systemTeal, ending: .systemIndigo)!.draw(in: r, angle: 30); NSAttributedString(string: "secret 1234-5678", attributes: [.font: NSFont.systemFont(ofSize: 50), .foregroundColor: NSColor.white]).draw(at: CGPoint(x: 80, y: 90)); return true }.cgImage(forProposedRect: nil, context: nil, hints: nil)!
             let s = Shot(image: img, scale: 2), m = AnnotationModel(s); m.add(m.make(CGPoint(x: 700, y: 900), CGPoint(x: 1100, y: 600))); m.tool = .box; m.add(m.make(CGPoint(x: 100, y: 600), CGPoint(x: 600, y: 900))); m.tool = .text; m.add(m.make(CGPoint(x: 120, y: 560), .zero, text: "Look here")); m.tool = .pixelate; m.add(m.make(CGPoint(x: 340, y: 170), CGPoint(x: 1000, y: 320))); m.tool = .highlight; m.color = .init(r: 1, g: 1, b: 0); m.add(m.make(CGPoint(x: 1150, y: 300), CGPoint(x: 1500, y: 400)))
             shot(AnnotationEditor(model: m) { _, _ in }, "annotate", CGSize(width: 800, height: 540), dark: dark, to: dir)
+            let e = AnnotationModel(s); e.tool = .step; e.add(e.make(CGPoint(x: 300, y: 700), .zero)); e.add(e.make(CGPoint(x: 900, y: 400), .zero)); e.tool = .ellipse; e.add(e.make(CGPoint(x: 1200, y: 500), CGPoint(x: 1500, y: 800)))
+            e.tool = .redact; e.color = .init(r: 0, g: 0, b: 0); e.add(e.make(CGPoint(x: 150, y: 170), CGPoint(x: 1050, y: 300)))
+            e.change { $0.background = ShotBackground(enabled: true); $0.watermark = ShotWatermark(enabled: true, text: "The BIG QoL App") }
+            shot(AnnotationEditor(model: e) { _, _ in }, "annotate-styled", CGSize(width: 900, height: 600), dark: dark, to: dir)
+            shot(ShotStyleView(model: e).padding(14), "annotate-style", CGSize(width: 330, height: 470), dark: dark, to: dir)
+            shot(CapturePickerBar(state: CapturePickerState(kind: .record, target: .window, available: Set(CaptureKind.allCases).subtracting([.colour]))) {}, "picker", CapturePickerBar.size, dark: dark, to: dir)
             shot(PreviewCard(item: ShotItem(s), copy: {}, save: {}, annotate: {}, pin: {}, close: {}, hover: { _ in }), "preview", CGSize(width: 250, height: 196), dark: dark, to: dir)
             let cl = CleaningMode(); FeatureRegistryHarness.start(cl); cl.begin(); shot(CleaningOverlay(f: cl), "cleaning", CGSize(width: 900, height: 560), dark: dark, to: dir); cl.stop()
             let ko = KeyOverlay(); ko.isSecure = { false }; for (k, fl) in [(0, CGEventFlags.maskCommand), (49, []), (36, []), (36, [])] { let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(k), keyDown: true)!; e.flags = fl; ko.handle(e) }; shot(KeyOverlayStrip(f: ko), "keys", CGSize(width: 600, height: 90), dark: dark, to: dir)
@@ -38,5 +44,14 @@ import SwiftUI
             FeatureRegistry.shared.register(all.filter { $0.id != "x" && FeatureRegistry.shared.feature($0.id) == nil }); all.filter { ["screenshot-tool", "ocr-grab", "screen-recorder", "color-picker"].contains($0.id) }.forEach { $0.state = .running }
             shot(CaptureTile().padding(10), "w-capture", CGSize(width: 310, height: 120), dark: dark, to: dir)
         }
+    }
+    func testRecordingEditor() async throws {
+        guard let dir = ProcessInfo.processInfo.environment["QOL_SNAPSHOTS"] else { throw XCTSkip("QOL_SNAPSHOTS not set") }
+        let u = ImageFile.tempFolder().appendingPathComponent("Recording.mp4"); try await RecordingEditTests.part(u, seconds: 6)
+        try ClickLog.write([.init(time: 1, x: 0.8, y: 0.5), .init(time: 1.8, x: 0.3, y: 0.4), .init(time: 4.5, x: 0.5, y: 0.5)], to: u)
+        let m = RecordingEditModel(url: u, quality: .hd1080, hevc: true, gifFPS: 12, gifWidth: 800); await m.load()
+        m.plan.timeline.start = 0.4; m.plan.timeline.end = 5.6; m.plan.timeline.cut(TimeSpan(2.5, 3.2)); m.selection = TimeSpan(3.8, 4.4); m.addBlur(CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.2)); m.seek(1.2)
+        for dark in [false, true] { shot(RecordingEditorView(m: m), "recording-editor", CGSize(width: 980, height: 620), dark: dark, to: dir) }
+        m.close()
     }
 }

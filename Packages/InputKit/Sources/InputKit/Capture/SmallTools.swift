@@ -36,23 +36,35 @@ final class OCRGrab: Feature {
             limitations: "Reads the picture on this Mac; nothing is uploaded."))
     }
     override func stop() { if task != nil { task?.cancel(); task = nil; Selector.cancel() } }
-    override var commands: [QoLCommand] { [QoLCommand(id: "ocr-grab.area", title: "Grab Text", icon: "text.viewfinder", keywords: ["ocr", "qr"]) { [weak self] in self?.grab() }] }
-    private func grab() {
+    override var commands: [QoLCommand] {
+        [QoLCommand(id: "ocr-grab.area", title: "Grab Text", icon: "text.viewfinder", keywords: ["ocr", "qr"]) { [weak self] in self?.grab(codesOnly: false) },
+         QoLCommand(id: "ocr-grab.qr", title: "Scan QR Code", icon: "qrcode.viewfinder", keywords: ["qr", "barcode", "scan"]) { [weak self] in self?.grab(codesOnly: true) }]
+    }
+    private func grab(codesOnly: Bool) {
         guard isRunning, task == nil else { return }
         task = Task { [weak self] in
-            defer { self?.task = nil }
-            guard let self, case .area(let r, let s) = await Selector.pick(.area, allowsSwitch: false, hint: "Drag over text or a code") else { return }
-            do {
-                let o = try await OCR.read(try await Shooter.area(r, on: s).image, keepBreaks: self.keepBreaks)
-                guard !Task.isCancelled else { return }
-                if let c = o.codes.first {
-                    Clip.copy(o.codes.joined(separator: "\n"))
-                    if self.offerLinks, let u = URL(string: c), ["http", "https"].contains(u.scheme?.lowercased()),
-                       confirm("Open this link?", c, button: "Open", destructive: false) { NSWorkspace.shared.open(u) } else { Toast.show("Code copied: \(c.prefix(60))", icon: "qrcode") }
-                } else if o.text.isEmpty { Toast.show("No text found", icon: "text.viewfinder") }
-                else { Clip.copy(o.text); Toast.show("Copied: \(o.text.prefix(60))", icon: "text.viewfinder") }
-            } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") }
+            let c = await Selector.pick(.area, allowsSwitch: false, hint: codesOnly ? "Drag over a QR code or barcode" : "Drag over text or a code")
+            if case .area(let r, let s) = c { await self?.read(r, on: s, codesOnly: codesOnly) }
+            self?.task = nil
         }
+    }
+    /// Reads an area chosen elsewhere (the capture picker).
+    func grab(_ r: CGRect, on s: NSScreen, codesOnly: Bool) {
+        guard isRunning, task == nil else { return }
+        task = Task { [weak self] in await self?.read(r, on: s, codesOnly: codesOnly); self?.task = nil }
+    }
+    private func read(_ r: CGRect, on s: NSScreen, codesOnly: Bool) async {
+        do {
+            let o = try await OCR.read(try await Shooter.area(r, on: s).image, keepBreaks: keepBreaks)
+            guard !Task.isCancelled, isRunning else { return }
+            if let c = o.codes.first {
+                Clip.copy(o.codes.joined(separator: "\n"))
+                if offerLinks, let u = URL(string: c), ["http", "https"].contains(u.scheme?.lowercased()),
+                   confirm("Open this link?", c, button: "Open", destructive: false) { NSWorkspace.shared.open(u) } else { Toast.show("Code copied: \(c.prefix(60))", icon: "qrcode") }
+            } else if codesOnly { Toast.show("No QR code or barcode found", icon: "qrcode.viewfinder") }
+            else if o.text.isEmpty { Toast.show("No text found", icon: "text.viewfinder") }
+            else { Clip.copy(o.text); Toast.show("Copied: \(o.text.prefix(60))", icon: "text.viewfinder") }
+        } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") }
     }
     override var settingsView: AnyView? { AnyView(OCRGrabView(f: self)) }
 }

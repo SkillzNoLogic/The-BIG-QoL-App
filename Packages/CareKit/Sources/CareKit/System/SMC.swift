@@ -1,5 +1,6 @@
 import Foundation
 import IOKit
+import FanHelperCore
 
 /// Read-only access to the System Management Controller: temperatures, fans, power. There is no write path.
 final class SMC: @unchecked Sendable {
@@ -69,8 +70,16 @@ struct TemperatureMap: Sendable {
         let main = p("Tp"); cpu = main.isEmpty ? p("Tf", "Te") : main + p("Te")
         gpu = p("Tg"); battery = keys.filter { $0.count == 4 && $0.hasPrefix("TB") && $0.hasSuffix("T") }; disk = p("TH0")
     }
-    /// Average of plausible readings. nil rather than a made-up number.
-    static func average(_ keys: [String], _ read: (String) -> Double?) -> Double? {
-        let v = keys.compactMap(read).filter { $0 > 5 && $0 < 125 }; return v.isEmpty ? nil : v.reduce(0, +) / Double(v.count)
+    /// Battery and SSD sit near room temperature, so a cold room is still plausible for them.
+    static let ambientRange: Range<Double> = 5..<125
+    /// Average of plausible readings. nil rather than a made-up number. The default range is the chip filter
+    /// shared with Fan Control: several Tp/Tf keys hold small non-temperature numbers (0–8 on an M2 Pro).
+    static func average(_ keys: [String], _ read: (String) -> Double?, range: Range<Double> = ChipSensors.plausible) -> Double? {
+        let v = keys.compactMap(read).filter(range.contains); return v.isEmpty ? nil : v.reduce(0, +) / Double(v.count)
+    }
+    /// Processor, graphics, battery and SSD averages, each with its own plausibility range.
+    func groups(_ read: (String) -> Double?) -> [(String, Double)] {
+        [("Processor", cpu, ChipSensors.plausible), ("Graphics", gpu, ChipSensors.plausible), ("Battery", battery, Self.ambientRange), ("SSD", disk, Self.ambientRange)]
+            .compactMap { n, k, r in Self.average(k, read, range: r).map { (n, $0) } }
     }
 }

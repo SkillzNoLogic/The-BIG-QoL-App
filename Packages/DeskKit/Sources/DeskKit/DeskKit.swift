@@ -7,7 +7,7 @@ import QoLCore
             // Windows
             WindowSnapFeature(), WindowGrabFeature(), WindowSwitcherFeature(), DockPreviewsFeature(), RedQuitsFeature(), FocusGuardFeature(),
             WorkspacesFeature(), WindowPinFeature(), TileAllFeature(), WindowTidyFeature(), FocusFollowsMouseFeature(), AutoHideAppsFeature(), BorderlessFeature(),
-            GreenFillFeature(), QuitGuardFeature(), DockClickActionsFeature(),
+            GreenFillFeature(), QuitGuardFeature(), DockClickActionsFeature(), RadialMenuFeature(),
             // Displays and power
             DisplayControlFeature(), DisplayModesFeature(), StayAwakeFeature(), VideoWakeFixFeature(), SleepHooksFeature(), NightTintFeature(),
             AppBrightnessFeature(), XDRBrightnessFeature(), DisplayDisconnectFeature(), TextClarityFeature(), BluetoothSleepFeature(),

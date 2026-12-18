@@ -56,6 +56,7 @@ struct ShelfPage: View {
     @ObservedObject var store: ShelfStore
     var body: some View {
         VStack(spacing: 10) {
+            PinnedRow(f: f, items: store.target)
             if store.items.isEmpty {
                 EmptyHint(icon: "tray.and.arrow.down", title: "Drop files, links, images or text here", detail: "They stay until you remove them. Drag them out anywhere, one by one or together.")
                     .background(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.16), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5])))
@@ -97,6 +98,9 @@ struct ShelfPage: View {
             GlyphButton("eye", "Quick Look") { f.quickLook(t) }
             GlyphButton("doc.on.doc", "Copy") { f.copy(t) }
             GlyphButton("archivebox", "Compress") { f.zip(t) }
+            if t.contains(where: { Shrinker.kind(of: store.urls[$0.id] ?? URL(fileURLWithPath: $0.name)) != nil }) {
+                GlyphButton("arrow.down.right.and.arrow.up.left", "Make smaller copies") { f.shrink(t) }
+            }
             GlyphButton("dot.radiowaves.left.and.right", "AirDrop") { f.airDrop(t) }
             ShareButton(urls: store.urls(t))
             GlyphButton("folder", "Show in Finder") { f.reveal(t) }
@@ -107,9 +111,10 @@ struct ShelfPage: View {
 
 struct ShareButton: View {
     let urls: [URL]
+    var size: CGFloat = 26
     @State private var anchor = AnchorView()
     var body: some View {
-        GlyphButton("square.and.arrow.up", "Share") {
+        GlyphButton("square.and.arrow.up", "Share", size: size) {
             guard !urls.isEmpty else { return }
             NSSharingServicePicker(items: urls).show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
         }.background(AnchorHost(view: anchor))
@@ -140,6 +145,8 @@ final class ShelfDragSource: NSView, NSDraggingSource {
     var items: [ShelfItem] = []
     var item: ShelfItem?
     private var down: NSPoint?
+    /// Where the dragged items come from.
+    var place: ShelfPlace? { items.first?.place }
     init(f: FileShelfFeature) { self.f = f; super.init(frame: .zero) }
     required init?(coder: NSCoder) { nil }
     override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
@@ -170,10 +177,10 @@ final class ShelfDragSource: NSView, NSDraggingSource {
     }
     func draggingSession(_ s: NSDraggingSession, sourceOperationMaskFor c: NSDraggingContext) -> NSDragOperation { c == .outsideApplication ? [.copy, .move, .link, .generic] : .copy }
     func draggingSession(_ s: NSDraggingSession, endedAt p: NSPoint, operation: NSDragOperation) {
-        guard let f, !operation.isEmpty else { return }
-        f.dragged(Set(items.map(\.id)))
-        // Finder may have moved the files: follow them.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { f.store.refresh() }
+        guard let f, !operation.isEmpty, let from = place else { return }
+        let ids = Set(items.map(\.id))
+        // Finder may have moved the files: follow them first, so that only files still in the shelf's own folder can go to the Trash.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { f.store.refresh(); f.dragged(ids, from: from) }
     }
 
     override func menu(for e: NSEvent) -> NSMenu? {
@@ -185,10 +192,25 @@ final class ShelfDragSource: NSView, NSDraggingSource {
         add("Show in Finder", "folder") { f.reveal(t) }
         m.addItem(.separator())
         add("Copy", "doc.on.doc") { f.copy(t) }
-        add("Compress", "archivebox") { f.zip(t) }
         add("AirDrop", "dot.radiowaves.left.and.right") { f.airDrop(t) }
+        let urls = f.store.urls(t), from = place ?? .shelf
+        if !f.pinned.isEmpty {
+            let sub = NSMenu()
+            for p in f.pinned { sub.addItem(ClosureItem(p.name, "folder") { f.copy(urls, to: p) }) }
+            let i = NSMenuItem(title: "Copy to", action: nil, keyEquivalent: ""); i.image = NSImage(systemSymbolName: "folder.badge.plus", accessibilityDescription: nil); i.submenu = sub
+            m.addItem(i)
+        }
         m.addItem(.separator())
-        add("Remove from Shelf", "minus.circle") { f.store.remove(Set(t.map(\.id))) }
+        add("Compress", "archivebox") { f.zip(t) }
+        if urls.contains(where: FileShelfFeature.isZip) { add("Expand", "archivebox.circle") { f.unzip(t) } }
+        if urls.contains(where: { Shrinker.kind(of: $0) != nil }) { add("Make Smaller Copy", "arrow.down.right.and.arrow.up.left") { f.shrink(t) } }
+        if urls.count == 1, (try? urls[0].resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true, !f.pinned.contains(where: { $0.path == urls[0].standardizedFileURL.path }) {
+            add("Pin Folder", "pin") { f.pin(urls[0]) }
+        }
+        m.addItem(.separator())
+        if from == .basket { add("Move to Shelf", "tray.and.arrow.up") { f.move(t, to: .shelf) } }
+        else { add("Move to Basket", "basket") { f.move(t, to: .basket) } }
+        add(from == .basket ? "Remove from Basket" : "Remove from Shelf", "minus.circle") { f.store.remove(Set(t.map(\.id))) }
         return m
     }
 }
@@ -204,4 +226,91 @@ final class ClosureItem: NSMenuItem {
     }
     required init(coder: NSCoder) { run = {}; super.init(coder: coder) }
     @objc private func fire() { MainActor.assumeIsolated { run() } }
+}
+
+/// Pinned folders as drop targets: drop to copy there, click to open.
+struct PinnedRow: View {
+    @ObservedObject var f: FileShelfFeature
+    /// What "Copy here" in a folder's menu copies.
+    var items: [ShelfItem]
+    var compact = false
+    var body: some View {
+        if !f.pinned.isEmpty {
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(f.pinned) { PinnedChip(f: f, folder: $0, items: items, compact: compact) }
+                }
+            }.scrollIndicators(.never).frame(height: compact ? 30 : 28)
+        }
+    }
+}
+
+struct PinnedChip: View {
+    let f: FileShelfFeature
+    let folder: ShelfFolder
+    var items: [ShelfItem]
+    var compact = false
+    @State private var targeted = false
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: targeted ? "folder.fill.badge.plus" : "folder.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(targeted ? Ink.blue : Ink.secondary)
+            if !compact || f.pinned.count < 3 { Text(folder.name).font(.system(size: 11, weight: .medium)).lineLimit(1).frame(maxWidth: 110) }
+        }
+        .padding(.horizontal, 9).frame(height: 26)
+        .background(targeted ? Ink.blue.opacity(0.3) : Ink.card, in: .capsule)
+        .overlay(Capsule().strokeBorder(targeted ? Ink.blue.opacity(0.9) : .clear, lineWidth: 1.2))
+        .overlay(FolderDropHost(f: f, folder: folder, items: items, targeted: $targeted))
+        .help("\(folder.name) – drop files to copy them here, click to open")
+        .accessibilityElement(children: .ignore).accessibilityLabel("Pinned folder \(folder.name)").accessibilityAddTraits(.isButton)
+        .accessibilityAction { f.open(folder) }
+    }
+}
+
+struct FolderDropHost: NSViewRepresentable {
+    let f: FileShelfFeature
+    let folder: ShelfFolder
+    var items: [ShelfItem]
+    @Binding var targeted: Bool
+    func makeNSView(context: Context) -> FolderDropView { FolderDropView() }
+    func updateNSView(_ v: FolderDropView, context: Context) {
+        v.f = f; v.folder = folder; v.items = items
+        v.onTarget = { t in if targeted != t { targeted = t } }
+    }
+}
+
+/// AppKit drop target: SwiftUI drop modifiers would take every drag over the notch, not only those over the chip.
+final class FolderDropView: NSView {
+    weak var f: FileShelfFeature?
+    var folder: ShelfFolder?
+    var items: [ShelfItem] = []
+    var onTarget: ((Bool) -> Void)?
+    override init(frame: NSRect) { super.init(frame: frame); registerForDraggedTypes([.fileURL]) }
+    required init?(coder: NSCoder) { nil }
+    override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+    override func isAccessibilityElement() -> Bool { false }
+    private func urls(_ s: NSDraggingInfo) -> [URL] { s.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? [] }
+    override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation {
+        guard !urls(s).isEmpty else { return [] }
+        onTarget?(true); return .copy
+    }
+    override func draggingUpdated(_ s: NSDraggingInfo) -> NSDragOperation { urls(s).isEmpty ? [] : .copy }
+    override func draggingExited(_ s: NSDraggingInfo?) { onTarget?(false) }
+    override func performDragOperation(_ s: NSDraggingInfo) -> Bool {
+        onTarget?(false)
+        let u = urls(s)
+        guard let f, let folder, !u.isEmpty else { return false }
+        f.copy(u, to: folder); return true
+    }
+    override func mouseUp(with e: NSEvent) { if let f, let folder, bounds.contains(convert(e.locationInWindow, from: nil)) { f.open(folder) } }
+    override func mouseDown(with e: NSEvent) {}
+    override func menu(for e: NSEvent) -> NSMenu? {
+        guard let f, let folder else { return nil }
+        let m = NSMenu(), urls = f.store.urls(items)
+        m.addItem(ClosureItem("Open", "folder") { f.open(folder) })
+        if let u = folder.url { m.addItem(ClosureItem("Show in Finder", "magnifyingglass") { NSWorkspace.shared.activateFileViewerSelecting([u]) }) }
+        if !urls.isEmpty { m.addItem(ClosureItem(urls.count == 1 ? "Copy \(urls[0].lastPathComponent) Here" : "Copy \(urls.count) Items Here", "doc.on.doc") { f.copy(urls, to: folder) }) }
+        m.addItem(.separator())
+        m.addItem(ClosureItem("Unpin", "pin.slash") { f.unpin(folder.id) })
+        return m
+    }
 }

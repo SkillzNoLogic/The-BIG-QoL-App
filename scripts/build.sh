@@ -4,10 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 config="${1:-release}"
 swift build -c "$config"
+swift build -c "$config" --product qol-fan-helper
 bin="$(swift build -c "$config" --show-bin-path)"
 app="dist/The BIG QoL App.app"
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$bin/BigQoL" "$app/Contents/MacOS/"
+cp "$bin/BigQoL" "$bin/qol-fan-helper" "$app/Contents/MacOS/"
 cp App/Resources/Info.plist "$app/Contents/"
 find "$bin" -maxdepth 1 -name '*.bundle' -exec cp -R {} "$app/Contents/Resources/" \;
 tmp="$(mktemp -d)"; swift scripts/make-icon.swift "$tmp/AppIcon.iconset"
@@ -31,6 +32,8 @@ usable_identity() {
   rm -rf "$dir"
 }
 identity="${SIGN_IDENTITY:-$(usable_identity)}"
+# Inner code first: the fan helper is signed on its own, then the app around it.
+codesign --force --options runtime --sign "${identity:--}" "$app/Contents/MacOS/qol-fan-helper"
 codesign --force --sign "${identity:--}" --entitlements App/Resources/BigQoL.entitlements "$app"
 echo "Built $app (signed with ${identity:-ad-hoc})"
 if [ -z "$identity" ]; then

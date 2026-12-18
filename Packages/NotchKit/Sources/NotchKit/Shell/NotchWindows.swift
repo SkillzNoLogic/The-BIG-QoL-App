@@ -19,9 +19,13 @@ final class NotchPanel: NSPanel {
     override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect { r }
 }
 
-/// Forwards drags to the notch, whichever window is under the pointer.
+/// Forwards drags to the notch, whichever window is under the pointer. The basket uses it with its own handler.
 class NotchDropView: NSView {
     var onDrag: ((NotchMachine.Event) -> Void)?
+    /// Takes drops instead of `NotchDrop.accept`, for windows other than the notch.
+    var accept: ((NSPasteboard) -> Bool)? { didSet { refreshTypes() } }
+    /// Items dragged out of this place must not land on it again; items from the other place move over.
+    var place = ShelfPlace.shelf
     private var token: NSObjectProtocol?
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -32,12 +36,12 @@ class NotchDropView: NSView {
     }
     required init?(coder: NSCoder) { nil }
     deinit { if let token { NotificationCenter.default.removeObserver(token) } }
+    private var handler: ((NSPasteboard) -> Bool)? { accept ?? NotchDrop.accept }
     private func refreshTypes() {
         unregisterDraggedTypes()
-        if NotchDrop.accept != nil { registerForDraggedTypes(NotchDrop.types) }
+        if handler != nil { registerForDraggedTypes(accept != nil ? ShelfStore.types : NotchDrop.types) }
     }
-    /// Our own drags out of the shelf must not land on it again.
-    private func foreign(_ s: NSDraggingInfo) -> Bool { NotchDrop.accept != nil && !(s.draggingSource is ShelfDragSource) }
+    private func foreign(_ s: NSDraggingInfo) -> Bool { handler != nil && (s.draggingSource as? ShelfDragSource)?.place != place }
     override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation {
         guard foreign(s) else { return [] }
         onDrag?(.dragIn); return .copy
@@ -50,7 +54,7 @@ class NotchDropView: NSView {
     override func draggingExited(_ s: NSDraggingInfo?) { onDrag?(.dragOut) }
     override func prepareForDragOperation(_ s: NSDraggingInfo) -> Bool { foreign(s) }
     override func performDragOperation(_ s: NSDraggingInfo) -> Bool {
-        let ok = foreign(s) && NotchDrop.accept?(s.draggingPasteboard) == true
+        let ok = foreign(s) && handler?(s.draggingPasteboard) == true
         onDrag?(ok ? .dropped : .dragOut)
         return ok
     }

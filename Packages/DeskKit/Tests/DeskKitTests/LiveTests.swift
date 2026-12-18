@@ -14,7 +14,7 @@ import QoLCore
     }
     func testHotkeysDoNotClash() {
         let k = DeskKit.features().flatMap(\.commands).compactMap(\.defaultHotkey)
-        XCTAssertEqual(Set(k).count, k.count); XCTAssertEqual(k.count, 19)
+        XCTAssertEqual(Set(k).count, k.count); XCTAssertEqual(k.count, 20)
     }
 }
 
@@ -79,5 +79,9 @@ import QoLCore
         try render(FoldView(s: { let x = FoldState(); x.progress = 0.5; return x }(), image: nil), "x-fold", CGSize(width: 600, height: 400), dir)
         try render(DockWidgetBar(f: DockWidgetsFeature()), "x-widgets", CGSize(width: 240, height: 34), dir)
         try render(SnapPreview(), "x-snap", CGSize(width: 300, height: 200), dir)
+        let radial = RadialMenuFeature(), slices = RadialConfig.starter.defaultProfile.slices
+        try render(RadialWheel(slices: slices, selected: 2, title: "Default", depth: 1, radius: radial.radius, icons: radial.icons).padding(14), "x-radial", CGSize(width: 264, height: 264), dir)
+        try render(RadialWheel(slices: Array(slices.prefix(3)), selected: nil, title: "Apps", depth: 2, radius: radial.radius, icons: radial.icons).padding(14), "x-radial-sub", CGSize(width: 264, height: 264), dir)
+        try render(RadialWheel(slices: (1...12).map { RadialSlice("Item \($0)", .url("x.com")) }, selected: 11, title: "Twelve", depth: 1, radius: radial.radius, icons: radial.icons).padding(14), "x-radial-12", CGSize(width: 264, height: 264), dir)
     }
 }

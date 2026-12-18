@@ -13,6 +13,21 @@ enum VideoMath {
         func even(_ v: CGFloat) -> Int { max(2, Int((v * k).rounded(.down)) / 2 * 2) }
         return (even(w), even(h))
     }
+    /// Bits per second for screen content: sharp text needs more than camera video.
+    static func bitrate(width: Int, height: Int, fps: Int, hevc: Bool) -> Int {
+        let bpp = hevc ? 0.06 : 0.1, v = Double(width * height) * Double(min(max(fps, 1), 120)) * bpp
+        return Int(min(max(v, 2_000_000), 80_000_000))
+    }
+    static func settings(width: Int, height: Int, fps: Int, hevc: Bool) -> [String: Any] {
+        [AVVideoCodecKey: hevc ? AVVideoCodecType.hevc : AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
+         AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: bitrate(width: width, height: height, fps: fps, hevc: hevc),
+                                          AVVideoExpectedSourceFrameRateKey: fps, AVVideoMaxKeyFrameIntervalKey: max(1, fps * 2)]]
+    }
+    static func audioSettings(channels: Int) -> [String: Any] {
+        var l = AudioChannelLayout(); l.mChannelLayoutTag = channels == 1 ? kAudioChannelLayoutTag_Mono : kAudioChannelLayoutTag_Stereo
+        return [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: channels, AVEncoderBitRateKey: channels == 1 ? 96_000 : 160_000,
+                AVChannelLayoutKey: Data(bytes: &l, count: MemoryLayout<AudioChannelLayout>.size)]
+    }
     static func clock(_ s: Double) -> String {
         let t = Int(max(0, s)); return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%d:%02d", t / 60, t % 60)
     }
@@ -43,23 +58,46 @@ enum SegmentJoiner {
 
 enum GIFExporter {
     static let maxFrames = 1500
+    /// Browsers slow down frames shorter than this.
+    static let shortest = 0.02
     static func times(duration: Double, fps: Double) -> [Double] {
         guard duration > 0, fps > 0 else { return [] }
-        let n = min(max(1, Int(duration * fps)), maxFrames); return (0..<n).map { Double($0) * duration / Double(n) }
+        let n = min(max(1, Int(duration * min(fps, 1 / shortest))), maxFrames); return (0..<n).map { Double($0) * duration / Double(n) }
+    }
+    /// How long each frame stays. GIF counts in hundredths of a second, so the rounding is carried from frame to frame
+    /// and the whole lasts as long as the video.
+    static func delays(count n: Int, duration: Double) -> [Double] {
+        guard n > 0, duration > 0 else { return [] }
+        let total = max((duration * 100).rounded(), Double(n) * shortest * 100)
+        var out: [Double] = [], used = 0.0
+        for i in 1...n {
+            let target = (total * Double(i) / Double(n)).rounded(), d = max(target - used, shortest * 100)
+            out.append(d / 100); used += d
+        }
+        return out
     }
     static func export(_ video: URL, to out: URL, fps: Double, maxWidth: CGFloat) async throws {
-        let a = AVURLAsset(url: video), d = try await a.load(.duration).seconds, t = times(duration: d, fps: fps)
+        let a = AVURLAsset(url: video)
+        try await export(a, videoComposition: nil, duration: try await a.load(.duration).seconds, to: out, fps: fps, maxWidth: maxWidth)
+    }
+    /// Frames are made by AVFoundation (through `videoComposition` when given) and written as they come; nothing runs on the main thread.
+    static func export(_ a: AVAsset, videoComposition: AVVideoComposition?, duration d: Double, to out: URL, fps: Double, maxWidth: CGFloat,
+                       progress: (@Sendable (Double) -> Void)? = nil) async throws {
+        let t = times(duration: d, fps: fps)
         guard !t.isEmpty else { throw FeatureError("The recording is empty.") }
         guard let dest = CGImageDestinationCreateWithURL(out as CFURL, UTType.gif.identifier as CFString, t.count, nil) else { throw FeatureError("The GIF could not be created.") }
         CGImageDestinationSetProperties(dest, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
         let g = AVAssetImageGenerator(asset: a); g.appliesPreferredTrackTransform = true; g.maximumSize = CGSize(width: maxWidth, height: 0)
+        g.videoComposition = videoComposition
         g.requestedTimeToleranceBefore = CMTime(seconds: 0.5 / fps, preferredTimescale: 600); g.requestedTimeToleranceAfter = g.requestedTimeToleranceBefore
-        let p = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: d / Double(t.count), kCGImagePropertyGIFUnclampedDelayTime: d / Double(t.count)]] as CFDictionary
+        let delays = delays(count: t.count, duration: d)
         var lastImage: CGImage?
-        for s in t {
+        for (n, s) in t.enumerated() {
             try Task.checkCancellation()
             if let i = try? await g.image(at: CMTime(seconds: s, preferredTimescale: 600)).image { lastImage = i }
-            if let i = lastImage { CGImageDestinationAddImage(dest, i, p) } // an unreadable frame repeats the one before it, which keeps the timing
+            // An unreadable frame repeats the one before it, which keeps the timing.
+            if let i = lastImage { CGImageDestinationAddImage(dest, i, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delays[n], kCGImagePropertyGIFUnclampedDelayTime: delays[n]]] as CFDictionary) }
+            progress?(Double(n + 1) / Double(t.count))
         }
         guard lastImage != nil, CGImageDestinationFinalize(dest) else { throw FeatureError("The GIF could not be written.") }
     }
@@ -67,37 +105,43 @@ enum GIFExporter {
 
 struct RecordingOptions: Sendable { var fps = 60, hevc = true, systemAudio = true, microphone = false, cursor = true }
 
-/// One ScreenCaptureKit recording. Pausing ends the current file; resuming starts the next one on the same stream.
+/// One ScreenCaptureKit recording, written with AVAssetWriter so that the system sound and the microphone stay separate tracks.
+/// Pausing ends the current file; resuming starts the next one on the same stream.
 @MainActor final class RecordingSession: NSObject {
-    private let stream: SCStream, options: RecordingOptions
-    private var output: SCRecordingOutput?
+    private let stream: SCStream, options: RecordingOptions, size: (width: Int, height: Int)
+    private let sink = StreamSink()
     private let folder = ImageFile.tempFolder()
     private(set) var parts: [URL] = []
-    private var finishing: CheckedContinuation<Void, Never>?
+    private var writing = false
     private var beginning: CheckedContinuation<Void, Error>?
     private var startedPart: Date?, done: TimeInterval = 0
-    private var partFinished = false
     var onFailure: ((Error) -> Void)?
+    /// Seconds recorded so far, without the pauses: the time in the finished file.
     var elapsed: TimeInterval { done + (startedPart.map { Date().timeIntervalSince($0) } ?? 0) }
     var isPaused: Bool { startedPart == nil }
     private let proxy: Proxy
 
-    init(filter: SCContentFilter, source: CGRect?, points: CGSize, scale: CGFloat, options o: RecordingOptions) {
+    init(filter: SCContentFilter, source: CGRect?, points: CGSize, scale: CGFloat, options o: RecordingOptions) throws {
         let c = SCStreamConfiguration(), z = VideoMath.size(points: points, scale: scale, hevc: o.hevc)
         c.width = z.width; c.height = z.height; if let source { c.sourceRect = source }
         c.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(o.fps)); c.showsCursor = o.cursor; c.queueDepth = 6
-        c.capturesAudio = o.systemAudio; c.excludesCurrentProcessAudio = true; c.captureMicrophone = o.microphone
-        options = o; proxy = Proxy()
+        c.pixelFormat = kCVPixelFormatType_32BGRA
+        c.capturesAudio = o.systemAudio; c.excludesCurrentProcessAudio = true; c.sampleRate = 48_000; c.channelCount = 2
+        c.captureMicrophone = o.microphone
+        options = o; size = z; proxy = Proxy()
         stream = SCStream(filter: filter, configuration: c, delegate: proxy)
+        try stream.addStreamOutput(sink, type: .screen, sampleHandlerQueue: sink.queue)
+        if o.systemAudio { try stream.addStreamOutput(sink, type: .audio, sampleHandlerQueue: sink.queue) }
+        if o.microphone { try stream.addStreamOutput(sink, type: .microphone, sampleHandlerQueue: sink.queue) }
         super.init(); proxy.owner = self
+        sink.onFailure = { [proxy] e in proxy.main { $0.failed(e) } }
     }
     private func addPart() throws {
-        let c = SCRecordingOutputConfiguration(), u = folder.appendingPathComponent("part\(parts.count + 1).mp4")
-        c.outputURL = u; c.outputFileType = .mp4; c.videoCodecType = options.hevc ? .hevc : .h264
-        if #available(macOS 27, *), options.microphone, options.systemAudio { c.mixesAudioWithMicrophone = true }
-        let o = SCRecordingOutput(configuration: c, delegate: proxy)
-        partFinished = false
-        try stream.addRecordingOutput(o); output = o; parts.append(u)
+        let u = folder.appendingPathComponent("part\(parts.count + 1).mp4")
+        let w = try PartWriter(url: u, width: size.width, height: size.height, fps: options.fps, hevc: options.hevc,
+                               sources: (options.systemAudio ? [.system] : []) + (options.microphone ? [.microphone] : []))
+        parts.append(u); writing = true
+        sink.begin(w) { [proxy] in proxy.main { $0.began(nil) } }
     }
     func start() async throws {
         try addPart()
@@ -111,43 +155,36 @@ struct RecordingOptions: Sendable { var fps = 60, hevc = true, systemAudio = tru
             DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in guard let self, self.parts.count == part, self.beginning != nil else { return }; self.began(FeatureError("macOS did not start the recording.")) }
         }
     }
-    func pause() async throws { try await endPart { try self.stream.removeRecordingOutput($0) } }
+    func pause() async throws { try await endPart() }
     func resume() async throws { guard isPaused else { return }; try addPart(); try await waitForStart() }
     func stop() async {
-        if output != nil { try? await endPart { _ in self.stream.stopCapture { _ in } } } else { try? await stream.stopCapture() }
+        try? await endPart()
+        try? await stream.stopCapture()
     }
-    private func endPart(_ f: (SCRecordingOutput) throws -> Void) async throws {
-        guard let o = output else { return }
+    private func endPart() async throws {
+        guard writing else { return }
+        writing = false
         if let s = startedPart { done += Date().timeIntervalSince(s); startedPart = nil }
-        try f(o)
-        if !partFinished {
-            await withCheckedContinuation { c in
-                finishing = c; let part = parts.count
-                // The file is usable even when the confirmation is lost.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in guard let self, self.parts.count == part, self.finishing != nil else { return }; self.finished() }
-            }
-        }
-        output = nil
+        let current = parts.last
+        // ScreenCaptureKit stamps samples with the host clock, so "now" is where a still screen ends.
+        let wrote = try await sink.end(at: CMClockGetTime(CMClockGetHostTimeClock()))
+        if !wrote, let current { parts.removeAll { $0 == current } }
     }
-    private func finished() { partFinished = true; let c = finishing; finishing = nil; c?.resume() }
     private func began(_ e: Error?) {
-        if e == nil { startedPart = Date() }
+        if e == nil, startedPart == nil { startedPart = Date() }
         let c = beginning; beginning = nil
         if let e { c?.resume(throwing: e) } else { c?.resume() }
     }
     private func failed(_ e: Error) {
         if beginning != nil { began(e); return }
         if let s = startedPart { done += Date().timeIntervalSince(s); startedPart = nil }
-        finished(); onFailure?(e)
+        onFailure?(e)
     }
     /// Callbacks arrive on ScreenCaptureKit's threads.
-    private final class Proxy: NSObject, SCStreamDelegate, SCRecordingOutputDelegate, @unchecked Sendable {
+    private final class Proxy: NSObject, SCStreamDelegate, @unchecked Sendable {
         weak var owner: RecordingSession?
-        private func main(_ f: @escaping @MainActor (RecordingSession) -> Void) { DispatchQueue.main.async { MainActor.assumeIsolated { if let o = self.owner { f(o) } } } }
+        func main(_ f: @escaping @MainActor (RecordingSession) -> Void) { DispatchQueue.main.async { MainActor.assumeIsolated { if let o = self.owner { f(o) } } } }
         func stream(_ s: SCStream, didStopWithError e: Error) { main { $0.failed(e) } }
-        func recordingOutputDidStartRecording(_ o: SCRecordingOutput) { main { $0.began(nil) } }
-        func recordingOutput(_ o: SCRecordingOutput, didFailWithError e: Error) { main { $0.failed(e) } }
-        func recordingOutputDidFinishRecording(_ o: SCRecordingOutput) { main { $0.finished() } }
     }
     /// Moves or joins the parts into `folder`.
     func export(to folder: URL) async throws -> URL {

@@ -1,0 +1,341 @@
+import SwiftUI
+import AppKit
+import QoLCore
+import FanHelperCore
+
+/// Fan readings, plus optional control through a small root helper (see qol-fan-helper/main.swift).
+/// Off by default. Reading needs nothing. Control needs the helper, installed after a click and an admin password,
+/// and a separate warning each time the user leaves Automatic.
+@MainActor final class FanMonitor: Feature {
+    enum Mode: String, Codable, CaseIterable, Identifiable { case automatic = "Automatic", manual = "Manual", curve = "Curve"; var id: String { rawValue } }
+    enum Sensor: String, Codable, CaseIterable, Identifiable {
+        case hottest = "Hottest chip sensor", cpu = "Processor (hottest)", gpu = "Graphics (hottest)"
+        var id: String { rawValue }
+        var prefixes: [String] { switch self { case .hottest: ["Tp", "Te", "Tg"]; case .cpu: ["Tp", "Te"]; case .gpu: ["Tg"] } }
+    }
+    enum HelperState: Equatable { case notBundled, notInstalled, installed, connected, outdated(Int) }
+
+    @Setting("fan-control.mode") private var storedMode: Mode = .automatic
+    @Setting("fan-control.manual-rpm") var manualRPM: [Double] = []
+    @Setting("fan-control.curve") var curve: [CurvePoint] = FanCurve.defaults
+    @Setting("fan-control.sensor") var sensor: Sensor = .hottest
+    @Setting("fan-control.hysteresis") var hysteresis = 3.0
+    @Setting("fan-control.ramp-down") var rampDown = 300.0
+    @Setting("fan-control.safety-limit") var safetyLimit = 95.0
+
+    @Published private(set) var fans: [SMC.Fan] = []
+    @Published private(set) var temperatures: [(String, Double)] = []
+    @Published private(set) var hottest: Double?
+    @Published private(set) var sensorTemp: Double?
+    /// What the user chose. `controlling` says whether the helper is actually carrying it out.
+    @Published private(set) var mode: Mode = .automatic
+    @Published private(set) var controlling = false
+    @Published private(set) var helper: HelperState = .notInstalled
+    @Published private(set) var targets: [Int: Double] = [:]
+    @Published private(set) var note: String?
+    @Published private(set) var busy: String?
+
+    private let ticker = Ticker(), client = FanHelperClient()
+    private var smc: SMC?, map: TemperatureMap?, chipKeys: [String] = [], reading = false
+    private var controllers: [Int: CurveController] = [:], sent: [Int: (rpm: Double, at: Double)] = [:]
+    private var inFlight = false, connecting = false, sleeping = false, lastStep: Double?
+    private var observers: [NSObjectProtocol] = []
+
+    init() { super.init(FeatureInfo(id: "fan-control", title: "Fan Control", summary: "Shows fan speeds and temperatures. Optionally sets fan speeds yourself: a fixed speed or a temperature curve, through a small helper.", icon: "fan", category: .system, risk: .caution, maturity: .beta, keywords: ["fan speed", "cooling", "temperature", "rpm", "fan curve", "macs fan control"],
+        limitations: "Reading needs nothing. Control needs a helper that runs with administrator rights, installed only when you click Install. It uses undocumented SMC keys (F0Md, F0Tg); Apple does not support this, macOS may take the fans back, and an update can stop it working. Fans always return to automatic when you choose Automatic, turn this off, quit, the app hangs or crashes, the Mac sleeps, or a chip gets too hot.")) }
+
+    var isControlMode: Bool { mode != .automatic }
+    static func now() -> Double { ProcessInfo.processInfo.systemUptime }
+
+    override func start() throws {
+        guard let s = SMC() else { throw FeatureError("This Mac's sensors cannot be read.") }
+        guard (s.value("FNum") ?? 0) > 0 else { throw FeatureError("This Mac has no fans, or does not report them.") }
+        smc = s; refreshHelper()
+        // A fixed speed is never resumed by itself; a curve follows temperature, so it is.
+        mode = storedMode == .curve && helper == .installed ? .curve : .automatic
+        tick(); schedule()
+        if !Settings.isTesting {
+            let c = NSWorkspace.shared.notificationCenter
+            observers = [c.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.willSleep() } },
+                         c.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.didWake() } }]
+        }
+    }
+    override func stop() {
+        // Hanging up is enough: the helper returns every fan to automatic when the connection closes. Never blocks.
+        client.hangUp(); controlling = false; mode = .automatic; resetControl()
+        ticker.stop(); observers.forEach(NSWorkspace.shared.notificationCenter.removeObserver); observers = []
+        smc = nil; map = nil; chipKeys = []; fans = []; temperatures = []; hottest = nil; sensorTemp = nil; busy = nil
+    }
+    override var commands: [QoLCommand] {
+        [QoLCommand(id: "fan-control.automatic", title: "Fans: Automatic", subtitle: "Give the fans back to macOS", icon: "fan", keywords: ["fan", "auto"]) { [weak self] in self?.setMode(.automatic) }]
+    }
+    override var settingsView: AnyView? { AnyView(FanView(f: self)) }
+
+    private func schedule() { if smc != nil, !Settings.isTesting { ticker.start(every: isControlMode ? 1 : 3) { [weak self] in self?.tick() } } }
+    private func resetControl() { controllers = [:]; sent = [:]; targets = [:]; lastStep = nil }
+
+    // MARK: Reading
+
+    private func tick() {
+        guard let smc, !reading else { return }; reading = true
+        let m = map, keys = chipKeys, prefixes = sensor.prefixes
+        Task { [weak self] in
+            let r = await Task.detached { () -> (TemperatureMap, [String], [SMC.Fan], [(String, Double)], Double?, Double?) in
+                var m = m, keys = keys
+                if m == nil { let all = smc.keys(); m = TemperatureMap(keys: all); keys = all.filter(ChipSensors.isCandidate) }
+                let chips = keys.compactMap { k in smc.value(k).map { (k, $0) } }
+                let groups = m!.groups(smc.value)
+                return (m!, keys, smc.fans(), groups, ChipSensors.hottest(chips), ChipSensors.hottest(chips, prefixes: prefixes))
+            }.value
+            guard let self else { return }; self.reading = false; guard self.smc != nil else { return }
+            self.map = r.0; self.chipKeys = r.1; self.fans = r.2; self.temperatures = r.3; self.hottest = r.4; self.sensorTemp = r.5
+            self.control()
+        }
+    }
+
+    // MARK: Control
+
+    /// The user's choice. Leaving Automatic needs the helper and an explicit acknowledgement of the risk.
+    func setMode(_ m: Mode) {
+        guard m != mode else { return }
+        if m == .automatic { giveBack(nil); return }
+        guard isRunning else { return }
+        guard helper == .installed || helper == .connected else { note = "Install the helper first."; return }
+        if mode == .automatic {
+            guard confirm("Control the fans yourself?", Self.warning(limit: safetyLimit), button: "I Understand, Continue") else { return }
+        }
+        mode = m; storedMode = m; note = nil; resetControl(); schedule()
+        if m == .manual, manualRPM.count < fans.count { manualRPM = fans.map { max($0.min, $0.rpm) } }
+        tick()
+    }
+    static func warning(limit: Double) -> String {
+        "BIG QoL will set fan speeds through its helper, which runs with full administrator rights.\n\n" +
+        "Fans that run too slowly let the Mac get hot. macOS then slows the chip down, and sustained heat can shorten the life of the battery and other parts. Apple does not document or support fan control on Apple silicon; a macOS update can change or block it.\n\n" +
+        "The fans go back to automatic when you choose Automatic, turn this feature off, quit, the app stops responding for \(Int(FanHelper.watchdog)) seconds or crashes, the Mac sleeps, or a chip reaches \(Int(limit)) °C (the helper enforces \(Int(FanHelper.hardLimit)) °C on its own). Use at your own risk."
+    }
+
+    /// Return the fans to macOS. `reason` is shown when it was not the user's choice.
+    private func giveBack(_ reason: String?) {
+        let was = controlling
+        mode = .automatic; storedMode = .automatic; controlling = false; resetControl(); schedule()
+        if let reason { note = "Fans returned to automatic: \(reason.hasSuffix(".") ? String(reason.dropLast()) : reason)."; Toast.show(note!, icon: "fan") }
+        if was || client.isConnected { let c = client; Task { _ = await c.send(.bye, timeout: 1); c.hangUp() } }
+    }
+
+    private func control() {
+        guard isControlMode, !sleeping, !inFlight, !connecting else { return }
+        if let r = FanSafety.revertReason(hottest: hottest, limit: safetyLimit) { giveBack(r); return }
+        guard controlling else { connect(); return }
+        let now = Self.now(), dt = min(5, now - (lastStep ?? now)); lastStep = now
+        var cmds: [FanCommand] = []
+        for f in fans {
+            let l = FanLimits(min: f.min, max: f.max); guard l.isSane else { continue }
+            let target: Double
+            switch mode {
+            case .automatic: return
+            case .manual: target = l.clamp(manualRPM.indices.contains(f.id) ? manualRPM[f.id] : l.min)
+            case .curve:
+                guard let t = sensorTemp else { giveBack("the curve's sensor cannot be read"); return }
+                var c = controllers[f.id] ?? CurveController(); c.hysteresis = hysteresis; c.rampDown = rampDown
+                target = c.update(temp: t, curve: curve, limits: l, dt: dt, current: f.rpm); controllers[f.id] = c
+            }
+            let rpm = target.rounded(); targets[f.id] = rpm
+            if FanSafety.shouldSend(new: rpm, last: sent[f.id]?.rpm, lastAt: sent[f.id]?.at ?? 0, now: now) { cmds.append(.set(fan: f.id, rpm: Int(rpm))); sent[f.id] = (rpm, now) }
+        }
+        send(cmds.isEmpty ? [.ping] : cmds)
+    }
+
+    private func connect() {
+        connecting = true
+        Task { [weak self, client] in
+            let r = await client.send(.info)
+            guard let self else { return }; self.connecting = false
+            guard self.isControlMode, self.isRunning else { client.hangUp(); return }
+            switch r.reply {
+            case .failure(let e): self.refreshHelper(); self.giveBack(e.message)
+            case .success(let line):
+                guard let i = FanHelperInfo.parse(line) else { self.giveBack("the helper answered “\(line)”"); return }
+                guard i.version == FanHelper.version else { self.helper = .outdated(i.version); self.giveBack("the installed helper is a different version; reinstall it"); return }
+                guard i.fans.count == self.fans.count else { self.giveBack("the helper sees \(i.fans.count) fans, this app \(self.fans.count)"); return }
+                self.controlling = true; self.helper = .connected; self.control()
+            }
+        }
+    }
+
+    private func send(_ cmds: [FanCommand]) {
+        inFlight = true
+        Task { [weak self, client] in
+            var problem: String?, slipped: [Int] = [], events: [String] = []
+            for c in cmds {
+                let r = await client.send(c); events += r.events
+                switch r.reply {
+                case .failure(let e): problem = e.message
+                case .success(let s) where s.hasPrefix("ERR"): problem = "the helper refused “\(c.line)”: \(s.dropFirst(4))"
+                case .success(let s): if s == "OK not-held", case let .set(f, _) = c { slipped.append(f) }
+                }
+                if problem != nil { break }
+            }
+            guard let self else { return }; self.inFlight = false
+            guard self.controlling else { return }
+            if let e = events.first { self.giveBack("the helper reverted (\(e))"); return }
+            if let problem { self.giveBack(problem); return }
+            self.note = slipped.isEmpty ? nil : "macOS still reports fan \(slipped.map { String($0 + 1) }.joined(separator: ", ")) as automatic: this Mac may not accept manual fan speeds."
+        }
+    }
+
+    private func willSleep() { guard isControlMode, controlling else { return }; sleeping = true; controlling = false; resetControl(); let c = client; Task { _ = await c.send(.autoAll, timeout: 1); c.hangUp() } }
+    private func didWake() {
+        guard sleeping else { return }
+        // Let macOS settle first; then the next tick reconnects and resumes the chosen mode.
+        Task { [weak self] in try? await Task.sleep(for: .seconds(10)); self?.sleeping = false }
+    }
+
+    // MARK: Helper install
+
+    static func bundledHelper() -> String? {
+        let n = "qol-fan-helper"
+        return [Bundle.main.url(forAuxiliaryExecutable: n), Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent(n)]
+            .compactMap { $0?.path }.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+    func refreshHelper() {
+        if controlling { helper = .connected; return }
+        if case .outdated = helper, FanHelperClient.isInstalled { return }
+        helper = FanHelperClient.isInstalled ? .installed : Self.bundledHelper() == nil ? .notBundled : .notInstalled
+    }
+    static func installCommands(source: String, uid: uid_t) -> [[String]] {
+        [["/bin/mkdir", "-p", "/Library/PrivilegedHelperTools"],
+         ["/usr/bin/install", "-o", "root", "-g", "wheel", "-m", "0755", source, FanHelper.binaryPath],
+         [FanHelper.binaryPath, "--install", String(uid)]]
+    }
+
+    func installHelper() {
+        guard busy == nil, let src = Self.bundledHelper() else { refreshHelper(); return }
+        guard confirm("Install the fan helper?", "This copies a small program to\n\(FanHelper.binaryPath)\nand registers it with launchd as\n\(FanHelper.plistPath)\n\nIt runs as root, starts when BIG QoL connects and exits when idle. It accepts only these requests, and only from your user account: set one fan's target speed within that fan's own limits, return fans to automatic. At startup, on disconnect, without a heartbeat for \(Int(FanHelper.watchdog)) s or at \(Int(FanHelper.hardLimit)) °C it returns every fan to automatic.\n\nmacOS asks for an administrator password. Remove it any time with Uninstall Helper.", button: "Install", destructive: false) else { return }
+        busy = "Installing the helper…"; note = nil
+        Task { [weak self] in
+            let v = await Shell.run(src, ["--version"], timeout: 10)
+            guard Int(v.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) == FanHelper.version else { self?.busy = nil; self?.note = "The bundled helper did not report version \(FanHelper.version)."; return }
+            let r = await Shell.runAsAdmin(Self.installCommands(source: src, uid: getuid()), prompt: "BIG QoL wants to install its fan helper.")
+            guard let self else { return }; self.busy = nil
+            if !r.ok { self.note = "Not installed: \(CareText.firstLine(r.stderr))" }
+            self.helper = .notInstalled; self.refreshHelper()
+        }
+    }
+    func uninstallHelper() {
+        guard busy == nil, FileManager.default.fileExists(atPath: FanHelper.binaryPath) else { note = FanHelperClient.isInstalled ? nil : "The helper is not installed."; return }
+        guard confirm("Uninstall the fan helper?", "The fans return to automatic, then these are removed:\n\(FanHelper.plistPath)\n\(FanHelper.binaryPath)\n\nmacOS asks for an administrator password.", button: "Uninstall") else { return }
+        giveBack(nil); busy = "Removing the helper…"
+        Task { [weak self] in
+            let r = await Shell.runAsAdmin([[FanHelper.binaryPath, "--uninstall"]], prompt: "BIG QoL wants to remove its fan helper.")
+            guard let self else { return }; self.busy = nil
+            self.note = r.ok ? "Helper removed." : "Not removed: \(CareText.firstLine(r.stderr))"
+            self.helper = .notInstalled; self.refreshHelper()
+        }
+    }
+
+    // MARK: Curve editing (keeps the curve valid)
+
+    func setCurve(_ p: [CurvePoint]) { curve = FanCurve.normalized(p).isEmpty ? FanCurve.defaults : FanCurve.normalized(p) }
+    func setManual(_ fan: Int, _ rpm: Double) {
+        var m = manualRPM; while m.count <= fan { m.append(fans.first { $0.id == m.count }?.min ?? 0) }
+        m[fan] = rpm; manualRPM = m
+    }
+}
+
+struct FanView: View {
+    @ObservedObject var f: FanMonitor
+    var body: some View {
+        SettingsGroup("Fans") {
+            if f.fans.isEmpty { Text(f.isRunning ? "Reading…" : "Turn the feature on to see readings.").foregroundStyle(.secondary) }
+            ForEach(f.fans) { n in
+                SettingsRow("Fan \(n.id + 1)", detail: "\(Int(n.min))–\(Int(n.max)) rpm · " + (f.controlling ? f.targets[n.id].map { "target \(Int($0)) rpm" } ?? "BIG QoL" : n.manual ? "set by another app" : "automatic")) {
+                    HStack { ProgressView(value: n.fraction).frame(width: 140); Text("\(Int(n.rpm)) rpm").monospacedDigit().frame(width: 80, alignment: .trailing) }
+                }
+            }
+        }
+        if !f.temperatures.isEmpty {
+            SettingsGroup("Temperatures", footer: "Averages of several undocumented sensors. “Hottest chip” is the highest single processor or graphics sensor; fan control and its safety limit use it.") {
+                ForEach(f.temperatures, id: \.0) { t in SettingsRow(t.0) { Text("\(Int(t.1.rounded())) °C").monospacedDigit() } }
+                if let h = f.hottest { SettingsRow("Hottest chip") { Text("\(Int(h.rounded())) °C").monospacedDigit() } }
+            }
+        }
+        if f.isRunning { FanControlView(f: f) }
+    }
+}
+
+struct FanControlView: View {
+    @ObservedObject var f: FanMonitor
+    var body: some View {
+        SettingsGroup("Fan control (beta)") {
+            Label {
+                Text("Setting fan speeds yourself can let the Mac overheat. It uses undocumented hardware keys that Apple does not support, needs a helper with administrator rights, and is at your own risk. The fans return to automatic on Automatic, off, quit, a hang or crash, sleep, or at \(Int(f.safetyLimit)) °C.").fixedSize(horizontal: false, vertical: true)
+            } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+            .font(.callout)
+            helperRow
+            SettingsRow("Mode", detail: f.controlling ? "BIG QoL is controlling the fans." : f.isControlMode ? "Connecting…" : "macOS controls the fans.") {
+                Picker("Mode", selection: Binding(get: { f.mode }, set: { f.setMode($0) })) { ForEach(FanMonitor.Mode.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).fixedSize()
+                    .disabled(f.helper != .installed && f.helper != .connected && f.mode == .automatic)
+            }
+            if let n = f.note { Text(n).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+            if let b = f.busy { HStack { ProgressView().controlSize(.small); Text(b) } }
+        }
+        if f.mode == .manual { manual }
+        if f.mode == .curve || f.mode == .automatic && f.helper != .notBundled { curveEditor }
+        SettingsGroup("Safety", footer: "Above this the fans go back to automatic and stay there until you choose a mode again. The helper also does this by itself at \(Int(FanHelper.hardLimit)) °C, and when it hears nothing from the app for \(Int(FanHelper.watchdog)) seconds.") {
+            SliderRow("Give back to macOS at", value: bind(f, \.safetyLimit), in: 70...98, format: { "\(Int($0)) °C" })
+        }
+    }
+    @ViewBuilder var helperRow: some View {
+        switch f.helper {
+        case .notBundled: SettingsRow("Helper", detail: "This build does not include qol-fan-helper, so only reading is possible.") { EmptyView() }
+        case .notInstalled: SettingsRow("Helper", detail: "Not installed. Needed to set fan speeds.") { Button("Install Helper…") { f.installHelper() }.disabled(f.busy != nil) }
+        case .outdated(let v): SettingsRow("Helper", detail: "Installed version \(v) does not match this app.") { HStack { Button("Reinstall…") { f.installHelper() }; Button("Uninstall Helper…") { f.uninstallHelper() } }.disabled(f.busy != nil) }
+        case .installed, .connected: SettingsRow("Helper", detail: "Installed at \(FanHelper.binaryPath)") { Button("Uninstall Helper…") { f.uninstallHelper() }.disabled(f.busy != nil) }
+        }
+    }
+    var manual: some View {
+        SettingsGroup("Fixed speed", footer: "Each fan stays between its own minimum and maximum, as the hardware reports them. A fixed speed is not resumed after a restart of the app.") {
+            ForEach(f.fans) { n in
+                SliderRow("Fan \(n.id + 1)", value: Binding(get: { f.manualRPM.indices.contains(n.id) ? max(n.min, min(n.max, f.manualRPM[n.id])) : n.min }, set: { f.setManual(n.id, ($0 / 50).rounded() * 50) }), in: n.min...max(n.min + 1, n.max), format: { "\(Int($0))" })
+            }
+        }
+    }
+    var curveEditor: some View {
+        SettingsGroup("Curve", footer: "Fan speed follows the chosen temperature between the points, and never drops when the temperature rises. Falling temperatures count only after a drop of the hysteresis; slowing down is limited to the ramp. Speeds outside a fan's limits are clamped.") {
+            SettingsRow("Sensor", detail: f.sensorTemp.map { "now \(Int($0.rounded())) °C" }) { Picker("Sensor", selection: bind(f, \.sensor)) { ForEach(FanMonitor.Sensor.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }
+            CurveChart(points: FanCurve.normalized(f.curve), now: f.sensorTemp, range: (f.fans.map(\.min).min() ?? 0)...(f.fans.map(\.max).max() ?? 7000)).frame(height: 120)
+            ForEach(Array(f.curve.enumerated()), id: \.offset) { i, p in
+                HStack {
+                    Stepper("\(Int(p.temp)) °C", value: Binding(get: { p.temp }, set: { var c = f.curve; c[i].temp = $0; f.setCurve(c) }), in: 30...100).fixedSize()
+                    Stepper("\(Int(p.rpm)) rpm", value: Binding(get: { p.rpm }, set: { var c = f.curve; c[i].rpm = $0; f.setCurve(c) }), in: 0...10_000, step: 100).fixedSize()
+                    Spacer()
+                    Button { var c = f.curve; c.remove(at: i); f.setCurve(c) } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).disabled(f.curve.count <= 2)
+                }
+            }
+            HStack {
+                Button("Add Point") { var c = f.curve; let l = c.last ?? CurvePoint(temp: 60, rpm: 3000); c.append(CurvePoint(temp: min(100, l.temp + 5), rpm: l.rpm)); f.setCurve(c) }.disabled(f.curve.count >= FanCurve.maxPoints)
+                Button("Reset") { f.setCurve(FanCurve.defaults) }
+            }
+            SliderRow("Hysteresis", value: bind(f, \.hysteresis), in: 0...10, format: { "\(Int($0)) °C" })
+            SliderRow("Slow down by at most", value: bind(f, \.rampDown), in: 50...1000, format: { "\(Int($0))/s" })
+        }
+    }
+}
+
+/// The curve as a line, with the current temperature marked.
+struct CurveChart: View {
+    let points: [CurvePoint], now: Double?, range: ClosedRange<Double>
+    var body: some View {
+        Canvas { ctx, size in
+            let t0 = 30.0, t1 = 100.0, r0 = range.lowerBound, r1 = max(range.upperBound, r0 + 1)
+            func pt(_ t: Double, _ r: Double) -> CGPoint { CGPoint(x: (t - t0) / (t1 - t0) * size.width, y: size.height - (min(r1, max(r0, r)) - r0) / (r1 - r0) * size.height) }
+            ctx.stroke(Path(CGRect(origin: .zero, size: size)), with: .color(.secondary.opacity(0.3)))
+            guard let first = points.first, let last = points.last else { return }
+            var p = Path(); p.move(to: pt(t0, first.rpm)); points.forEach { p.addLine(to: pt($0.temp, $0.rpm)) }; p.addLine(to: pt(t1, last.rpm))
+            ctx.stroke(p, with: .color(.accentColor), lineWidth: 2)
+            if let n = now, let r = FanCurve.rpm(points, at: n) { let c = pt(min(t1, max(t0, n)), r); ctx.fill(Path(ellipseIn: CGRect(x: c.x - 4, y: c.y - 4, width: 8, height: 8)), with: .color(.orange)) }
+        }
+        .overlay(alignment: .bottomLeading) { Text("30 °C").font(.caption2).foregroundStyle(.secondary).padding(2) }
+        .overlay(alignment: .bottomTrailing) { Text("100 °C").font(.caption2).foregroundStyle(.secondary).padding(2) }
+    }
+}
