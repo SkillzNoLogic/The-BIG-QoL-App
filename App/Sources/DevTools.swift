@@ -60,7 +60,9 @@ import QoLCore
             ("window-feature", AnyView(FeaturePage(feature: FeatureRegistry.shared.feature("window-snap")!) {}.background { AmbientBackground(colors: [.indigo, .blue, .purple, .teal]) }), CGSize(width: 820, height: 900)),
             ("window-list", AnyView(FeatureList(title: "", features: FeatureRegistry.shared.features.filter { $0.info.category == .windows }) { _ in }.background { AmbientBackground(colors: [.indigo, .blue, .purple, .teal]) }), CGSize(width: 820, height: 760)),
             ("window-setup", AnyView(PermissionSetupView {}), CGSize(width: 820, height: 560)),
-        ]
+        ] + SetupFlow.Step.allCases.filter { $0 != .permissions }.map { st in
+            ("setup-\(st.rawValue)", AnyView(SetupFlow(done: {}, start: st)), CGSize(width: 900, height: 640))
+        }
         for (name, view, size) in views {
             for dark in [false, true] {
                 let w = NSWindow(contentRect: CGRect(x: 40, y: 40, width: size.width, height: size.height), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)

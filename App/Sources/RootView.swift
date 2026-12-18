@@ -23,9 +23,13 @@ struct RootView: View {
     var body: some View {
         // The walkthrough replaces the window's content rather than being a sheet: an open sheet makes macOS refuse to quit,
         // which would also block restarting after an update.
-        if !onboarded { OnboardingView { onboarded = true } }
-        else if nav.setup { PermissionSetupView { nav.setup = false }.frame(minWidth: 780, minHeight: 540) }
-        else { main }
+        Group {
+            if !onboarded { SetupFlow { onboarded = true }.transition(.opacity) }
+            else if nav.setup { PermissionSetupView { nav.setup = false }.frame(minWidth: 780, minHeight: 540).transition(.opacity.combined(with: .scale(scale: 0.98))) }
+            else { main.transition(.opacity) }
+        }
+        .springAnimation(value: onboarded)
+        .springAnimation(value: nav.setup)
     }
 
     private var main: some View {
@@ -47,12 +51,28 @@ struct RootView: View {
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 215)
         } detail: {
-            detail
-                .scrollContentBackground(.hidden)
-                .background { AmbientBackground(colors: ambient) }
+            ZStack {
+                detail
+                    .id(pageKey)
+                    .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 12)), removal: .opacity))
+            }
+            .springAnimation(value: pageKey)
+            .scrollContentBackground(.hidden)
+            .background { AmbientBackground(colors: ambient).animation(.easeInOut(duration: 0.8), value: ambientKey) }
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) { AppearanceButton() }
+            }
         }
         .searchable(text: $query, placement: .sidebar, prompt: "Find a feature")
     }
+
+    /// Identifies the page on screen, so switching pages animates.
+    private var pageKey: String {
+        if !query.isEmpty { return "search" }
+        if let f = nav.feature { return "feature-\(f)" }
+        return "\(nav.selection ?? .home)"
+    }
+    private var ambientKey: String { (nav.feature.flatMap { registry.feature($0)?.info.category.rawValue }) ?? "\(nav.selection ?? .home)" }
 
     /// The backdrop follows the area you are in.
     private var ambient: [Color] {
@@ -98,7 +118,7 @@ struct FeatureToggle: View {
         Toggle(feature.info.title, isOn: Binding(get: { registry.isEnabled(feature) }, set: { on in
             if on, feature.info.risk == .dangerous,
                !confirm("Turn on \(feature.info.title)?", feature.info.limitations ?? feature.info.summary, button: "Turn On") { return }
-            registry.setEnabled(feature, on)
+            Motion.animate { registry.setEnabled(feature, on) }
         }))
         .labelsHidden().toggleStyle(.switch)
     }
@@ -135,11 +155,24 @@ struct FeatureList: View {
     let title: String
     let features: [Feature]
     let open: (String) -> Void
+    @ObservedObject private var registry = FeatureRegistry.shared
+    @State private var filter = Filter.all
+    enum Filter: Hashable { case all, on, off }
+    private var shown: [Feature] {
+        switch filter { case .all: features; case .on: features.filter(registry.isEnabled); case .off: features.filter { !registry.isEnabled($0) } }
+    }
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 8) {
-                if features.isEmpty { ContentUnavailableView.search.padding(.top, 80) }
-                ForEach(features) { f in
+                if features.count > 3 {
+                    HStack {
+                        GlassTabs(selection: $filter, items: [(.all, "All \(features.count)", nil), (.on, "On \(features.filter(registry.isEnabled).count)", "checkmark.circle"), (.off, "Off", "circle")])
+                        Spacer()
+                    }.padding(.bottom, 4)
+                }
+                if features.isEmpty { EmptyStateView("Nothing found", message: "Try another word, or browse the areas in the sidebar.", symbol: "magnifyingglass").padding(.top, 60) }
+                else if shown.isEmpty { EmptyStateView(filter == .on ? "Nothing on here yet" : "Everything here is on", symbol: filter == .on ? "circle.dashed" : "checkmark.seal").padding(.top, 40) }
+                ForEach(shown) { f in
                     HStack(spacing: 12) {
                         Button { open(f.id) } label: {
                             HStack(spacing: 12) {
@@ -151,14 +184,18 @@ struct FeatureList: View {
                                 }
                                 Spacer(minLength: 0)
                             }.contentShape(.rect)
-                        }.buttonStyle(.plain)
+                        }.buttonStyle(.pressable)
                         FeatureToggle(feature: f)
                         Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
                     }
                     .padding(.horizontal, 14).padding(.vertical, 12)
                     .glassCard(radius: GlassStyle.card, interactive: true)
+                    .hoverLift(1.006)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
-            }.padding(20).frame(maxWidth: 900).frame(maxWidth: .infinity)
+            }
+            .springAnimation(value: filter)
+            .padding(20).frame(maxWidth: 900).frame(maxWidth: .infinity)
         }
         .navigationTitle(title)
     }
@@ -207,7 +244,13 @@ struct FeaturePage: View {
             }.padding(24).frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
         }
         .navigationTitle(feature.info.title)
-        .toolbar { ToolbarItem(placement: .navigation) { Button("Back", systemImage: "chevron.left", action: back) } }
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button(action: back) { Label(feature.info.category.rawValue, systemImage: "chevron.left") }
+                    .labelStyle(.titleAndIcon).help("Back to \(feature.info.category.rawValue)").keyboardShortcut("[", modifiers: .command)
+            }
+        }
+        .springAnimation(value: feature.isRunning)
     }
 }
 

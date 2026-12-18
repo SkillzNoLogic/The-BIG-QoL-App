@@ -142,7 +142,13 @@ struct GeneralView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                SettingsGroup("Startup") { SettingsRow("Open at login") { Toggle("Open at login", isOn: bind(login, \.isOn)).toggleStyle(.switch) } }
+                AppearanceSection()
+                SettingsGroup("Startup") {
+                    SettingsRow("Open at login") { Toggle("Open at login", isOn: bind(login, \.isOn)).toggleStyle(.switch) }
+                    SettingsRow("Setup", detail: "Walks through starting sets, features, the look and permissions again. Nothing is turned off unless you untick it.") {
+                        Button("Run Setup Again…") { Settings.defaults.set(false, forKey: "app.onboarded") }.glassButtonStyle()
+                    }
+                }
                 SettingsGroup("Automation", footer: "Destructive actions never run from links. Example: qol://run/stay-awake.toggle") {
                     SettingsRow("URL scheme", detail: "Run any action from Shortcuts, scripts or Stream Deck") { Text("qol://run/<action>").textSelection(.enabled).monospaced() }
                 }
@@ -161,56 +167,6 @@ struct GeneralView: View {
     }
 }
 
-struct OnboardingView: View {
-    let done: () -> Void
-    @ObservedObject private var registry = FeatureRegistry.shared
-    @State private var chosen: Set<String> = []
-    private let starters = ["notch", "launcher", "file-shelf", "scroll-reverser", "window-snap", "red-quits", "window-switcher", "dock-previews", "clipboard",
-                            "instant-screenshots", "app-volume", "stay-awake", "display-control", "dmg-cleaner", "system-stats"]
-    var body: some View {
-        VStack(spacing: 18) {
-            VStack(spacing: 6) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 88, height: 88).shadow(color: .black.opacity(0.25), radius: 12, y: 6)
-                Text("Pick what you want to start with").font(.largeTitle.bold())
-                Text("\(registry.features.count) features are built in. Everything else stays off until you turn it on.").foregroundStyle(.secondary)
-            }.padding(.top, 36)
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 10)], spacing: 10) {
-                    ForEach(starters.compactMap(registry.feature)) { f in
-                        let on = chosen.contains(f.id)
-                        Button { if on { chosen.remove(f.id) } else { chosen.insert(f.id) } } label: {
-                            HStack(alignment: .top, spacing: 10) {
-                                IconTile(f.info.icon, color: f.info.category.color, size: 34)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(f.info.title).fontWeight(.medium)
-                                    Text(f.info.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
-                                }
-                                Spacer(minLength: 0)
-                                Image(systemName: on ? "checkmark.circle.fill" : "circle").foregroundStyle(on ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
-                            }
-                            .padding(14).contentShape(.rect)
-                            .glassCard(radius: GlassStyle.card, tint: on ? f.info.category.color.opacity(0.45) : nil, interactive: true)
-                        }
-                        .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
-                    }
-                }.padding(.horizontal, 28)
-            }
-            HStack {
-                Text("Next, a short walkthrough sets up the permissions they need.").font(.callout).foregroundStyle(.secondary)
-                Spacer()
-                Button("Start") {
-                    for id in starters { if let f = registry.feature(id), registry.isEnabled(f) != chosen.contains(id) { registry.setEnabled(f, chosen.contains(id)) } }
-                    let needed = Permissions.shared.needed(by: registry.features.filter(registry.isEnabled))
-                    done()
-                    if needed.contains(where: { !Permissions.shared.isGranted($0) }) { Navigation.shared.setup = true }
-                }.keyboardShortcut(.defaultAction).controlSize(.extraLarge).glassButtonStyle(prominent: true)
-            }.padding(.horizontal, 28).padding(.bottom, 24)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { AmbientBackground() }
-        .onAppear { chosen = Set(registry.features.filter(registry.isEnabled).map(\.id)).intersection(starters) }
-    }
-}
 
 struct UpdatesSection: View {
     @ObservedObject private var u = Updater.shared
@@ -248,6 +204,18 @@ struct UpdatesSection: View {
         case .downloading(let p): ProgressView(value: p).frame(width: 120)
         case .installing: Text("Installing…").foregroundStyle(.secondary)
         case .failed(let m): Text(m).foregroundStyle(.orange).lineLimit(2).frame(maxWidth: 260, alignment: .trailing)
+        }
+    }
+}
+
+struct AppearanceSection: View {
+    @ObservedObject private var c = AppearanceController.shared
+    var body: some View {
+        SettingsGroup("Appearance", footer: "Changes fade over smoothly. Automatic follows your Mac's setting.") {
+            SettingsRow("Look") {
+                GlassTabs(selection: Binding(get: { c.mode }, set: { c.set($0) }),
+                          items: AppearanceMode.allCases.map { ($0, $0.title, $0.symbol) })
+            }
         }
     }
 }
