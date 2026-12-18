@@ -8,13 +8,13 @@ public struct SettingsGroup<Content: View>: View {
         self.title = title; self.footer = footer; self.content = content()
     }
     public var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let title { Text(title).font(.headline) }
-            VStack(alignment: .leading, spacing: 10) { content }
+        VStack(alignment: .leading, spacing: 8) {
+            if let title { Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.leading, 6) }
+            VStack(alignment: .leading, spacing: 12) { content }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 10))
-            if let footer { Text(footer).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                .padding(.horizontal, 16).padding(.vertical, 14)
+                .glassCard(radius: GlassStyle.card)
+            if let footer { Text(footer).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 6) }
         }
     }
 }
@@ -112,8 +112,9 @@ public extension NSScreen {
         if presenter?(text, icon) == true { return }
         panel?.orderOut(nil); work?.cancel()
         let p = FloatingPanel(size: CGSize(width: 420, height: 60), level: .statusBar, clickThrough: true) {
-            Label(text, systemImage: icon).lineLimit(2).padding(.horizontal, 18).padding(.vertical, 10)
-                .background(.regularMaterial, in: .capsule).frame(maxWidth: .infinity, maxHeight: .infinity)
+            Label(text, systemImage: icon).font(.callout.weight(.medium)).lineLimit(2).padding(.horizontal, 18).padding(.vertical, 11)
+                .glassSurface(Capsule()).shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         if let f = NSScreen.underMouse?.visibleFrame { p.setFrameOrigin(CGPoint(x: f.midX - 210, y: f.minY + 60)) }
         p.orderFrontRegardless(); panel = p

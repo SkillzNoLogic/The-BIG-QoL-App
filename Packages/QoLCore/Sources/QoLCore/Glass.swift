@@ -1,0 +1,99 @@
+import SwiftUI
+import AppKit
+
+// One design language for the whole app: Liquid Glass on macOS 26 and later, frosted material on macOS 15.
+// Use these instead of hand-made backgrounds so every window, panel and page looks the same.
+
+public enum GlassStyle {
+    /// Corner radii used across the app (continuous corners).
+    public static let card: CGFloat = 18
+    public static let panel: CGFloat = 26
+    public static let control: CGFloat = 12
+}
+
+public extension View {
+    /// A glass surface in `shape`. `tint` colours the glass lightly; `interactive` makes it react to the pointer on macOS 26+.
+    @ViewBuilder func glassSurface<S: Shape>(_ shape: S, tint: Color? = nil, interactive: Bool = false) -> some View {
+        if #available(macOS 26, *) {
+            self.glassEffect(Glass.regular.tint(tint).interactive(interactive), in: shape)
+        } else {
+            self.background {
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    if let tint { shape.fill(tint.opacity(0.18)) }
+                    shape.stroke(.white.opacity(0.14), lineWidth: 0.6)
+                }
+            }
+        }
+    }
+    /// Rounded-rectangle glass with the standard card radius.
+    func glassCard(radius: CGFloat = GlassStyle.card, tint: Color? = nil, interactive: Bool = false) -> some View {
+        glassSurface(RoundedRectangle(cornerRadius: radius, style: .continuous), tint: tint, interactive: interactive)
+    }
+    /// Glass buttons: `.glass` / `.glassProminent` on macOS 26+, bordered styles before.
+    @ViewBuilder func glassButtonStyle(prominent: Bool = false) -> some View {
+        if #available(macOS 26, *) {
+            if prominent { self.buttonStyle(.glassProminent) } else { self.buttonStyle(.glass) }
+        } else {
+            if prominent { self.buttonStyle(.borderedProminent) } else { self.buttonStyle(.bordered) }
+        }
+    }
+    /// Lets glass shapes inside blend and morph together on macOS 26+.
+    @ViewBuilder func glassGroup(spacing: CGFloat = 12) -> some View {
+        if #available(macOS 26, *) { GlassEffectContainer(spacing: spacing) { self } } else { self }
+    }
+}
+
+/// The chrome for floating panels (launcher, switchers, HUDs, pop-ups): glass, generous corners, soft shadow.
+public struct GlassPanel<Content: View>: View {
+    let radius: CGFloat, padding: CGFloat, tint: Color?, content: Content
+    public init(radius: CGFloat = GlassStyle.panel, padding: CGFloat = 14, tint: Color? = nil, @ViewBuilder content: () -> Content) {
+        self.radius = radius; self.padding = padding; self.tint = tint; self.content = content()
+    }
+    public var body: some View {
+        content
+            .padding(padding)
+            .glassCard(radius: radius, tint: tint)
+            .shadow(color: .black.opacity(0.22), radius: 24, y: 10)
+    }
+}
+
+/// A coloured rounded square with a white SF Symbol, like the icons in System Settings.
+public struct IconTile: View {
+    let symbol: String, color: Color, size: CGFloat
+    public init(_ symbol: String, color: Color, size: CGFloat = 28) { self.symbol = symbol; self.color = color; self.size = size }
+    public var body: some View {
+        RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+            .fill(LinearGradient(colors: [color.mix(with: .white, by: 0.18), color.mix(with: .black, by: 0.12)], startPoint: .top, endPoint: .bottom))
+            .overlay(RoundedRectangle(cornerRadius: size * 0.27, style: .continuous).strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
+            .overlay { Image(systemName: symbol).font(.system(size: size * 0.5, weight: .semibold)).foregroundStyle(.white).symbolRenderingMode(.hierarchical) }
+            .frame(width: size, height: size)
+            .shadow(color: color.opacity(0.35), radius: size * 0.12, y: size * 0.05)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A soft, slowly drifting colour field for window backgrounds, so glass has something to refract.
+public struct AmbientBackground: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let colors: [Color]
+    public init(colors: [Color] = [.indigo, .blue, .purple, .teal]) { self.colors = colors }
+    public var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 15, paused: reduceMotion)) { t in
+            let s = reduceMotion ? 0 : t.date.timeIntervalSinceReferenceDate / 9
+            Canvas { ctx, size in
+                ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(scheme == .dark ? Color(white: 0.07) : Color(white: 0.96)))
+                for (i, c) in colors.enumerated() {
+                    let a = s + Double(i) * 1.7
+                    let p = CGPoint(x: size.width * (0.5 + 0.38 * cos(a * 0.9 + Double(i))), y: size.height * (0.5 + 0.38 * sin(a * 0.7 + Double(i) * 2)))
+                    let r = max(size.width, size.height) * 0.55
+                    ctx.fill(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)),
+                             with: .radialGradient(Gradient(colors: [c.opacity(scheme == .dark ? 0.32 : 0.22), c.opacity(0)]), center: p, startRadius: 0, endRadius: r))
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
+    }
+}

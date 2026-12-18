@@ -16,6 +16,23 @@ public enum FeatureCategory: String, CaseIterable, Identifiable, Sendable {
     case system = "System"
 
     public var id: String { rawValue }
+    /// Tile colour for this area, in the spirit of System Settings.
+    public var color: Color {
+        switch self {
+        case .input: .blue
+        case .audio: .pink
+        case .capture: .orange
+        case .windows: .indigo
+        case .displays: .cyan
+        case .notch: Color(white: 0.25)
+        case .launcher: .purple
+        case .productivity: .green
+        case .ai: .mint
+        case .integrations: .teal
+        case .cleanup: .red
+        case .system: .gray
+        }
+    }
     public var icon: String {
         switch self {
         case .input: "hand.draw"
