@@ -10,7 +10,13 @@ final class NotchDisplay: ObservableObject {
     unowned let feature: NotchFeature
     @Published var layout: NotchLayout
     @Published private(set) var phase = NotchPhase.closed
-    @Published var tab = homeTab
+    @Published var tab = homeTab {
+        didSet { if tab != oldValue { tabStep = (tabIDs.firstIndex(of: tab) ?? 0) < (tabIDs.firstIndex(of: oldValue) ?? 0) ? -1 : 1 } }
+    }
+    /// Which way the last tab change went (-1 to the left, 1 to the right), so pages slide in from that side.
+    private(set) var tabStep = 1
+    /// The spring of the last open or close, so the shape morphs at the speed the user chose.
+    private(set) var phaseAnimation: Animation?
     @Published var editing = false
     @Published var dropTargeted = false
     /// Folder on Home that is open right now.
@@ -24,7 +30,8 @@ final class NotchDisplay: ObservableObject {
     func handle(_ e: NotchMachine.Event) -> [NotchMachine.Effect] {
         let fx = machine.handle(e, feature.machineConfig)
         if machine.phase != phase {
-            withAnimation(Motion.phase(opening: machine.phase > phase, speed: feature.speed)) { phase = machine.phase }
+            phaseAnimation = Motion.phase(opening: machine.phase > phase, speed: feature.speed)
+            withAnimation(phaseAnimation) { phase = machine.phase }
             if phase != .expanded, editing { editing = false }
             if phase != .expanded, openFolder != nil { openFolder = nil }
         }
@@ -123,8 +130,11 @@ final class NotchDisplay: ObservableObject {
     }
 }
 
-enum Motion {
+/// The notch's own timing on top of the app's `Motion`.
+extension Motion {
     @MainActor static var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    /// Opening springs a little past the open shape and settles; closing tucks away without overshoot.
+    /// Reduce Motion gets a short fade.
     @MainActor static func phase(opening: Bool, speed: Double = 1) -> Animation {
         if reduced { return .easeOut(duration: 0.12) }
         let r = response(opening: opening, speed: speed)
@@ -134,7 +144,10 @@ enum Motion {
     static func response(opening: Bool, speed: Double) -> Double {
         (opening ? 0.40 : 0.34) / speed.clamped(0.25...4)
     }
+    /// Content inside the notch: tabs, folders, edit mode.
     @MainActor static var content: Animation { reduced ? .easeOut(duration: 0.12) : .spring(response: 0.36, dampingFraction: 0.84) }
+    /// Delay before the `index`th tile of a grid appears, capped so big grids still arrive quickly.
+    static func stagger(_ index: Int) -> Double { Double(min(index, 8)) * 0.025 }
 }
 
 /// Colour around the notch, driven by the Fringe feature.

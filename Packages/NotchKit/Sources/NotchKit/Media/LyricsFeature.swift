@@ -135,7 +135,7 @@ private struct LyricsSettings: View {
     @ObservedObject private var reg = FeatureRegistry.shared
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            if NowPlayingFeature.shared == nil { Label("Turn on Now Playing to use lyrics.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+            if NowPlayingFeature.shared == nil { StatusStrip("Turn on Now Playing to use lyrics.", symbol: "exclamationmark.triangle", color: .orange) }
             SettingsGroup("Under the notch") {
                 SwitchRow("Show the current line under the notch", isOn: $f.inNotch)
                 if f.inNotch {
@@ -188,6 +188,9 @@ struct LyricsPage: View {
                         Button { f.jump(to: l) } label: {
                             Text(l.text.isEmpty ? "♪" : l.text).font(.system(size: f.pageSize, weight: .bold)).multilineTextAlignment(f.alignment.text)
                                 .foregroundStyle(i == f.current ? Ink.primary : i < (f.current ?? -1) ? Color.white.opacity(0.25) : Color.white.opacity(0.42))
+                                // The sung line comes forward as the list slides up; the others recede.
+                                .scaleEffect(i == f.current || Motion.reduced ? 1 : 0.94, anchor: f.alignment == .center ? .center : .leading)
+                                .blur(radius: i == f.current || Motion.reduced ? 0 : 0.5)
                                 .frame(maxWidth: .infinity, alignment: f.alignment.frame).contentShape(.rect)
                         }.buttonStyle(.plain).allowsHitTesting(f.tapSeeks).id(i)
                     }
@@ -200,7 +203,7 @@ struct LyricsPage: View {
             .overlay(alignment: .trailing) {
                 VStack(spacing: 4) {
                     GlyphButton("plus", "Show lines earlier", size: 22) { f.nudge(0.2) }
-                    Text(String(format: "%+.1f", f.offset)).font(.system(size: 10, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(Ink.secondary)
+                    Text(String(format: "%+.1f", f.offset)).font(.system(size: 10, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(Ink.secondary).counting(f.offset)
                     GlyphButton("minus", "Show lines later", size: 22) { f.nudge(-0.2) }
                 }
             }

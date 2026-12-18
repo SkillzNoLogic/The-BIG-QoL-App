@@ -211,14 +211,16 @@ struct MeetingPage: View {
                     if let n = next, n.join != nil { Button("Join “\(n.title)” \(n.start.relativeShort())") { f.joinNext() }.buttonStyle(PillButtonStyle(tint: Ink.green, prominent: true)) }
                 }
             }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity).springAnimation(value: f.call == nil)
     }
     private func big(_ icon: String, _ label: String, _ bg: Color?, _ fg: Color, _ a: @escaping () -> Void) -> some View {
         Button(action: a) {
             VStack(spacing: 7) {
-                Image(systemName: icon).font(.system(size: 20, weight: .semibold)).foregroundStyle(fg).frame(width: 56, height: 56).notchGlass(Circle(), tint: bg?.opacity(0.95), interactive: true)
-                Text(label).font(.system(size: 11, weight: .medium)).foregroundStyle(Ink.secondary)
+                Image(systemName: icon).font(.system(size: 20, weight: .semibold)).foregroundStyle(fg)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 56, height: 56).notchGlass(Circle(), tint: bg?.opacity(0.95), interactive: true)
+                Text(label).font(.system(size: 11, weight: .medium)).foregroundStyle(Ink.secondary).contentTransition(.opacity)
             }
-        }.buttonStyle(PressStyle()).accessibilityLabel(label)
+        }.buttonStyle(PressStyle()).hoverLift(1.05).springAnimation(value: icon, Motion.snappy).accessibilityLabel(label)
     }
 }

@@ -94,7 +94,7 @@ final class BatteryLiveFeature: Feature {
         return LiveActivity(id: "battery", kind: .battery, title: title, subtitle: left, leadingWidth: 88, trailingWidth: 66, tint: tint) {
             Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize().frame(maxWidth: .infinity, alignment: .leading)
         } trailing: {
-            HStack(spacing: 6) { Text("\(p.level)%").monospacedDigit().foregroundStyle(tint).fixedSize(); BatteryGlyph(level: p.level, tint: tint, bolt: p.plugged) }
+            HStack(spacing: 6) { Text("\(p.level)%").monospacedDigit().foregroundStyle(tint).fixedSize().counting(p.level); BatteryGlyph(level: p.level, tint: tint, bolt: p.plugged) }
         }
     }
     override var settingsView: AnyView? {
@@ -107,6 +107,7 @@ final class BatteryLiveFeature: Feature {
                     SwitchRow("Running low", isOn: bind(f, \.onLow))
                     if f.onLow { SliderRow("Warn at", value: bind(f, \.lowLevel), in: 5...50) { "\(Int($0))%" } }
                 }
+                .springAnimation(value: f.onLow)
                 SettingsGroup("Appearance") {
                     SliderRow("Stay for", value: bind(f, \.seconds), in: 2...10) { "\(Int($0)) s" }
                     AccentRow("Colour while charging", selection: bind(f, \.color), automatic: Ink.green, automaticHelp: "Green")
@@ -128,6 +129,7 @@ struct BatteryGlyph: View {
             Capsule().fill(.white.opacity(0.4)).frame(width: 1.5, height: 4.5)
         }
         .onAppear { withAnimation(Motion.reduced ? nil : .spring(response: 0.9, dampingFraction: 0.8)) { shown = Double(level) / 100 } }
+        .onChange(of: level) { withAnimation(Motion.reduced ? nil : Motion.spring) { shown = Double(level) / 100 } }
         .accessibilityHidden(true)
     }
 }

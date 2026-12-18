@@ -10,6 +10,8 @@ struct HomeGrid: View {
     @State private var dragged: String?
     @State private var offset = CGSize.zero
     @State private var grabbed = CGPoint.zero
+    /// False for the first frame, so the tiles can arrive one after another when the notch opens.
+    @State private var appeared = false
 
     var body: some View {
         let tiles = display.visibleTiles, all = display.homeEntries, folder = display.folderMembers != nil
@@ -22,8 +24,9 @@ struct HomeGrid: View {
             } else {
                 GeometryReader { g in grid(tiles, all, folder, g.size.width) }
             }
-            if display.editing && !folder { tray(all) }
+            if display.editing && !folder { tray(all).transition(.move(edge: .bottom).combined(with: .opacity)) }
         }
+        .onAppear { appeared = true }
     }
 
     private var folderHeader: some View {
@@ -50,10 +53,16 @@ struct HomeGrid: View {
                 ForEach(Array(tiles.enumerated()), id: \.element.id) { i, w in
                     let f = frames[i], lifted = dragged == w.id
                     tile(w, inFolder: inFolder, others: all.filter { $0.id != w.id })
+                        .hoverLift(display.editing || lifted ? 1 : 1.02)
+                        .opacity(appeared ? 1 : 0)
+                        .scaleEffect(appeared || Motion.reduced ? 1 : 0.9, anchor: .top)
+                        .offset(y: appeared || Motion.reduced ? 0 : -6)
+                        .animation(Motion.reduced ? .easeOut(duration: 0.12) : Motion.content.delay(0.04 + Motion.stagger(i)), value: appeared)
                         .frame(width: f.width, height: f.height)
                         .scaleEffect(lifted ? 1.04 : 1).shadow(color: .black.opacity(lifted ? 0.6 : 0), radius: 12)
                         .offset(x: lifted ? grabbed.x + offset.width : f.minX, y: lifted ? grabbed.y + offset.height : f.minY)
                         .zIndex(lifted ? 1 : 0)
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
                         .gesture(reorder(w.id, i, frames, tiles.map(\.id), available), isEnabled: display.editing && !inFolder)
                         .accessibilityActions {
                             if display.editing && !inFolder {
@@ -66,7 +75,7 @@ struct HomeGrid: View {
             }
             .frame(width: width, height: height, alignment: .topLeading)
             // Tiles are separate glass that melts together only while one is dragged over another.
-            .notchGlassGroup(spacing: NotchLayout.gap / 2)
+            .glassGroup(spacing: NotchLayout.gap / 2)
             .animation(Motion.content, value: tiles.map(\.id))
         }
         .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
@@ -80,14 +89,15 @@ struct HomeGrid: View {
             .padding(12)
             .clipShape(.rect(cornerRadius: 16, style: .continuous))
             .notchCard(16)
-            .overlay { if display.editing { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.28), style: StrokeStyle(lineWidth: 1, dash: [4, 3])) } }
+            .overlay { if display.editing { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.28), style: StrokeStyle(lineWidth: 1, dash: [4, 3])).transition(.opacity) } }
             .overlay(alignment: .topTrailing) {
                 if display.editing {
                     Button {
                         withAnimation(Motion.content) { if inFolder { feature.unstack(w.id) } else { display.editHome { _ = $0.hidden.insert(w.id) } } }
                     } label: {
                         Image(systemName: inFolder ? "arrow.up.forward" : "minus").font(.system(size: 10, weight: .black)).foregroundStyle(.black).frame(width: 18, height: 18).notchGlass(Circle(), tint: .white.opacity(0.9), interactive: true)
-                    }.buttonStyle(PressStyle()).padding(6).accessibilityLabel(inFolder ? "Take \(w.title) out of the folder" : "Hide \(w.title)")
+                    }.buttonStyle(PressStyle()).padding(6).transition(.scale(scale: 0.5).combined(with: .opacity))
+                        .accessibilityLabel(inFolder ? "Take \(w.title) out of the folder" : "Hide \(w.title)")
                 }
             }
             .contentShape(.rect)
@@ -123,8 +133,9 @@ struct HomeGrid: View {
                 ForEach(hidden) { w in
                     Button { withAnimation(Motion.content) { display.editHome { _ = $0.hidden.remove(w.id) } } } label: { Label(w.title, systemImage: "plus") }
                         .buttonStyle(PillButtonStyle()).accessibilityLabel("Show \(w.title)")
+                        .transition(.scale(scale: 0.8).combined(with: .opacity))
                 }
-            }.frame(minHeight: 36)
+            }.frame(minHeight: 36).animation(Motion.content, value: hidden.map(\.id))
         }.scrollIndicators(.never).frame(height: 36)
     }
 }

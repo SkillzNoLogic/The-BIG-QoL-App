@@ -89,6 +89,7 @@ private struct MirrorSettings: View {
                 if f.ringLight { SliderRow("Warmth", value: $f.ringWarmth, in: 0...1) { $0 < 0.05 ? "White" : "\(Int($0 * 100))%" } }
                 SwitchRow("Thirds grid", detail: "Helps to keep your eyes on the upper line.", isOn: $f.grid)
             }
+            .springAnimation(value: f.ringLight)
             SettingsGroup("Home widget", footer: "The camera light comes on whenever the camera runs.") {
                 SwitchRow("Start the camera without a click", isOn: $f.tileAuto)
             }
@@ -100,8 +101,10 @@ struct MirrorTile: View {
     @ObservedObject var f: CameraMirrorFeature
     @State private var on = false
     var body: some View {
-        if on || f.tileAuto { MirrorView(f: f, large: false).padding(-12).onTapGesture { on = false } }
-        else { Button { on = true } label: { VStack(spacing: 8) { Image(systemName: "person.crop.square").font(.system(size: 28)).foregroundStyle(Ink.secondary); Text("Mirror").notchTitle() }.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(.rect) }.buttonStyle(PressStyle()).accessibilityLabel("Turn on mirror") }
+        Group {
+            if on || f.tileAuto { MirrorView(f: f, large: false).padding(-12).onTapGesture { Motion.animate { on = false } }.transition(.opacity) }
+            else { Button { Motion.animate { on = true } } label: { VStack(spacing: 8) { Image(systemName: "person.crop.square").font(.system(size: 28)).foregroundStyle(Ink.secondary); Text("Mirror").notchTitle() }.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(.rect) }.buttonStyle(PressStyle()).accessibilityLabel("Turn on mirror").transition(.opacity) }
+        }
     }
 }
 struct MirrorView: View {
@@ -118,6 +121,7 @@ struct MirrorView: View {
             }
         }
         .padding(ring ? 12 : 0)
+        .springAnimation(value: f.shape).springAnimation(value: ring)
         .background { if ring { if f.shape == .circle { Circle().fill(CameraMirrorFeature.ring(f.ringWarmth)).aspectRatio(1, contentMode: .fit) } else { RoundedRectangle(cornerRadius: radius + 12, style: .continuous).fill(CameraMirrorFeature.ring(f.ringWarmth)) } } }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .bottomTrailing) { if large { GlyphButton("arrow.left.and.right", f.mirrored ? "Show as others see you" : "Show as a mirror") { f.mirrored.toggle() }.padding(8) } }
@@ -254,7 +258,8 @@ struct PrompterEditor: View {
         VStack(spacing: 10) {
             NotchTextEditor(text: $f.text, prompt: "Paste or type your script here")
             HStack(spacing: 8) {
-                Text("\(f.text.split(whereSeparator: \.isWhitespace).count) words").notchCaption()
+                let words = f.text.split(whereSeparator: \.isWhitespace).count
+                Text("\(words) words").notchCaption().counting(words)
                 Spacer()
                 Image(systemName: "tortoise.fill").font(.system(size: 11)).foregroundStyle(Ink.tertiary)
                 LevelBar(value: (f.speed - 5) / 145, height: 4, label: "Speed") { v, _ in f.setSpeed(5 + v * 145) }.frame(width: 120)
@@ -300,7 +305,9 @@ struct PrompterView: View {
                 GlyphButton(f.clock.running || (over && f.pauseOnHover) ? "playpause.fill" : "play.fill", "Play or pause", size: 32) { f.buttonToggle() }
                 GlyphButton("plus", "Faster") { f.setSpeed(f.speed + 5) }
                 GlyphButton("xmark", "Close") { f.hide() }
-            }.padding(6).notchGlass(Capsule()).notchGlassGroup(spacing: 4).padding(.bottom, 8).opacity(over || !f.clock.running ? 1 : 0)
+            }.padding(6).notchGlass(Capsule()).glassGroup(spacing: 4).padding(.bottom, 8)
+            .opacity(over || !f.clock.running ? 1 : 0).offset(y: over || !f.clock.running || Motion.reduced ? 0 : 8)
+            .springAnimation(value: over || !f.clock.running)
         }
         .onHover { over = $0; f.hover($0) }.environment(\.colorScheme, .dark)
     }

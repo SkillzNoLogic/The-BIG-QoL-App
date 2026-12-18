@@ -9,11 +9,13 @@ struct FileThumb: View {
     @State private var image: NSImage?
     var body: some View {
         Group {
-            if let image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).clipShape(.rect(cornerRadius: 5, style: .continuous)) }
-            else if let url { Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().aspectRatio(contentMode: .fit) }
+            if let image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).clipShape(.rect(cornerRadius: 5, style: .continuous)).transition(.opacity) }
+            else if let url { Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().aspectRatio(contentMode: .fit).transition(.opacity) }
             else { Image(systemName: "externaldrive.badge.xmark").font(.system(size: size * 0.4)).foregroundStyle(Ink.tertiary) }
         }
         .frame(width: size, height: size)
+        // The preview fades in over the file icon when Quick Look has made it.
+        .springAnimation(value: image != nil, Motion.gentle)
         .task(id: url) {
             image = nil
             guard let url else { return }
@@ -34,16 +36,18 @@ struct ShelfTile: View {
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("Shelf").notchTitle(); Text("\(store.items.count)").notchCaption(); Spacer()
+                    Text("Shelf").notchTitle(); Text("\(store.items.count)").notchCaption().counting(store.items.count); Spacer()
                     GlyphButton("dot.radiowaves.left.and.right", "AirDrop all", size: 22) { f.airDrop(store.items) }
                     GlyphButton("arrow.up.right", "Open shelf", size: 22) { NotchFeature.show(tab: "file-shelf.page") }
                 }
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
                         ForEach(f.sortedItems) { i in
-                            ShelfDragArea(f: f, items: [i]) { FileThumb(url: store.urls[i.id], size: 52) }.help(i.name)
+                            ShelfDragArea(f: f, items: [i]) { FileThumb(url: store.urls[i.id], size: 52).hoverLift(1.06) }.help(i.name)
+                                .transition(.scale(scale: 0.6).combined(with: .opacity))
                         }
                     }
+                    .springAnimation(value: f.sortedItems.map(\.id))
                 }.scrollIndicators(.never)
                 Spacer(minLength: 0)
             }
@@ -63,8 +67,9 @@ struct ShelfPage: View {
             } else {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: f.thumbSize.cell, maximum: f.thumbSize.cell + 22), spacing: 8)], spacing: 8) {
-                        ForEach(f.sortedItems) { cell($0) }
-                    }.notchGlassGroup(spacing: 4)
+                        ForEach(f.sortedItems) { cell($0).transition(.scale(scale: 0.7).combined(with: .opacity)) }
+                    }.glassGroup(spacing: 4)
+                    .springAnimation(value: f.sortedItems.map(\.id))
                 }.scrollIndicators(.never).frame(maxHeight: .infinity)
                 bar
             }
@@ -82,6 +87,8 @@ struct ShelfPage: View {
             .frame(maxWidth: .infinity).padding(7)
             .notchCard(12, tint: on ? Ink.blue.opacity(0.45) : nil)
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(on ? Ink.blue.opacity(0.8) : .clear, lineWidth: 1.5))
+            .springAnimation(value: on, Motion.snappy)
+            .hoverLift(1.03)
         }
         .help(f.showNames ? "" : i.name)
         .accessibilityElement(children: .ignore).accessibilityLabel(i.name).accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
@@ -93,8 +100,8 @@ struct ShelfPage: View {
     private var bar: some View {
         let t = store.target, n = store.selection.count
         return HStack(spacing: 6) {
-            Text(n > 0 ? "\(n) selected" : "\(store.items.count) item\(store.items.count == 1 ? "" : "s")").notchCaption()
-            if n > 0 { Button("Deselect") { store.selection = [] }.buttonStyle(PillButtonStyle(tint: Ink.blue)) }
+            Text(n > 0 ? "\(n) selected" : "\(store.items.count) item\(store.items.count == 1 ? "" : "s")").notchCaption().counting(n > 0 ? n : store.items.count)
+            if n > 0 { Button("Deselect") { store.selection = [] }.buttonStyle(PillButtonStyle(tint: Ink.blue)).transition(.scale(scale: 0.8, anchor: .leading).combined(with: .opacity)) }
             Spacer()
             GlyphButton("eye", "Quick Look") { f.quickLook(t) }
             GlyphButton("doc.on.doc", "Copy") { f.copy(t) }
@@ -106,7 +113,7 @@ struct ShelfPage: View {
             ShareButton(urls: store.urls(t))
             GlyphButton("folder", "Show in Finder") { f.reveal(t) }
             GlyphButton("trash", n > 0 ? "Remove from shelf" : "Clear shelf", tint: Ink.red) { n > 0 ? store.remove(store.selection) : f.clear() }
-        }.frame(height: 28).notchGlassGroup(spacing: 3)
+        }.frame(height: 28).glassGroup(spacing: 3).springAnimation(value: n > 0, Motion.snappy)
     }
 }
 
@@ -255,11 +262,14 @@ struct PinnedChip: View {
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: targeted ? "folder.fill.badge.plus" : "folder.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(targeted ? Ink.blue : Ink.secondary)
+                .contentTransition(.symbolEffect(.replace))
             if !compact || f.pinned.count < 3 { Text(folder.name).font(.system(size: 11, weight: .medium)).lineLimit(1).frame(maxWidth: 110) }
         }
         .padding(.horizontal, 9).frame(height: 26)
         .notchGlass(Capsule(), tint: targeted ? Ink.blue.opacity(0.45) : nil)
         .overlay(Capsule().strokeBorder(targeted ? Ink.blue.opacity(0.9) : .clear, lineWidth: 1.2))
+        .scaleEffect(targeted && !Motion.reduced ? 1.06 : 1)
+        .springAnimation(value: targeted, Motion.snappy)
         .overlay(FolderDropHost(f: f, folder: folder, items: items, targeted: $targeted))
         .help("\(folder.name) – drop files to copy them here, click to open")
         .accessibilityElement(children: .ignore).accessibilityLabel("Pinned folder \(folder.name)").accessibilityAddTraits(.isButton)

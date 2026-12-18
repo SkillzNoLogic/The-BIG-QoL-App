@@ -222,23 +222,25 @@ private struct FloatingPlayerSettings: View {
     @ObservedObject private var reg = FeatureRegistry.shared
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            if NowPlayingFeature.shared == nil { Label("Turn on Now Playing to use the floating player.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
-            SettingsGroup("Appearance") {
-                SwitchRow("Translucent background", isOn: $f.translucent)
-                SliderRow("Window opacity", value: Binding(get: { f.opacity }, set: f.setOpacity), in: 0.3...1) { "\(Int($0 * 100))%" }
-                SliderRow("Corner radius", value: $f.cornerRadius, in: 6...28) { "\(Int($0)) pt" }
-            }
+            if NowPlayingFeature.shared == nil { StatusStrip("Turn on Now Playing to use the floating player.", symbol: "exclamationmark.triangle", color: .orange) }
             SettingsGroup("Behaviour") {
-                SwitchRow("Open expanded", detail: "Expanded shows lyrics and Up Next.", isOn: Binding(get: { f.mode == .expanded }, set: { f.setMode($0 ? .expanded : .compact) }))
+                SettingsRow("Window") { Button(f.isOpen ? "Hide" : "Show", action: f.toggle).glassButtonStyle(prominent: !f.isOpen) }
+                SettingsRow("Opens", detail: "Expanded shows lyrics and Up Next.") {
+                    GlassTabs(selection: Binding(get: { f.mode }, set: { f.setMode($0) }), items: [(.compact, "Compact", nil), (.expanded, "Expanded", nil)]).fixedSize()
+                }
                 SwitchRow("Keep above other windows", isOn: Binding(get: { f.alwaysOnTop }, set: f.setAlwaysOnTop))
                 SwitchRow("Show on every desktop", detail: "Off keeps it on the desktop where it was opened.", isOn: Binding(get: { f.allSpaces }, set: f.setAllSpaces))
-                SettingsRow("Window") { Button(f.isOpen ? "Hide" : "Show", action: f.toggle) }
             }
             SettingsGroup("Content", footer: "Up Next asks Music through AppleScript. macOS asks once whether this app may control Music; it only reads the playlist and never changes playback.") {
                 SwitchRow("Current lyric line in the compact player", isOn: $f.compactLyric)
                 SwitchRow("Apple Music and Spotify buttons for the artist", isOn: $f.artistLinks)
                 SwitchRow("Volume slider", isOn: $f.showVolume)
                 SwitchRow("Reading the queue", detail: f.upNextAllowed ? "Allowed. Turn off to stop asking Music." : "Asked the first time Up Next is opened.", isOn: $f.upNextAllowed)
+            }
+            SettingsGroup("Appearance") {
+                SwitchRow("Translucent background", isOn: $f.translucent)
+                SliderRow("Window opacity", value: Binding(get: { f.opacity }, set: f.setOpacity), in: 0.3...1) { "\(Int($0 * 100))%" }
+                SliderRow("Corner radius", value: $f.cornerRadius, in: 6...28) { "\(Int($0)) pt" }
             }
         }
     }

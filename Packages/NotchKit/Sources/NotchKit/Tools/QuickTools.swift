@@ -82,24 +82,24 @@ struct NoteTile: View {
                 HStack(spacing: 5) { Image(systemName: "note.text").font(.system(size: 11, weight: .semibold)).foregroundStyle(QuickNoteFeature.colors[f.index]); Text("Note").notchTitle() }
                 Text(f.notes[f.index].isEmpty ? "Click to write" : f.notes[f.index]).font(.system(size: 11.5, design: f.font.design)).foregroundStyle(f.notes[f.index].isEmpty ? Ink.tertiary : Color.white.opacity(0.8)).lineLimit(f.tileLines.clamped(2...7)).multilineTextAlignment(.leading).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }.contentShape(.rect)
-        }.buttonStyle(.plain).accessibilityLabel(f.tileClick == .copy ? "Copy note" : "Open note")
+        }.buttonStyle(.pressable).accessibilityLabel(f.tileClick == .copy ? "Copy note" : "Open note")
     }
 }
 struct NotePage: View {
     @ObservedObject var f: QuickNoteFeature
     var body: some View {
         VStack(spacing: 8) {
-            NotchTextEditor(text: $f.notes[f.index], prompt: "Write something down", size: f.size, design: f.font.design).id(f.index)
+            NotchTextEditor(text: $f.notes[f.index], prompt: "Write something down", size: f.size, design: f.font.design).id(f.index).transition(.opacity)
             HStack(spacing: 8) {
                 ForEach(0..<QuickNoteFeature.count, id: \.self) { i in
-                    Button { f.current = i } label: { Circle().fill(QuickNoteFeature.colors[i].opacity(f.index == i ? 1 : 0.35)).frame(width: 13, height: 13).overlay(Circle().strokeBorder(.white, lineWidth: f.index == i ? 1.5 : 0).padding(-3)).frame(width: 22, height: 22).contentShape(.rect) }.buttonStyle(PressStyle()).accessibilityLabel("Note \(i + 1)").accessibilityAddTraits(f.index == i ? .isSelected : [])
+                    Button { Motion.animate { f.current = i } } label: { Circle().fill(QuickNoteFeature.colors[i].opacity(f.index == i ? 1 : 0.35)).frame(width: 13, height: 13).overlay(Circle().strokeBorder(.white, lineWidth: f.index == i ? 1.5 : 0).padding(-3)).scaleEffect(f.index == i ? 1.1 : 1).frame(width: 22, height: 22).contentShape(.rect) }.buttonStyle(PressStyle()).accessibilityLabel("Note \(i + 1)").accessibilityAddTraits(f.index == i ? .isSelected : [])
                 }
                 Spacer()
-                if f.wordCount { Text("\(f.notes[f.index].split(whereSeparator: \.isWhitespace).count) words").notchCaption() }
-                if f.cleared != nil { Button("Undo clear") { f.undo() }.buttonStyle(PillButtonStyle(tint: Ink.yellow)) }
+                if f.wordCount { let n = f.notes[f.index].split(whereSeparator: \.isWhitespace).count; Text("\(n) words").notchCaption().counting(n) }
+                if f.cleared != nil { Button("Undo clear") { f.undo() }.buttonStyle(PillButtonStyle(tint: Ink.yellow)).transition(.scale(scale: 0.8).combined(with: .opacity)) }
                 GlyphButton("doc.on.doc", "Copy note") { f.copy() }
                 GlyphButton("trash", "Clear note", tint: Ink.red) { f.clear() }
-            }.frame(height: 28)
+            }.frame(height: 28).springAnimation(value: f.cleared != nil, Motion.snappy)
         }
     }
 }
@@ -163,7 +163,42 @@ enum LaunchIconSize: String, Codable, CaseIterable, Identifiable {
 private struct LaunchSettings: View {
     @ObservedObject var f: QuickLaunchFeature
     @State private var link = ""
+    @State private var dragging: String?
     var body: some View {
+        SettingsGroup("Tiles", footer: "The notch shows the first \(QuickLaunchFeature.capacity(columns: f.columns, titles: f.titles)); a folder counts as one and opens on click. Drag to change the order.") {
+            if f.items.isEmpty { EmptyStateView("No tiles yet", message: "Add apps, files, folders or web addresses.", symbol: "square.grid.3x2").padding(-20) }
+            ForEach($f.items) { $i in
+                HStack {
+                    Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary).accessibilityHidden(true)
+                    LaunchIcon(item: i, size: 20); TextField("Title", text: $i.title).textFieldStyle(.plain)
+                    if let folder = f.folders.folder(containing: i.id.uuidString) { GlassBadge(folder.title, icon: "folder") }
+                    folderMenu(i)
+                    Button { if let n = f.items.firstIndex(where: { $0.id == i.id }), n > 0 { Motion.animate { f.items.swapAt(n, n - 1) } } } label: { Image(systemName: "chevron.up") }.accessibilityLabel("Move \(i.title) up")
+                    Button { Motion.animate { f.remove(i.id) } } label: { Image(systemName: "minus.circle") }.accessibilityLabel("Remove \(i.title)")
+                }
+                .buttonStyle(.borderless)
+                .reorderable(i.id.uuidString, dragging: $dragging) { from, to in
+                    guard let x = f.items.firstIndex(where: { $0.id.uuidString == from }), let y = f.items.firstIndex(where: { $0.id.uuidString == to }) else { return }
+                    f.items.move(fromOffsets: IndexSet(integer: x), toOffset: y > x ? y + 1 : y)
+                }
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            HStack { Button("Add apps or files…") { f.pick() }.glassButtonStyle(); TextField("Add a web address and press Return", text: $link).textFieldStyle(.roundedBorder).onSubmit { if let i = LaunchItem.link(link) { Motion.animate { f.items.append(i) }; link = "" } else { NSSound.beep() } } }
+        }
+        .springAnimation(value: f.items.map(\.id))
+        if !f.folders.isEmpty {
+            SettingsGroup("Folders") {
+                ForEach(f.folders.list) { folder in
+                    HStack {
+                        Image(systemName: "folder.fill").frame(width: 20).foregroundStyle(.secondary)
+                        TextField("Name", text: Binding(get: { folder.title }, set: { f.folders.rename(folder.id, $0) })).textFieldStyle(.plain)
+                        GlassBadge("\(f.members(folder.id).count) items")
+                        Button("Unstack") { Motion.animate { f.dissolve(folder.id) } }.buttonStyle(.borderless)
+                    }
+                    .transition(.scale(scale: 0.96).combined(with: .opacity))
+                }
+            }
+        }
         SettingsGroup("Appearance") {
             ChoiceRow("Icons", LaunchIconSize.allCases, selection: $f.iconSize) { $0.title }
             StepperRow("Icons in a row", value: $f.columns, in: 4...8)
@@ -172,38 +207,14 @@ private struct LaunchSettings: View {
         SettingsGroup("Behaviour") {
             SwitchRow("Close the notch after opening something", isOn: $f.closeAfter)
         }
-        SettingsGroup("Tiles", footer: "The notch shows the first \(QuickLaunchFeature.capacity(columns: f.columns, titles: f.titles)); a folder counts as one and opens on click.") {
-            ForEach($f.items) { $i in
-                HStack {
-                    LaunchIcon(item: i, size: 20); TextField("Title", text: $i.title).textFieldStyle(.plain)
-                    if let folder = f.folders.folder(containing: i.id.uuidString) { Text(folder.title).font(.caption).foregroundStyle(.secondary) }
-                    folderMenu(i)
-                    Button { if let n = f.items.firstIndex(where: { $0.id == i.id }), n > 0 { f.items.swapAt(n, n - 1) } } label: { Image(systemName: "chevron.up") }.accessibilityLabel("Move \(i.title) up")
-                    Button { f.remove(i.id) } label: { Image(systemName: "minus.circle") }.accessibilityLabel("Remove \(i.title)")
-                }.buttonStyle(.borderless)
-            }
-            HStack { Button("Add apps or files…") { f.pick() }.glassButtonStyle(); TextField("Add a web address and press Return", text: $link).textFieldStyle(.roundedBorder).onSubmit { if let i = LaunchItem.link(link) { f.items.append(i); link = "" } else { NSSound.beep() } } }
-        }
-        if !f.folders.isEmpty {
-            SettingsGroup("Folders") {
-                ForEach(f.folders.list) { folder in
-                    HStack {
-                        Image(systemName: "folder.fill").frame(width: 20).foregroundStyle(.secondary)
-                        TextField("Name", text: Binding(get: { folder.title }, set: { f.folders.rename(folder.id, $0) })).textFieldStyle(.plain)
-                        Text("\(f.members(folder.id).count) items").foregroundStyle(.secondary)
-                        Button("Unstack") { f.dissolve(folder.id) }.buttonStyle(.borderless)
-                    }
-                }
-            }
-        }
     }
     private func folderMenu(_ i: LaunchItem) -> some View {
         let id = i.id.uuidString, current = f.folders.folder(containing: id)
         let others = f.items.filter { $0.id != i.id && f.folders.folder(containing: $0.id.uuidString) == nil }
         return Menu {
-            if let current { Button("Take Out of “\(current.title)”") { f.unstack(id) } }
-            ForEach(f.folders.list.filter { $0.id != current?.id }) { folder in Button("Move to “\(folder.title)”") { f.stack(id, onto: folder.id) } }
-            if !others.isEmpty { Menu("New Folder With") { ForEach(others) { o in Button(o.title) { f.stack(id, onto: o.id.uuidString) } } } }
+            if let current { Button("Take Out of “\(current.title)”") { Motion.animate { f.unstack(id) } } }
+            ForEach(f.folders.list.filter { $0.id != current?.id }) { folder in Button("Move to “\(folder.title)”") { Motion.animate { f.stack(id, onto: folder.id) } } }
+            if !others.isEmpty { Menu("New Folder With") { ForEach(others) { o in Button(o.title) { Motion.animate { f.stack(id, onto: o.id.uuidString) } } } } }
         } label: { Image(systemName: current == nil ? "folder.badge.plus" : "folder") }
             .menuIndicator(.hidden).fixedSize().accessibilityLabel("Folder for \(i.title)")
     }
@@ -231,6 +242,7 @@ struct LaunchTile: View {
                     ForEach(m.prefix(QuickLaunchFeature.capacity(columns: f.columns, titles: false))) { i in icon(i, f.iconSize.side - 6) }
                 }
             }.frame(maxHeight: .infinity)
+            .transition(.scale(scale: 0.9).combined(with: .opacity))
         } else {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: f.columns.clamped(4...8)), spacing: 10) {
                 ForEach(f.entries.prefix(QuickLaunchFeature.capacity(columns: f.columns, titles: f.titles)), id: \.self) { id in
@@ -240,10 +252,11 @@ struct LaunchTile: View {
                     }
                 }
             }.frame(maxHeight: .infinity)
+            .transition(.scale(scale: 1.05).combined(with: .opacity))
         }
     }
     private func icon(_ i: LaunchItem, _ size: CGFloat) -> some View {
-        Button { f.open(i) } label: { LaunchIcon(item: i, size: size) }.buttonStyle(PressStyle()).help(i.title).accessibilityLabel(i.title)
+        Button { f.open(i) } label: { LaunchIcon(item: i, size: size) }.buttonStyle(PressStyle()).hoverLift(1.08).help(i.title).accessibilityLabel(i.title)
     }
     private func folderIcon(_ folder: Folder) -> some View {
         let m = f.members(folder.id)
@@ -251,7 +264,7 @@ struct LaunchTile: View {
             LazyVGrid(columns: [GridItem(.fixed((f.iconSize.side - 8) / 2), spacing: 2), GridItem(.fixed((f.iconSize.side - 8) / 2), spacing: 2)], spacing: 2) {
                 ForEach(m.prefix(4)) { LaunchIcon(item: $0, size: (f.iconSize.side - 8) / 2) }
             }.frame(width: f.iconSize.side, height: f.iconSize.side).notchCard(9)
-        }.buttonStyle(PressStyle()).help(folder.title).accessibilityLabel("Folder \(folder.title), \(m.count) items")
+        }.buttonStyle(PressStyle()).hoverLift(1.08).help(folder.title).accessibilityLabel("Folder \(folder.title), \(m.count) items")
     }
 }
 
@@ -352,19 +365,30 @@ final class QuickTogglesFeature: Feature {
 private struct TogglesSettings: View {
     @ObservedObject var f: QuickTogglesFeature
     @ObservedObject private var reg = FeatureRegistry.shared
+    @State private var dragging: String?
     var body: some View {
-        SettingsGroup("Appearance") {
-            SwitchRow("Names under the buttons", isOn: $f.labels)
-            StepperRow("Buttons in a row", value: $f.columns, in: 3...6)
-            AccentRow("Colour when on", selection: $f.onColor, automatic: .white, automaticHelp: "White")
+        if !f.original.isEmpty {
+            StatusStrip("Finder settings were changed here.", symbol: "arrow.uturn.backward.circle", color: .orange) {
+                Button("Put Finder settings back") { f.revert(); DispatchQueue.main.asyncAfter(deadline: .now() + 2) { f.refresh() } }.glassButtonStyle()
+            }
         }
-        SettingsGroup("Buttons", footer: "The arrow moves a button earlier on the widget.") {
+        SettingsGroup("Buttons", footer: "Drag a button, or use its arrow, to move it earlier on the widget.") {
             ForEach(f.shown + QuickTogglesFeature.Toggle.allCases.filter { !f.shown.contains($0) }) { t in
-                SettingsRow(t.title) {
-                    HStack {
-                        if f.shown.first != t, f.shown.contains(t) { Button { f.moveUp(t) } label: { Image(systemName: "chevron.up") }.buttonStyle(.borderless).accessibilityLabel("Move \(t.title) earlier") }
-                        Toggle("", isOn: Binding(get: { f.shown.contains(t) }, set: { v in if v { f.shown.append(t) } else { f.shown.removeAll { $0 == t } } })).toggleStyle(.switch)
+                let shown = f.shown.contains(t)
+                HStack {
+                    Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary).opacity(shown ? 1 : 0).accessibilityHidden(true)
+                    IconTile(t.icon, color: shown ? .accentColor : .gray, size: 22)
+                    SettingsRow(t.title) {
+                        HStack {
+                            if f.shown.first != t, shown { Button { Motion.animate { f.moveUp(t) } } label: { Image(systemName: "chevron.up") }.buttonStyle(.borderless).accessibilityLabel("Move \(t.title) earlier") }
+                            Toggle("", isOn: Binding(get: { shown }, set: { v in Motion.animate { if v { f.shown.append(t) } else { f.shown.removeAll { $0 == t } } } })).toggleStyle(.switch)
+                        }
                     }
+                }
+                .reorderable(t.rawValue, dragging: $dragging) { from, to in
+                    // Only buttons on the widget have an order.
+                    guard let x = f.shown.firstIndex(where: { $0.rawValue == from }), let y = f.shown.firstIndex(where: { $0.rawValue == to }) else { return }
+                    f.shown.move(fromOffsets: IndexSet(integer: x), toOffset: y > x ? y + 1 : y)
                 }
             }
             SettingsRow("Shortcut for Do Not Disturb", detail: "Make one in Shortcuts with the action “Set Focus”.") {
@@ -373,11 +397,17 @@ private struct TogglesSettings: View {
         }.onAppear { f.loadShortcuts() }
         SettingsGroup("Commands of other features", footer: "A command is hidden while its feature is off.") {
             ForEach(f.extra, id: \.self) { id in
-                HStack { Text(reg.commands.first { $0.id == id }?.title ?? id); Spacer(); Button { f.extra.removeAll { $0 == id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).accessibilityLabel("Remove") }
+                HStack { Text(reg.commands.first { $0.id == id }?.title ?? id); Spacer(); Button { Motion.animate { f.extra.removeAll { $0 == id } } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).accessibilityLabel("Remove") }
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
-            Menu("Add command") { ForEach(reg.commands.filter { c in !c.isDestructive && !f.extra.contains(c.id) }) { c in Button(c.title) { f.extra.append(c.id) } } }.fixedSize()
+            Menu("Add command") { ForEach(reg.commands.filter { c in !c.isDestructive && !f.extra.contains(c.id) }) { c in Button(c.title) { Motion.animate { f.extra.append(c.id) } } } }.fixedSize()
         }
-        if !f.original.isEmpty { Button("Put Finder settings back") { f.revert(); DispatchQueue.main.asyncAfter(deadline: .now() + 2) { f.refresh() } }.glassButtonStyle() }
+        .springAnimation(value: f.extra)
+        SettingsGroup("Appearance") {
+            SwitchRow("Names under the buttons", isOn: $f.labels)
+            StepperRow("Buttons in a row", value: $f.columns, in: 3...6)
+            AccentRow("Colour when on", selection: $f.onColor, automatic: .white, automaticHelp: "White")
+        }
     }
 }
 struct TogglesTile: View {
@@ -395,9 +425,12 @@ struct TogglesTile: View {
     private func cell(_ icon: String, _ title: String, _ on: Bool, _ a: @escaping () -> Void) -> some View {
         Button(action: a) {
             VStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(on ? .black : .white).frame(width: 30, height: 30).notchGlass(Circle(), tint: on ? f.onColor.color(.white).opacity(0.95) : nil, interactive: true)
+                Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(on ? .black : .white)
+                    .symbolEffect(.bounce, value: on)
+                    .frame(width: 30, height: 30).notchGlass(Circle(), tint: on ? f.onColor.color(.white).opacity(0.95) : nil, interactive: true)
+                    .springAnimation(value: on, Motion.snappy)
                 if f.labels { Text(title).font(.system(size: 9.5, weight: .medium)).foregroundStyle(Ink.secondary).lineLimit(1).minimumScaleFactor(0.8) }
             }.frame(maxWidth: .infinity).contentShape(.rect)
-        }.buttonStyle(PressStyle()).help(title).accessibilityLabel(title)
+        }.buttonStyle(PressStyle()).hoverLift(1.05).help(title).accessibilityLabel(title)
     }
 }

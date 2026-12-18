@@ -169,7 +169,7 @@ private struct WeatherSettings: View {
                 PlaceSearch(f: f, dark: false)
             }
             SettingsGroup("Units") {
-                SettingsRow("Fahrenheit") { Toggle("", isOn: Binding(get: { f.fahrenheit }, set: f.setFahrenheit)).toggleStyle(.switch) }
+                SettingsRow("Temperature") { GlassTabs(selection: Binding(get: { f.fahrenheit }, set: f.setFahrenheit), items: [(false, "Celsius", nil), (true, "Fahrenheit", nil)]).fixedSize() }
                 ChoiceRow("Wind", WindUnit.allCases, selection: Binding(get: { f.wind }, set: f.setWind)) { $0.title }
                 ChoiceRow("Times", ClockFormat.allCases, selection: $f.clock) { $0.title }
             }
@@ -196,12 +196,16 @@ struct PlaceSearch: View {
     @State private var note: String?
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if dark { NotchField("Type a city and press Return", text: $q, icon: "magnifyingglass", onSubmit: go) } else { TextField("Type a city and press Return", text: $q).textFieldStyle(.roundedBorder).onSubmit(go) }
-            if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+            if dark { NotchField("Type a city and press Return", text: $q, icon: "magnifyingglass", onSubmit: go) } else { GlassSearchField("Type a city and press Return", text: $q).onSubmit(go) }
+            if let note { Text(note).font(.caption).foregroundStyle(.secondary).transition(.opacity) }
             ForEach(hits) { h in
-                Button { f.choose(h); hits = []; q = "" } label: { HStack { Text(h.name).fontWeight(.semibold); Text(h.region).foregroundStyle(.secondary).lineLimit(1); Spacer() }.font(.system(size: 12)).contentShape(.rect) }.buttonStyle(.plain)
+                Button { Motion.animate { f.choose(h); hits = []; q = "" } } label: { HStack { Text(h.name).fontWeight(.semibold); Text(h.region).foregroundStyle(.secondary).lineLimit(1); Spacer() }.font(.system(size: 12)).contentShape(.rect) }
+                    .buttonStyle(.pressable).hoverLift()
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
+        .springAnimation(value: hits.map(\.id))
+        .springAnimation(value: note)
     }
     private func go() {
         let t = q.trimmingCharacters(in: .whitespaces); guard !t.isEmpty else { return }
@@ -214,7 +218,8 @@ struct WeatherIcon: View {
     let code: Int; var day = true; var size: CGFloat
     var body: some View {
         let d = Forecast.describe(code, day: day), plain = d.icon.hasPrefix("sun") || d.icon.hasPrefix("moon")
-        Image(systemName: d.icon).symbolRenderingMode(plain ? .monochrome : .multicolor).foregroundStyle(d.icon.hasPrefix("sun") ? Ink.yellow : Color(red: 0.8, green: 0.84, blue: 1)).font(.system(size: size)).accessibilityLabel(d.text)
+        Image(systemName: d.icon).symbolRenderingMode(plain ? .monochrome : .multicolor).foregroundStyle(d.icon.hasPrefix("sun") ? Ink.yellow : Color(red: 0.8, green: 0.84, blue: 1)).font(.system(size: size))
+            .contentTransition(.symbolEffect(.replace)).springAnimation(value: d.icon).accessibilityLabel(d.text)
     }
 }
 struct WeatherTile: View {
@@ -222,7 +227,7 @@ struct WeatherTile: View {
     var body: some View {
         if let w = f.forecast, let p = f.place {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .top) { Text("\(Int(w.temperature.rounded()))°").notchNumber(34); Spacer(); WeatherIcon(code: w.code, day: w.isDay, size: 22).padding(.top, 5) }
+                HStack(alignment: .top) { Text("\(Int(w.temperature.rounded()))°").notchNumber(34).springAnimation(value: Int(w.temperature.rounded())); Spacer(); WeatherIcon(code: w.code, day: w.isDay, size: 22).padding(.top, 5) }
                 Spacer(minLength: 0)
                 Text(Forecast.describe(w.code, day: w.isDay).text).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                 HStack(spacing: 4) { Text(p.name).lineLimit(1); if f.tileRange, let d = w.days.first { Text("\(Int(d.high.rounded()))° / \(Int(d.low.rounded()))°").monospacedDigit().fixedSize() } }.notchCaption()
@@ -231,6 +236,22 @@ struct WeatherTile: View {
         else if let p = f.problem { EmptyHint(icon: "wifi.exclamationmark", title: "No forecast").help(p) } else { ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity) }
     }
 }
+/// A day's temperature range. Grows out from its low end when the page appears.
+private struct RangeBar: View {
+    var start: Double, length: Double
+    @State private var shown = false
+    var body: some View {
+        GeometryReader { g in
+            Capsule().fill(.white.opacity(0.12)).overlay(alignment: .leading) {
+                Capsule().fill(LinearGradient(colors: [Ink.blue, Ink.yellow, Ink.orange], startPoint: .leading, endPoint: .trailing))
+                    .frame(width: g.size.width * (shown ? length : 0.02)).offset(x: g.size.width * start)
+            }
+        }
+        .springAnimation(value: shown).springAnimation(value: length)
+        .onAppear { shown = true }
+    }
+}
+
 struct WeatherPage: View {
     @ObservedObject var f: WeatherFeature
     var body: some View {
@@ -238,7 +259,7 @@ struct WeatherPage: View {
             HStack(spacing: 24) {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(p.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                    HStack(spacing: 10) { Text("\(Int(w.temperature.rounded()))°").notchNumber(54); WeatherIcon(code: w.code, day: w.isDay, size: 34) }
+                    HStack(spacing: 10) { Text("\(Int(w.temperature.rounded()))°").notchNumber(54).springAnimation(value: Int(w.temperature.rounded())); WeatherIcon(code: w.code, day: w.isDay, size: 34) }
                     Text(Forecast.describe(w.code, day: w.isDay).text).font(.system(size: 13, weight: .medium))
                     Spacer()
                     VStack(alignment: .leading, spacing: 3) {
@@ -263,10 +284,8 @@ struct WeatherPage: View {
                                 WeatherIcon(code: d.code, size: 12).frame(width: 20)
                                 Text(d.rain.map { $0 >= 10 ? "\($0)%" : "" } ?? "").font(.system(size: 10)).foregroundStyle(Ink.blue).frame(width: 30, alignment: .leading)
                                 Text("\(Int(d.low.rounded()))°").foregroundStyle(Ink.secondary).frame(width: 28, alignment: .trailing)
-                                GeometryReader { g in
-                                    let span = max(1, hi - lo), x = (d.low - lo) / span, len = max(0.05, (d.high - d.low) / span)
-                                    Capsule().fill(.white.opacity(0.12)).overlay(alignment: .leading) { Capsule().fill(LinearGradient(colors: [Ink.blue, Ink.yellow, Ink.orange], startPoint: .leading, endPoint: .trailing)).frame(width: g.size.width * len).offset(x: g.size.width * x) }
-                                }.frame(height: 4)
+                                let span = max(1, hi - lo)
+                                RangeBar(start: (d.low - lo) / span, length: max(0.05, (d.high - d.low) / span)).frame(height: 4)
                                 Text("\(Int(d.high.rounded()))°").frame(width: 28, alignment: .trailing)
                             }.font(.system(size: 11.5, weight: .medium, design: .rounded)).monospacedDigit()
                         }

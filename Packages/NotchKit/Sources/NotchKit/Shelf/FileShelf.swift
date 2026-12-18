@@ -271,11 +271,6 @@ private struct ShelfSettings: View {
     @ObservedObject var f: FileShelfFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SettingsGroup("Appearance") {
-                ChoiceRow("Thumbnails", ShelfThumb.allCases, selection: $f.thumbSize) { $0.title }
-                SwitchRow("File names on the Shelf tab", isOn: $f.showNames)
-                ChoiceRow("Order", ShelfSort.allCases, selection: $f.sort, segmented: false) { $0.title }
-            }
             SettingsGroup("Behaviour") {
                 SettingsRow("Show a basket when you shake the pointer while dragging files", detail: "Drop into it, then drag the files out again, share them or move them to the notch. It hides when empty.") {
                     Toggle("", isOn: $f.basketOnShake).toggleStyle(.switch).onChange(of: f.basketOnShake) { if f.isRunning { f.updateShake() } }
@@ -287,25 +282,34 @@ private struct ShelfSettings: View {
                 SwitchRow("Remove files from the shelf after dragging them out", isOn: $f.removeAfterDrag)
                 SwitchRow("Ask before clearing items made by the shelf", isOn: $f.askBeforeClear)
             }
+            .springAnimation(value: f.basketOnShake)
             SettingsGroup("Pinned folders", footer: "Shown on the shelf and in the basket. Drop files on one to copy them there; click to open it.") {
                 ForEach(f.pinned) { p in
                     FolderRow(folder: p, error: p.url == nil ? "The folder cannot be found." : nil) { f.unpin(p.id) }
+                        .transition(.move(edge: .top).combined(with: .opacity))
                 }
                 Button("Pin Folder…") { pickFolders("Pin").forEach(f.pin) }.glassButtonStyle()
             }
+            .springAnimation(value: f.pinned.map(\.id))
             SettingsGroup("Watched folders", footer: "New files appear once they stop changing. Downloads in progress (.crdownload, .download, .part and similar) and hidden files are ignored. Only the folder itself is watched, not the folders inside it.") {
                 ForEach(f.watched) { w in
                     FolderRow(folder: w, error: f.watchErrors[w.id]) { f.unwatch(w.id) } extra: {
-                        Picker("Add to", selection: Binding(get: { w.into }, set: { f.setDestination($0, for: w.id) })) {
-                            ForEach(ShelfPlace.allCases) { Text($0.title).tag($0) }
-                        }.fixedSize()
+                        GlassTabs(selection: Binding(get: { w.into }, set: { f.setDestination($0, for: w.id) }), items: ShelfPlace.allCases.map { ($0, $0.title, nil) })
+                            .fixedSize().accessibilityLabel("Add to")
                     }
+                    .transition(.move(edge: .top).combined(with: .opacity))
                 }
                 HStack {
                     Button("Watch Folder…") { pickFolders("Watch").forEach { f.watch($0) } }
                     Button("Downloads") { FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first.map { f.watch($0) } }
                     Button("Screenshots") { f.watch(FileShelfFeature.screenshotsFolder) }
                 }.glassButtonStyle()
+            }
+            .springAnimation(value: f.watched.map(\.id))
+            SettingsGroup("Appearance") {
+                ChoiceRow("Thumbnails", ShelfThumb.allCases, selection: $f.thumbSize) { $0.title }
+                SwitchRow("File names on the Shelf tab", isOn: $f.showNames)
+                ChoiceRow("Order", ShelfSort.allCases, selection: $f.sort, segmented: false) { $0.title }
             }
         }
     }
@@ -321,7 +325,8 @@ private struct FolderRow<Extra: View>: View {
             Image(nsImage: NSWorkspace.shared.icon(forFile: folder.path)).resizable().frame(width: 18, height: 18)
             VStack(alignment: .leading, spacing: 1) {
                 Text(folder.name)
-                Text(error ?? (folder.path as NSString).abbreviatingWithTildeInPath).font(.caption).foregroundStyle(error == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red)).lineLimit(1).truncationMode(.middle)
+                if let error { GlassBadge(error, color: .red, icon: "exclamationmark.triangle") }
+                else { Text((folder.path as NSString).abbreviatingWithTildeInPath).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
             }
             Spacer()
             extra
@@ -378,7 +383,7 @@ struct BasketView: View {
         VStack(spacing: 8) {
             HStack(spacing: 2) {
                 Text("Basket").notchTitle()
-                if !items.isEmpty { Text("\(items.count)").notchCaption() }
+                if !items.isEmpty { Text("\(items.count)").notchCaption().counting(items.count) }
                 Spacer()
                 if !items.isEmpty {
                     GlyphButton("tray.and.arrow.up", "Move to the notch shelf", size: 24) { f.move(items, to: .shelf) }
@@ -392,9 +397,12 @@ struct BasketView: View {
                 ShelfDragArea(f: f, items: items) {
                     ZStack {
                         ForEach(Array(items.suffix(3).enumerated()), id: \.element.id) { i, item in
+                            // Files drop onto the pile and fan out.
                             FileThumb(url: store.urls[item.id], size: 64).rotationEffect(.degrees(Double(i - 1) * 7))
+                                .transition(.asymmetric(insertion: .scale(scale: 1.3).combined(with: .opacity).combined(with: .offset(y: -18)), removal: .opacity))
                         }
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .springAnimation(value: items.map(\.id))
                 }
                 Text(items.count == 1 ? items[0].name : "\(items.count) files – drag out together").notchCaption().lineLimit(1).truncationMode(.middle)
             }

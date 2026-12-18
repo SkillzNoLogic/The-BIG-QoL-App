@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import QoLCore
+import UniformTypeIdentifiers
 
 // Small, shared choices that many features offer, so that every settings page speaks the same language.
 
@@ -99,14 +100,17 @@ struct AccentRow: View {
                             } else { Circle().fill(a.color(.white)).overlay(Circle().strokeBorder(.black.opacity(a == .white ? 0.25 : 0), lineWidth: 1)) }
                         }
                         .frame(width: 16, height: 16)
+                        .scaleEffect(selection == a ? 1 : 0.88)
                         .padding(2)
                         .overlay(Circle().strokeBorder(Color.accentColor, lineWidth: selection == a ? 2 : 0))
                         .contentShape(.circle)
+                        .hoverLift(1.12)
                     }
                     .buttonStyle(.plain).help(a == .automatic ? automaticHelp : a.title)
                     .accessibilityLabel(a == .automatic ? "Automatic colour" : a.title).accessibilityAddTraits(selection == a ? .isSelected : [])
                 }
             }
+            .springAnimation(value: selection, Motion.snappy)
         }
     }
 }
@@ -116,18 +120,20 @@ struct SoundRow: View {
     let title: String
     var detail: String?
     @Binding var name: String
+    @State private var played = 0
     init(_ title: String, detail: String? = nil, name: Binding<String>) { self.title = title; self.detail = detail; _name = name }
     var body: some View {
         SettingsRow(title, detail: detail) {
             HStack(spacing: 6) {
                 Picker(title, selection: $name) { ForEach(SystemSound.all, id: \.self) { Text($0).tag($0) } }.fixedSize()
-                Button { Chime.play(name) } label: { Image(systemName: "play.circle") }.buttonStyle(.borderless).help("Play").accessibilityLabel("Play \(name)")
+                Button { Chime.play(name); played += 1 } label: { Image(systemName: "play.circle").symbolEffect(.bounce, value: played) }
+                    .buttonStyle(.borderless).help("Play").accessibilityLabel("Play \(name)")
             }
         }
     }
 }
 
-/// Segmented or pop-up choice for any small enum.
+/// Glass tabs (with a highlight that slides) or a pop-up menu for any small enum.
 struct ChoiceRow<T: Hashable & Identifiable>: View {
     let title: String
     var detail: String?
@@ -140,7 +146,7 @@ struct ChoiceRow<T: Hashable & Identifiable>: View {
     }
     var body: some View {
         SettingsRow(title, detail: detail) {
-            if segmented { Picker(title, selection: $selection) { ForEach(options) { Text(label($0)).tag($0) } }.pickerStyle(.segmented).fixedSize() }
+            if segmented { GlassTabs(selection: $selection, items: options.map { ($0, label($0), nil) }).fixedSize().accessibilityLabel(title) }
             else { Picker(title, selection: $selection) { ForEach(options) { Text(label($0)).tag($0) } }.fixedSize() }
         }
     }
@@ -168,8 +174,47 @@ struct StepperRow: View {
     }
     var body: some View {
         SettingsRow(title, detail: detail) {
-            HStack(spacing: 6) { Text(format(value)).monospacedDigit(); Stepper(title, value: $value, in: range, step: step).labelsHidden() }
+            HStack(spacing: 6) { Text(format(value)).monospacedDigit().counting(value); Stepper(title, value: $value, in: range, step: step).labelsHidden() }
         }
+    }
+}
+
+// MARK: Drag to reorder
+
+extension View {
+    /// Lets a settings row be dragged to a new place. Rows make room live while it moves, with the app spring.
+    /// `move(from, to)` puts `from` where `to` is. Buttons (up/down, VoiceOver actions) stay the other way to move.
+    func reorderable(_ id: String, dragging: Binding<String?>, move: @escaping (_ from: String, _ to: String) -> Void) -> some View {
+        modifier(Reorderable(id: id, dragging: dragging, move: move))
+    }
+}
+
+private struct Reorderable: ViewModifier {
+    let id: String
+    @Binding var dragging: String?
+    let move: (String, String) -> Void
+    func body(content: Content) -> some View {
+        content
+            .contentShape(.rect)
+            // No dimming of the dragged row: a drag that ends outside the list never reports back, and the row
+            // would stay dim. macOS draws the dragged picture itself.
+            .onDrag {
+                dragging = id
+                return NSItemProvider(object: id as NSString)
+            }
+            .onDrop(of: [.text], delegate: Drop(id: id, dragging: $dragging, move: move))
+    }
+    private struct Drop: DropDelegate {
+        let id: String
+        @Binding var dragging: String?
+        let move: (String, String) -> Void
+        func dropEntered(info: DropInfo) {
+            guard let d = dragging, d != id else { return }
+            Motion.animate { move(d, id) }
+        }
+        func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+        func performDrop(info: DropInfo) -> Bool { dragging = nil; return true }
+        func validateDrop(info: DropInfo) -> Bool { dragging != nil }
     }
 }
 

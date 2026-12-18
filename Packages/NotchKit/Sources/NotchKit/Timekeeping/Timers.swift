@@ -163,9 +163,10 @@ private struct TimersSettings: View {
                 SettingsRow("Minutes") {
                     TextField("1, 5, 10", text: $text).textFieldStyle(.roundedBorder).frame(width: 200)
                         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.red.opacity(bad ? 0.8 : 0)))
-                        .onSubmit(save).onChange(of: text) { bad = false }
+                        .onSubmit(save).onChange(of: text) { bad = false }.springAnimation(value: bad, Motion.snappy)
                 }
-                HStack { ForEach(f.presets, id: \.self) { Text(TimersFeature.presetLabel($0)).font(.caption).padding(.horizontal, 7).padding(.vertical, 2).glassSurface(Capsule()) }; Spacer(); Button("Save", action: save).glassButtonStyle() }
+                HStack { ForEach(f.presets, id: \.self) { GlassBadge(TimersFeature.presetLabel($0), color: .accentColor, icon: "timer").transition(.scale.combined(with: .opacity)) }; Spacer(); Button("Save", action: save).glassButtonStyle() }
+                    .springAnimation(value: f.presets)
             }
         }.onAppear { text = f.presets.map(String.init).joined(separator: ", ") }
     }
@@ -181,6 +182,7 @@ struct TimersPage: View {
             VStack(spacing: 10) {
                 NotchField("“10m tea” or “1:30”", text: $text, icon: "plus") { bad = !f.add(text: text); if !bad { text = "" } }
                     .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Ink.red.opacity(bad ? 0.8 : 0))).onChange(of: text) { bad = false }
+                    .springAnimation(value: bad, Motion.snappy)
                 HStack(spacing: 6) { ForEach(f.presets, id: \.self) { m in Button(TimersFeature.presetLabel(m)) { f.add(Double(m) * 60) }.buttonStyle(PillButtonStyle(tint: f.tint)) } }
                 if f.timers.isEmpty { EmptyHint(icon: "timer", title: "No timers") }
                 else {
@@ -193,8 +195,11 @@ struct TimersPage: View {
                                     GlyphButton(t.end != nil ? "pause.fill" : "play.fill", t.end != nil ? "Pause timer" : "Resume timer", size: 22) { f.toggle(t) }
                                     GlyphButton("xmark", "Remove timer", size: 22) { f.remove(t) }
                                 }.padding(.horizontal, 10).frame(height: 34).notchCard(10)
+                                .hoverLift()
+                                .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity), removal: .scale(scale: 0.9).combined(with: .opacity)))
                             }
                         }
+                        .springAnimation(value: f.timers.map(\.id))
                     }.scrollIndicators(.never)
                 }
             }.frame(maxWidth: .infinity)
@@ -202,15 +207,18 @@ struct TimersPage: View {
                 TimelineView(.animation(minimumInterval: f.hundredths ? 1 / 30 : 0.5, paused: f.watch.started == nil)) { t in Text(TimersFeature.stopwatchText(f.watch.elapsed(t.date), hundredths: f.hundredths)).notchNumber(28) }.padding(.top, 10)
                 HStack(spacing: 8) {
                     Button(f.watch.started == nil ? "Start" : "Stop") { f.stopwatch { $0.toggle(.now) } }.buttonStyle(PillButtonStyle(tint: f.watch.started == nil ? Ink.green : Ink.red, prominent: true))
-                    if f.watch.started != nil { Button("Lap") { f.stopwatch { $0.lap(.now) } }.buttonStyle(PillButtonStyle()) }
-                    else if f.watch.banked > 0 { Button("Reset") { f.stopwatch { $0.reset() } }.buttonStyle(PillButtonStyle()) }
+                    if f.watch.started != nil { Button("Lap") { f.stopwatch { $0.lap(.now) } }.buttonStyle(PillButtonStyle()).transition(.scale.combined(with: .opacity)) }
+                    else if f.watch.banked > 0 { Button("Reset") { f.stopwatch { $0.reset() } }.buttonStyle(PillButtonStyle()).transition(.scale.combined(with: .opacity)) }
                 }
+                .springAnimation(value: f.watch.started == nil)
                 ScrollView {
                     VStack(spacing: 4) {
                         ForEach(Array(f.watch.laps.enumerated().reversed()), id: \.offset) { i, l in
                             HStack { Text("Lap \(i + 1)").foregroundStyle(Ink.secondary); Spacer(); Text(TimersFeature.stopwatchText(l - (i > 0 ? f.watch.laps[i - 1] : 0), hundredths: f.hundredths)).monospacedDigit() }.font(.system(size: 11.5))
+                                .transition(.move(edge: .top).combined(with: .opacity))
                         }
                     }
+                    .springAnimation(value: f.watch.laps.count)
                 }.scrollIndicators(.never)
             }.padding(12).frame(width: 220).frame(maxHeight: .infinity).notchCard(16)
         }

@@ -184,12 +184,13 @@ final class NotchHUDFeature: Feature {
         return LiveActivity(id: "hud", kind: .hud, title: title, leadingWidth: number ? 72 : 30, trailingWidth: bar ? 72 : 44, tint: tint) {
             HStack(spacing: 7) {
                 Image(systemName: icon).font(.system(size: 13, weight: .semibold)).foregroundStyle(tint).frame(width: 20).contentTransition(.symbolEffect(.replace))
-                if number { Text("\(Int((value * 100).rounded()))").monospacedDigit().frame(width: 28, alignment: .leading).contentTransition(.numericText(value: value)) }
+                if number { Text("\(Int((value * 100).rounded()))").monospacedDigit().frame(width: 28, alignment: .leading).contentTransition(.numericText(value: value)).springAnimation(value: value, Motion.snappy) }
                 Spacer(minLength: 0)
             }
         } trailing: {
-            if bar { LevelBar(value: value, color: tint, height: 5, label: title).animation(Motion.reduced ? nil : .spring(response: 0.25, dampingFraction: 0.8), value: value) }
-            else { Text("\(Int((value * 100).rounded()))%").monospacedDigit().foregroundStyle(tint).fixedSize() }
+            // The bar glides by itself (see `LevelBar`).
+            if bar { LevelBar(value: value, color: tint, height: 5, label: title) }
+            else { Text("\(Int((value * 100).rounded()))%").monospacedDigit().foregroundStyle(tint).fixedSize().contentTransition(.numericText(value: value)).springAnimation(value: value, Motion.snappy) }
         }
     }
 
@@ -207,6 +208,11 @@ private struct HUDSettings: View {
     @ObservedObject var f: NotchHUDFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
+            if !Permissions.shared.isGranted(.accessibility) {
+                StatusStrip("Replacing the macOS overlay needs Accessibility.", symbol: "hand.raised", color: .orange) {
+                    Button("Allow Accessibility…") { Permissions.shared.request(.accessibility) }.glassButtonStyle(prominent: true)
+                }
+            }
             SettingsGroup("Show in the notch", footer: f.keysNote) {
                 SettingsRow("Replace the macOS overlay", detail: "Handles the volume and brightness keys itself. Needs Accessibility.") {
                     Toggle("", isOn: Binding(get: { f.replace }, set: f.setReplace)).toggleStyle(.switch)
@@ -227,9 +233,7 @@ private struct HUDSettings: View {
                 SwitchRow("Click when the volume changes", isOn: $f.feedback)
                 if f.feedback { SoundRow("Sound", name: $f.feedbackSound) }
             }
-            if !Permissions.shared.isGranted(.accessibility) {
-                Button("Allow Accessibility…") { Permissions.shared.request(.accessibility) }.glassButtonStyle(prominent: true)
-            }
+            .springAnimation(value: f.feedback)
         }
     }
 }

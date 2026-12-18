@@ -134,10 +134,10 @@ struct ReminderRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Button { withAnimation(Motion.content) { f.complete(r) } } label: {
-                Image(systemName: r.done ? "checkmark.circle.fill" : "circle").font(.system(size: 15, weight: .medium)).foregroundStyle(r.color).contentTransition(.symbolEffect(.replace))
+                Image(systemName: r.done ? "checkmark.circle.fill" : "circle").font(.system(size: 15, weight: .medium)).foregroundStyle(r.color).contentTransition(.symbolEffect(.replace)).symbolEffect(.bounce, value: r.done)
             }.buttonStyle(PressStyle()).accessibilityLabel(r.done ? "Mark \(r.title) as not done" : "Complete \(r.title)")
             Text(r.title).font(.system(size: 12.5, weight: .medium)).lineLimit(1).strikethrough(r.done).foregroundStyle(r.done ? Ink.tertiary : Ink.primary)
-            if f.showList, !r.list.isEmpty { Text(r.list).font(.system(size: 10.5, weight: .medium)).foregroundStyle(r.color).lineLimit(1).fixedSize() }
+            if f.showList, !r.list.isEmpty { GlassBadge(r.list, color: r.color) }
             Spacer(minLength: 4)
             if f.showDates, let d = r.due {
                 Text(Calendar.current.isDateInToday(d) ? (r.hasTime ? f.clock.time(d) : "Today") : Calendar.current.isDateInTomorrow(d) ? "Tomorrow" : d.formatted(.dateTime.day().month(.abbreviated)))
@@ -151,7 +151,11 @@ struct RemindersTile: View {
     @ObservedObject var f: RemindersFeature
     var body: some View {
         if f.shown.isEmpty { EmptyHint(icon: "checkmark.circle", title: "All done") }
-        else { VStack(spacing: 8) { ForEach(f.shown.prefix(f.tileCount.clamped(1...3))) { ReminderRow(f: f, r: $0) } }.frame(maxHeight: .infinity) }
+        else {
+            VStack(spacing: 8) {
+                ForEach(f.shown.prefix(f.tileCount.clamped(1...3))) { ReminderRow(f: f, r: $0).transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .move(edge: .leading).combined(with: .opacity))) }
+            }.frame(maxHeight: .infinity)
+        }
     }
 }
 
@@ -162,9 +166,19 @@ struct RemindersPage: View {
     var body: some View {
         VStack(spacing: 10) {
             NotchField("New reminder, for example “Water plants tomorrow at 9”", text: $text, icon: "plus") { error = f.add(text); if error == nil { text = "" } }
-                .overlay(alignment: .trailing) { if let error { Text(error).font(.system(size: 11)).foregroundStyle(Ink.red).padding(.trailing, 10) } }
+                .overlay(alignment: .trailing) { if let error { Text(error).font(.system(size: 11)).foregroundStyle(Ink.red).padding(.trailing, 10).transition(.opacity) } }
+                .springAnimation(value: error)
             if f.shown.isEmpty { EmptyHint(icon: "checkmark.circle", title: "All done") }
-            else { ScrollView { LazyVStack(spacing: 6) { ForEach(f.shown) { ReminderRow(f: f, r: $0).padding(.horizontal, 10).frame(height: 32).notchCard(10) } }.notchGlassGroup(spacing: 3) }.scrollIndicators(.never) }
+            else {
+                ScrollView {
+                    LazyVStack(spacing: 6) {
+                        ForEach(f.shown) {
+                            ReminderRow(f: f, r: $0).padding(.horizontal, 10).frame(height: 32).notchCard(10).hoverLift(1.01)
+                                .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity), removal: .move(edge: .leading).combined(with: .opacity)))
+                        }
+                    }.glassGroup(spacing: 3)
+                }.scrollIndicators(.never)
+            }
         }
     }
 }

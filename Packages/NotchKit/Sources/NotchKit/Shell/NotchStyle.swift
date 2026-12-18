@@ -27,10 +27,12 @@ extension View {
     func notchTitle() -> some View { font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.primary) }
     func notchBody() -> some View { font(.system(size: 12)).foregroundStyle(Ink.primary) }
     func notchCaption() -> some View { font(.system(size: 11)).foregroundStyle(Ink.secondary) }
-    /// Big figures: clocks, temperatures, countdowns.
+    /// Big figures: clocks, temperatures, countdowns. Digits roll when the change is animated.
     func notchNumber(_ size: CGFloat = 26) -> some View {
-        font(.system(size: size, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(Ink.primary)
+        font(.system(size: size, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(Ink.primary).numericTransition()
     }
+    /// Figures that count to their new value instead of jumping (a short fade with Reduce Motion).
+    func counting<V: Equatable>(_ value: V) -> some View { numericTransition().springAnimation(value: value, Motion.snappy) }
     /// A glass tile (Liquid Glass on macOS 26+, frosted before, a solid fill with Reduce Transparency).
     func notchCard(_ radius: CGFloat = 14, tint: Color? = nil, interactive: Bool = false) -> some View {
         notchGlass(RoundedRectangle(cornerRadius: radius, style: .continuous), tint: tint, interactive: interactive)
@@ -41,20 +43,12 @@ extension View {
     }
 }
 
-/// Whether system Liquid Glass is used. Off-screen snapshots (`cacheDisplay`) cannot capture it, so the render
-/// tests switch to the frosted macOS 15 look, which they can.
-@MainActor enum LiquidGlass {
-    static var snapshotSafe = false
-    static var available: Bool {
-        if #available(macOS 26, *) { return !snapshotSafe }
+extension GlassStyle {
+    /// Whether system Liquid Glass is drawn: macOS 26 and later, unless the render tests asked for the frosted
+    /// macOS 15 look (off-screen snapshots cannot capture real glass).
+    static var isLiquid: Bool {
+        if #available(macOS 26, *) { return !forceFallback }
         return false
-    }
-}
-
-extension View {
-    /// `glassGroup` that stays out of the way of off-screen snapshots.
-    @ViewBuilder func notchGlassGroup(spacing: CGFloat) -> some View {
-        if LiquidGlass.available { glassGroup(spacing: spacing) } else { self }
     }
 }
 
@@ -68,43 +62,11 @@ struct NotchPanelBackground: View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         if !translucent || reduceTransparency {
             shape.fill(Color(white: 0.09)).overlay(shape.strokeBorder(.white.opacity(0.12)))
-        } else if LiquidGlass.available {
+        } else if GlassStyle.isLiquid {
             Color.clear.glassSurface(shape, tint: .black.opacity(0.32))
         } else {
-            ZStack { PanelBlur(); Color.black.opacity(0.35) }.clipShape(shape).overlay(shape.strokeBorder(.white.opacity(0.14)))
+            ZStack { BlurView(); Color.black.opacity(0.35) }.clipShape(shape).overlay(shape.strokeBorder(.white.opacity(0.14)))
         }
-    }
-}
-
-/// Blurs what is behind the window (the frosted look before macOS 26).
-struct PanelBlur: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let v = NSVisualEffectView()
-        v.material = .hudWindow; v.blendingMode = .behindWindow; v.state = .active
-        return v
-    }
-    func updateNSView(_ v: NSVisualEffectView, context: Context) {}
-}
-
-/// A row of choices in one glass capsule; the chosen one is lit. Used for tabs and panes.
-struct GlassSegment: View {
-    let title: String, icon: String
-    var on: Bool
-    var tint: Color = Ink.primary
-    var showsTitle = true
-    let action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon).font(.system(size: 11.5, weight: .semibold))
-                if showsTitle { Text(title).font(.system(size: 11.5, weight: .semibold)).fixedSize() }
-            }
-            .foregroundStyle(on ? tint : Ink.secondary)
-            .padding(.horizontal, 10).frame(height: 24)
-            .background { if on { Capsule().fill(tint == Ink.primary ? .white.opacity(0.16) : tint.opacity(0.24)).overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 0.5)) } }
-            .contentShape(.capsule)
-        }
-        .buttonStyle(PressStyle()).help(title).accessibilityLabel(title).accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
@@ -118,7 +80,7 @@ struct NotchGlass<S: Shape>: ViewModifier {
     func body(content: Content) -> some View {
         if reduceTransparency {
             content.background { ZStack { shape.fill(Ink.solidCard); if let tint { shape.fill(tint) } } }
-        } else if LiquidGlass.available {
+        } else if GlassStyle.isLiquid {
             content.glassSurface(shape, tint: tint, interactive: interactive && !reduceMotion)
         } else {
             // The frosted look of `glassSurface` before macOS 26. Material over the black notch is nearly black
@@ -151,18 +113,22 @@ struct GlyphButton: View {
             Image(systemName: icon)
                 .font(.system(size: size * 0.46, weight: .semibold))
                 .foregroundStyle(tint)
+                // Play becomes pause, edit becomes done: the glyph morphs instead of swapping.
+                .contentTransition(.symbolEffect(.replace))
                 .frame(width: size, height: size)
-                .background { if filled || hover { Color.clear.notchGlass(Circle(), tint: hover ? .white.opacity(0.12) : nil, interactive: true) } }
+                .background { if filled || hover { Color.clear.notchGlass(Circle(), tint: hover ? .white.opacity(0.12) : nil, interactive: true).transition(.opacity) } }
                 .contentShape(.circle)
         }
-        .buttonStyle(PressStyle()).onHover { hover = $0 }.help(label).accessibilityLabel(label)
+        .buttonStyle(PressStyle()).onHover { hover = $0 }.springAnimation(value: hover, Motion.snappy).springAnimation(value: icon, Motion.snappy)
+        .help(label).accessibilityLabel(label)
     }
 }
 
+/// Small glyphs dip deeper than QoLCore's `.pressable` cards, so a press on a 20 pt button still reads.
 struct PressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.scaleEffect(configuration.isPressed ? 0.92 : 1).opacity(configuration.isPressed ? 0.8 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+        configuration.label.scaleEffect(configuration.isPressed ? 0.9 : 1).opacity(configuration.isPressed ? 0.8 : 1)
+            .animation(Motion.snappy, value: configuration.isPressed)
     }
 }
 
@@ -178,20 +144,27 @@ struct PillButtonStyle: ButtonStyle {
             .notchGlass(Capsule(), tint: prominent ? tint.opacity(0.9) : (tint == .white ? nil : tint.opacity(0.22)), interactive: true)
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
             .opacity(configuration.isPressed ? 0.8 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(Motion.snappy, value: configuration.isPressed)
             .contentShape(.capsule)
     }
 }
 
+/// Progress ring. It draws itself in when it appears and glides to each new value.
 struct Ring: View {
     var progress: Double
     var color: Color
     var width: CGFloat = 5
+    @State private var shown = false
     var body: some View {
+        let p = min(1, max(0.001, progress))
         ZStack {
             Circle().stroke(color.opacity(0.2), lineWidth: width)
-            Circle().trim(from: 0, to: min(1, max(0.001, progress))).stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round)).rotationEffect(.degrees(-90))
-        }.padding(width / 2)
+            Circle().trim(from: 0, to: shown ? p : 0.001).stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round)).rotationEffect(.degrees(-90))
+        }
+        .padding(width / 2)
+        .springAnimation(value: p)
+        .springAnimation(value: shown)
+        .onAppear { shown = true }
     }
 }
 
@@ -203,20 +176,23 @@ struct LevelBar: View {
     var label = "Level"
     var onChange: ((Double, _ final: Bool) -> Void)?
     @State private var hover = false
+    @State private var dragging = false
     var body: some View {
         GeometryReader { g in
             let v = min(1, max(0, value))
             ZStack(alignment: .leading) {
                 Capsule().fill(.white.opacity(0.18))
                 Capsule().fill(color).frame(width: v == 0 ? 0 : max(height, g.size.width * v))
+                    // Glides to new values; follows the pointer exactly while dragged.
+                    .animation(dragging ? nil : Motion.snappy, value: v)
             }
             .frame(height: hover && onChange != nil ? height + 2 : height).frame(maxHeight: .infinity)
             .contentShape(.rect)
             .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { onChange?(min(1, max(0, $0.location.x / g.size.width)), false) }
-                .onEnded { onChange?(min(1, max(0, $0.location.x / g.size.width)), true) }, isEnabled: onChange != nil)
+                .onChanged { dragging = true; onChange?(min(1, max(0, $0.location.x / g.size.width)), false) }
+                .onEnded { dragging = false; onChange?(min(1, max(0, $0.location.x / g.size.width)), true) }, isEnabled: onChange != nil)
         }
-        .frame(height: max(height + 2, 12)).onHover { hover = $0 }
+        .frame(height: max(height + 2, 12)).onHover { hover = $0 }.springAnimation(value: hover, Motion.snappy)
         .accessibilityElement().accessibilityLabel(label).accessibilityValue("\(Int(min(1, max(0, value)) * 100)) percent")
         .accessibilityAdjustableAction { d in
             guard let onChange else { return }
@@ -225,16 +201,21 @@ struct LevelBar: View {
     }
 }
 
+/// QoLCore's `EmptyStateView`, fitted to the notch: its outer padding (28 pt) is taken back because tiles are only
+/// 96 pt tall inside, and the glyph is scaled to the space it gets.
 struct EmptyHint: View {
     let icon: String, title: String
     var detail = ""
     var body: some View {
-        VStack(spacing: 5) {
-            Image(systemName: icon).font(.system(size: 22, weight: .regular)).foregroundStyle(Ink.tertiary).padding(.bottom, 2)
-            Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Ink.secondary)
-            if !detail.isEmpty { Text(detail).font(.system(size: 11)).foregroundStyle(Ink.tertiary).multilineTextAlignment(.center).frame(maxWidth: 320) }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        EmptyStateView(title, message: detail.isEmpty ? nil : detail, symbol: icon)
+            .padding(-EmptyHint.corePadding)
+            .frame(maxWidth: 340)
+            .foregroundStyle(Ink.secondary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .transition(.opacity.combined(with: .scale(scale: 0.96)))
     }
+    /// The padding `EmptyStateView` puts around itself.
+    static let corePadding: CGFloat = 28
 }
 
 /// Text field matching the cards.

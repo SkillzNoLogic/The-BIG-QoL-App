@@ -186,22 +186,23 @@ private struct NowPlayingSettings: View {
     @ObservedObject var f: NowPlayingFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            SettingsGroup("Appearance") {
-                AccentRow("Colour", detail: "Used for the scrubber, the bars and Edge Glow.", selection: $f.accentChoice, automatic: f.coverColor, automaticHelp: "Taken from the cover")
-                ChoiceRow("Cover", ArtShape.allCases, selection: $f.artShape) { $0.title }
-                SwitchRow("Moving bars next to the notch", detail: "Decorative. They move while something plays.", isOn: $f.visualiser)
+            if let n = f.sourceNote { StatusStrip(n) }
+            SettingsGroup("Content", footer: "macOS asks once whether this app may control Music or Spotify. That is used for seeking, shuffle and volume.") {
+                SwitchRow("Album name", isOn: $f.showAlbum)
+                SwitchRow("Volume slider", isOn: $f.showVolume)
+                SwitchRow("Shuffle button", detail: "Only Music and Spotify can shuffle from here.", isOn: $f.showShuffle)
+                ChoiceRow("Right of the scrubber", [true, false].map(TimeLabel.init), selection: Binding(get: { TimeLabel(id: f.showRemaining) }, set: { f.showRemaining = $0.id })) { $0.id ? "Time left" : "Length" }
             }
             SettingsGroup("Behaviour") {
                 ChoiceRow("Clicking the cover", ArtClick.allCases, selection: $f.artClick, segmented: false) { $0.title }
                 SwitchRow("Keep showing a paused track", isOn: $f.showPaused)
                 if !f.showPaused { SliderRow("Hide a paused track after", value: $f.pauseLinger, in: 2...60) { "\(Int($0)) s" } }
             }
-            SettingsGroup("Content", footer: "macOS asks once whether this app may control Music or Spotify. That is used for seeking, shuffle and volume.") {
-                SwitchRow("Album name", isOn: $f.showAlbum)
-                SwitchRow("Volume slider", isOn: $f.showVolume)
-                SwitchRow("Shuffle button", detail: "Only Music and Spotify can shuffle from here.", isOn: $f.showShuffle)
-                ChoiceRow("Right of the scrubber", [true, false].map(TimeLabel.init), selection: Binding(get: { TimeLabel(id: f.showRemaining) }, set: { f.showRemaining = $0.id })) { $0.id ? "Time left" : "Length" }
-                if let n = f.sourceNote { Label(n, systemImage: "info.circle").foregroundStyle(.secondary) }
+            .springAnimation(value: f.showPaused)
+            SettingsGroup("Appearance") {
+                AccentRow("Colour", detail: "Used for the scrubber, the bars and Edge Glow.", selection: $f.accentChoice, automatic: f.coverColor, automaticHelp: "Taken from the cover")
+                ChoiceRow("Cover", ArtShape.allCases, selection: $f.artShape) { $0.title }
+                SwitchRow("Moving bars next to the notch", detail: "Decorative. They move while something plays.", isOn: $f.visualiser)
             }
         }
     }

@@ -135,6 +135,7 @@ private struct StocksSettings: View {
     @State private var q = ""
     @State private var hits: [Ticker] = []
     @State private var note: String?
+    @State private var dragging: String?
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             list
@@ -150,25 +151,39 @@ private struct StocksSettings: View {
         }
     }
     private var list: some View {
-        SettingsGroup("Watch list", footer: "Stocks from Yahoo Finance, crypto from CoinGecko. Prices may be delayed.") {
+        SettingsGroup("Watch list", footer: "Stocks from Yahoo Finance, crypto from CoinGecko. Prices may be delayed. Drag to change the order.") {
             ForEach(f.list) { t in
                 HStack {
-                    Image(systemName: t.kind == .crypto ? "bitcoinsign.circle" : "building.columns").foregroundStyle(.secondary)
-                    Text(t.name); Text(t.kind == .stock ? t.code : "").foregroundStyle(.secondary)
-                    if let p = f.problems[t.id] { Text(p).font(.caption).foregroundStyle(.orange).lineLimit(1) }
+                    Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary).accessibilityHidden(true)
+                    IconTile(t.kind == .crypto ? "bitcoinsign" : "building.columns.fill", color: t.kind == .crypto ? .orange : .blue, size: 22)
+                    Text(t.name); if t.kind == .stock { GlassBadge(t.code) }
+                    if let p = f.problems[t.id] { GlassBadge(p, color: .orange, icon: "exclamationmark.triangle").lineLimit(1) }
                     Spacer()
-                    Button { f.move(t, -1) } label: { Image(systemName: "chevron.up") }.disabled(f.list.first == t).accessibilityLabel("Move \(t.name) up")
-                    Button { f.remove(t) } label: { Image(systemName: "minus.circle") }.accessibilityLabel("Remove \(t.name)")
-                }.buttonStyle(.borderless)
+                    Button { Motion.animate { f.move(t, -1) } } label: { Image(systemName: "chevron.up") }.disabled(f.list.first == t).accessibilityLabel("Move \(t.name) up")
+                    Button { Motion.animate { f.remove(t) } } label: { Image(systemName: "minus.circle") }.accessibilityLabel("Remove \(t.name)")
+                }
+                .buttonStyle(.borderless)
+                .reorderable(t.id, dragging: $dragging) { from, to in
+                    // One step at a time, as the up button does.
+                    guard let x = f.list.firstIndex(where: { $0.id == from }), let y = f.list.firstIndex(where: { $0.id == to }) else { return }
+                    for _ in 0..<abs(y - x) { if let i = f.list.firstIndex(where: { $0.id == from }) { f.move(f.list[i], y > x ? 1 : -1) } }
+                }
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
-            TextField("Search companies, funds or coins and press Return", text: $q).textFieldStyle(.roundedBorder).onSubmit {
+            GlassSearchField("Search companies, funds or coins and press Return", text: $q).onSubmit {
                 let t = q.trimmingCharacters(in: .whitespaces); guard !t.isEmpty else { return }
                 note = "Searching…"; Task { do { hits = try await StocksFeature.search(t); note = hits.isEmpty ? "Nothing found" : nil } catch { note = error.localizedDescription } }
             }
-            if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
-            ForEach(hits) { h in Button { f.add(h); hits = []; q = "" } label: { Label("\(h.name)\(h.kind == .stock ? " – " + h.code : "")", systemImage: "plus.circle") }.buttonStyle(.borderless) }
+            if let note { Text(note).font(.caption).foregroundStyle(.secondary).transition(.opacity) }
+            ForEach(hits) { h in
+                Button { Motion.animate { f.add(h); hits = []; q = "" } } label: { Label("\(h.name)\(h.kind == .stock ? " – " + h.code : "")", systemImage: "plus.circle") }.buttonStyle(.borderless)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
             SettingsRow("Currency for crypto") { Picker("Currency", selection: Binding(get: { f.currency }, set: { f.currency = $0; f.refresh() })) { ForEach(["usd", "eur", "gbp", "jpy", "cad", "aud", "chf"], id: \.self) { Text($0.uppercased()).tag($0) } }.fixedSize() }
         }
+        .springAnimation(value: f.list.map(\.id))
+        .springAnimation(value: hits.map(\.id))
+        .springAnimation(value: note)
     }
 }
 
@@ -193,7 +208,10 @@ struct Sparkline: View {
 struct ChangeText: View {
     let change: Double
     var colors = ChangeColors.greenUp
-    var body: some View { Text((change >= 0 ? "▲ " : "▼ ") + String(format: "%.2f%%", abs(change))).font(.system(size: 11, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(colors.color(change)) }
+    var body: some View {
+        Text((change >= 0 ? "▲ " : "▼ ") + String(format: "%.2f%%", abs(change))).font(.system(size: 11, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(colors.color(change))
+            .counting(change)
+    }
 }
 struct StocksTile: View {
     @ObservedObject var f: StocksFeature
@@ -207,7 +225,7 @@ struct StocksTile: View {
                         Text(t.name).font(.system(size: 12, weight: .semibold)).lineLimit(1).frame(width: 84, alignment: .leading)
                         if let q {
                             if f.sparkline { Sparkline(points: q.points, baseline: q.previous, color: f.colors.color(q.change)).frame(height: 20) } else { Spacer() }
-                            VStack(alignment: .trailing, spacing: 0) { Text(q.priceText).font(.system(size: 11.5, weight: .semibold, design: .rounded)).monospacedDigit(); ChangeText(change: q.change, colors: f.colors) }.fixedSize()
+                            VStack(alignment: .trailing, spacing: 0) { Text(q.priceText).font(.system(size: 11.5, weight: .semibold, design: .rounded)).monospacedDigit().counting(q.price); ChangeText(change: q.change, colors: f.colors) }.fixedSize()
                         } else { Spacer(); Text(f.problems[t.id] != nil ? "Unavailable" : "Loading…").notchCaption() }
                     }.frame(maxHeight: .infinity)
                 }
@@ -227,11 +245,11 @@ struct StocksPage: View {
                             let q = f.quotes[t.id]
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack { Text(t.name).font(.system(size: 12, weight: .semibold)).lineLimit(1); Spacer(minLength: 4); if let q { ChangeText(change: q.change, colors: f.colors).fixedSize() } }
-                                if let q { if f.sparkline { Sparkline(points: q.points, baseline: q.previous, color: f.colors.color(q.change)) } else { Spacer(minLength: 0) }; Text(q.priceText).font(.system(size: 15, weight: .semibold, design: .rounded)).monospacedDigit() }
+                                if let q { if f.sparkline { Sparkline(points: q.points, baseline: q.previous, color: f.colors.color(q.change)) } else { Spacer(minLength: 0) }; Text(q.priceText).font(.system(size: 15, weight: .semibold, design: .rounded)).monospacedDigit().counting(q.price) }
                                 else { Text(f.problems[t.id] ?? "Loading…").notchCaption().frame(maxHeight: .infinity) }
-                            }.padding(10).frame(height: 96).notchCard(13)
+                            }.padding(10).frame(height: 96).notchCard(13).hoverLift()
                         }
-                    }.notchGlassGroup(spacing: 4)
+                    }.glassGroup(spacing: 4)
                 }.scrollIndicators(.never)
                 HStack { Text("May be delayed · Yahoo Finance, CoinGecko"); Spacer(); if let u = f.updated { Text("Updated \(u.formatted(.dateTime.hour().minute()))") }; GlyphButton("arrow.clockwise", "Refresh", size: 20) { f.refresh() } }.font(.system(size: 10)).foregroundStyle(Ink.tertiary)
             }

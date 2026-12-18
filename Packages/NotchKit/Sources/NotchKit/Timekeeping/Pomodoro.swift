@@ -191,6 +191,19 @@ struct PomodoroTile: View {
     }
 }
 
+/// A bar of the week chart that grows from the baseline when it appears and when its value changes.
+private struct GrowingBar: View {
+    var height: CGFloat
+    var color: Color
+    @State private var shown = false
+    var body: some View {
+        RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 14, height: shown ? height : 4)
+            .frame(height: 50, alignment: .bottom)
+            .springAnimation(value: height).springAnimation(value: shown)
+            .onAppear { shown = true }
+    }
+}
+
 struct PomodoroPage: View {
     @ObservedObject var f: PomodoroFeature
     var body: some View {
@@ -200,21 +213,22 @@ struct PomodoroPage: View {
                 TimelineView(.periodic(from: .now, by: m.running ? 1 : 3600)) { t in Ring(progress: 1 - m.progress(t.date, f.plan), color: c, width: 9) }
                 VStack(spacing: 3) {
                     CountdownText(end: m.end, left: m.left(.now, f.plan)).notchNumber(34)
-                    Text(m.phase.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(c)
+                    Text(m.phase.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(c).contentTransition(.opacity)
                 }
-            }.frame(width: 196, height: 196)
+            }.frame(width: 196, height: 196).springAnimation(value: m.phase)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 5) {
                     ForEach(0..<f.plan.rounds, id: \.self) { i in Capsule().fill(i < m.round ? c : .white.opacity(0.15)).frame(height: 5) }
-                }.accessibilityElement().accessibilityLabel("\(m.round) of \(f.plan.rounds) rounds done")
+                }
+                .springAnimation(value: m.round).accessibilityElement().accessibilityLabel("\(m.round) of \(f.plan.rounds) rounds done")
                 Spacer()
                 HStack(alignment: .bottom, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 0) { Text(PomodoroFeature.progressText(f.today, goal: f.goal)).notchNumber(34); Text(f.goal > 0 && f.today >= f.goal ? "goal reached today" : "focus rounds today").notchCaption() }
+                    VStack(alignment: .leading, spacing: 0) { Text(PomodoroFeature.progressText(f.today, goal: f.goal)).notchNumber(34).springAnimation(value: f.today); Text(f.goal > 0 && f.today >= f.goal ? "goal reached today" : "focus rounds today").notchCaption() }
                     Spacer()
                     HStack(alignment: .bottom, spacing: 7) {
                         ForEach(f.week, id: \.0) { d, n in
                             VStack(spacing: 4) {
-                                RoundedRectangle(cornerRadius: 3).fill(Calendar.current.isDateInToday(d) ? c : .white.opacity(0.28)).frame(width: 14, height: 4 + 46 * CGFloat(n) / CGFloat(top))
+                                GrowingBar(height: 4 + 46 * CGFloat(n) / CGFloat(top), color: Calendar.current.isDateInToday(d) ? c : .white.opacity(0.28))
                                 Text(d, format: .dateTime.weekday(.narrow)).font(.system(size: 9.5, weight: .medium)).foregroundStyle(Ink.tertiary)
                             }.accessibilityElement().accessibilityLabel("\(d.formatted(.dateTime.weekday(.wide))): \(n) rounds")
                         }

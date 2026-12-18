@@ -64,22 +64,26 @@ final class CountdownsFeature: Feature {
 private struct CountdownSettings: View {
     @ObservedObject var f: CountdownsFeature
     var body: some View {
+        countdowns
         SettingsGroup("Widget") {
             ChoiceRow("Count in", CountdownUnit.allCases, selection: $f.unit) { $0.title }
             ChoiceRow("Number size", TextScale.allCases, selection: $f.size) { $0.title }
             SliderRow("Show the next one every", value: $f.rotate, in: 0...60) { $0 < 3 ? "Only on click" : "\(Int($0)) s" }
             SwitchRow("Hide dates that have passed", isOn: $f.hidePast)
         }
+    }
+    private var countdowns: some View {
         SettingsGroup("Countdowns") {
-            if f.items.isEmpty { Text("Nothing to count down to yet.").foregroundStyle(.secondary) }
+            if f.items.isEmpty { EmptyStateView("Nothing to count down to yet", message: "Birthdays, trips and deadlines appear on the widget.", symbol: "calendar.badge.clock").padding(-20) }
             ForEach($f.items) { $i in
                 HStack {
                     TextField("Title", text: $i.title).textFieldStyle(.roundedBorder)
                     DatePicker("Date", selection: $i.date, displayedComponents: .date).labelsHidden()
                     Toggle("Every year", isOn: $i.yearly)
                     Slider(value: $i.hue, in: 0...1) { Text("Colour") }.labelsHidden().frame(width: 60).tint(Color(hue: i.hue, saturation: 0.6, brightness: 1))
-                    Button { f.items.removeAll { $0.id == i.id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).accessibilityLabel("Remove \(i.title)")
+                    Button { Motion.animate { f.items.removeAll { $0.id == i.id } } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).accessibilityLabel("Remove \(i.title)")
                 }
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
             Button("Add countdown") { f.items.append(Countdown(title: "New countdown", date: Calendar.current.date(byAdding: .day, value: 30, to: .now) ?? .now, hue: Double.random(in: 0...1))) }.glassButtonStyle()
         }
@@ -100,12 +104,12 @@ struct CountdownTile: View {
             let long = fig.number.count > 4
             return Button { withAnimation(Motion.content) { index += 1 } } label: {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(c.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(tint).lineLimit(2).multilineTextAlignment(.leading)
+                    Text(c.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(tint).lineLimit(2).multilineTextAlignment(.leading).contentTransition(.opacity)
                     Spacer(minLength: 0)
-                    Text(fig.number).notchNumber((d == 0 || long ? 26 : 36) * f.size.factor).lineLimit(1).minimumScaleFactor(0.6).contentTransition(.numericText())
+                    Text(fig.number).notchNumber((d == 0 || long ? 26 : 36) * f.size.factor).lineLimit(1).minimumScaleFactor(0.6).counting(fig.number)
                     HStack { if !fig.label.isEmpty { Text(fig.label).notchCaption() }; Spacer(); if list.count > 1 { Text("\(at % list.count + 1)/\(list.count)").font(.system(size: 10)).foregroundStyle(Ink.tertiary) } }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).contentShape(.rect)
-            }.buttonStyle(.plain).help(list.count > 1 ? "Show the next one" : c.title)
+            }.buttonStyle(.pressable).springAnimation(value: c.id).help(list.count > 1 ? "Show the next one" : c.title)
     }
 }
 
@@ -164,8 +168,10 @@ final class WorldClockFeature: Feature {
 private struct WorldClockSettings: View {
     @ObservedObject var f: WorldClockFeature
     @State private var query = ""
+    @State private var dragging: String?
     private let all = WorldCity.all()
     var body: some View {
+        cities
         SettingsGroup("Widget") {
             ChoiceRow("Clocks", ClockFace.allCases, selection: $f.face) { $0.title }
             ChoiceRow("Times", ClockFormat.allCases, selection: $f.clock) { $0.title }
@@ -173,21 +179,35 @@ private struct WorldClockSettings: View {
             SwitchRow("This Mac's time first", isOn: $f.showLocal)
             SwitchRow("Difference to your time", isOn: $f.showOffset)
         }
-        SettingsGroup("Cities", footer: "The notch shows the first \(f.count.clamped(1...5) - (f.showLocal ? 1 : 0)).") {
+    }
+    private var cities: some View {
+        SettingsGroup("Cities", footer: "The notch shows the first \(f.count.clamped(1...5) - (f.showLocal ? 1 : 0)). Drag to change the order.") {
             ForEach(f.cities) { c in
                 HStack {
-                    Text(c.name); Spacer()
-                    Button { if let i = f.cities.firstIndex(of: c), i > 0 { f.cities.swapAt(i, i - 1) } } label: { Image(systemName: "chevron.up") }.disabled(f.cities.first == c).accessibilityLabel("Move \(c.name) up")
-                    Button { f.cities.removeAll { $0 == c } } label: { Image(systemName: "minus.circle") }.accessibilityLabel("Remove \(c.name)")
-                }.buttonStyle(.borderless)
+                    Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary).accessibilityHidden(true)
+                    Text(c.name)
+                    if let z = TimeZone(identifier: c.zone) { GlassBadge(WorldCity.offset(z, from: .current, at: .now)) }
+                    Spacer()
+                    Button { if let i = f.cities.firstIndex(of: c), i > 0 { Motion.animate { f.cities.swapAt(i, i - 1) } } } label: { Image(systemName: "chevron.up") }.disabled(f.cities.first == c).accessibilityLabel("Move \(c.name) up")
+                    Button { Motion.animate { f.cities.removeAll { $0 == c } } } label: { Image(systemName: "minus.circle") }.accessibilityLabel("Remove \(c.name)")
+                }
+                .buttonStyle(.borderless)
+                .reorderable(c.id, dragging: $dragging) { from, to in
+                    guard let x = f.cities.firstIndex(where: { $0.id == from }), let y = f.cities.firstIndex(where: { $0.id == to }) else { return }
+                    f.cities.move(fromOffsets: IndexSet(integer: x), toOffset: y > x ? y + 1 : y)
+                }
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
-            TextField("Search cities or time zones", text: $query).textFieldStyle(.roundedBorder)
+            GlassSearchField("Search cities or time zones", text: $query)
             if !query.isEmpty {
                 ForEach(WorldCity.search(query, all).filter { !f.cities.contains($0) }.prefix(8)) { c in
-                    Button { f.cities.append(c); query = "" } label: { Label("\(c.name) (\(c.zone))", systemImage: "plus.circle") }.buttonStyle(.borderless)
+                    Button { Motion.animate { f.cities.append(c); query = "" } } label: { Label("\(c.name) (\(c.zone))", systemImage: "plus.circle") }.buttonStyle(.borderless)
+                        .transition(.opacity)
                 }
             }
         }
+        .springAnimation(value: f.cities)
+        .springAnimation(value: query.isEmpty)
     }
 }
 struct WorldClockTile: View {
@@ -201,7 +221,7 @@ struct WorldClockTile: View {
                         let z = TimeZone(identifier: c.zone) ?? .current
                         VStack(spacing: 5) {
                             if f.face == .analog { AnalogClock(date: t.date, zone: z).frame(width: 46, height: 46) }
-                            else { Text(f.clock.time(t.date, zone: z)).notchNumber(17).lineLimit(1).minimumScaleFactor(0.6).frame(height: 46) }
+                            else { Text(f.clock.time(t.date, zone: z)).notchNumber(17).lineLimit(1).minimumScaleFactor(0.6).frame(height: 46).counting(f.clock.time(t.date, zone: z)) }
                             Text(c.name).font(.system(size: 11, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
                             if f.showOffset { Text(WorldCity.offset(z, from: .current, at: t.date)).font(.system(size: 9.5)).foregroundStyle(Ink.tertiary).lineLimit(1).minimumScaleFactor(0.7) }
                         }.frame(maxWidth: .infinity).accessibilityElement(children: .ignore).accessibilityLabel("\(c.name), \(f.clock.time(t.date, zone: z, weekday: true))").help(f.clock.time(t.date, zone: z, weekday: true))
@@ -311,7 +331,7 @@ struct YearProgressTile: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(p.heading(t.date)).notchTitle()
-                    if f.showPercent { Text("\(Int(y * 100))%").font(.system(size: 13, weight: .semibold, design: .rounded)).foregroundStyle(tint) }
+                    if f.showPercent { Text("\(Int(y * 100))%").font(.system(size: 13, weight: .semibold, design: .rounded)).foregroundStyle(tint).counting(Int(y * 100)) }
                     Spacer()
                     if f.showLeft { Text(p.left(t.date)).notchCaption() }
                 }

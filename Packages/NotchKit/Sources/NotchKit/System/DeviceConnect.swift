@@ -221,16 +221,19 @@ final class DeviceConnectFeature: Feature {
         let width = min(max(nameWidth + CGFloat(max(1, parts.count)) * 62 + 70, 180), 420)
         let row = HStack(spacing: 8) {
             Image(systemName: icon(d.name)).font(.system(size: 13, weight: .semibold)).foregroundStyle(gone ? Ink.secondary : tint)
+                // Says hello twice when the headphones arrive.
+                .symbolEffect(.pulse, options: .repeat(2), isActive: !gone)
             Text(d.name).font(.system(size: 12.5, weight: .semibold)).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 4)
             if parts.isEmpty { Text(gone ? "Disconnected" : "Connected").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Ink.secondary).fixedSize() }
             ForEach(Array(parts.enumerated()), id: \.offset) { _, p in
                 HStack(spacing: 3) {
                     if !p.0.isEmpty { Text(p.0).foregroundStyle(Ink.secondary) }
-                    Text("\(p.2)%").monospacedDigit().foregroundStyle(p.2 <= low ? Ink.red : Ink.primary)
+                    Text("\(p.2)%").monospacedDigit().foregroundStyle(p.2 <= low ? Ink.red : Ink.primary).numericTransition()
                 }.font(.system(size: 11.5, weight: .medium)).fixedSize()
+                .transition(.scale(scale: 0.8, anchor: .trailing).combined(with: .opacity))
             }
-        }.accessibilityElement(children: .ignore).accessibilityLabel(gone ? "\(d.name) disconnected" : spoken.isEmpty ? "\(d.name) connected" : "\(d.name) connected, \(spoken)")
+        }.springAnimation(value: parts.map(\.2)).accessibilityElement(children: .ignore).accessibilityLabel(gone ? "\(d.name) disconnected" : spoken.isEmpty ? "\(d.name) connected" : "\(d.name) connected, \(spoken)")
         var a = LiveActivity(id: activityID, kind: .device, title: "\(d.name) \(gone ? "disconnected" : "connected")", subtitle: spoken, leadingWidth: 0, trailingWidth: 0, tint: tint) { EmptyView() } trailing: { EmptyView() }
             .detail(CGSize(width: width, height: 32)) { row.padding(.horizontal, 10).frame(maxHeight: .infinity).notchGlass(Capsule()).padding(.horizontal, 2).padding(.bottom, 5) }
         a.inline = (width, { AnyView(row.padding(.horizontal, 14)) })
@@ -245,6 +248,7 @@ final class DeviceConnectFeature: Feature {
                     if f.showBattery { StepperRow("Red at or below", value: bind(f, \.lowLevel), in: 5...50, format: { "\($0)%" }) }
                     SliderRow("Stay for", value: bind(f, \.seconds), in: 2...8) { String(format: "%.0f s", $0) }
                 }
+                .springAnimation(value: f.showBattery)
                 SettingsGroup("More") {
                     SwitchRow("Also show when they disconnect", isOn: bind(f, \.onDisconnect))
                     AccentRow("Colour", selection: bind(f, \.color), automatic: Ink.blue, automaticHelp: "Blue")

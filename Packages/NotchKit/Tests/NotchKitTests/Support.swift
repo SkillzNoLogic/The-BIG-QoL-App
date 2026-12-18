@@ -17,7 +17,7 @@ import QoLCore
     static func png<V: View>(_ v: V, _ size: CGSize, _ name: String, dark: Bool = true, settle: Double = 0.6) throws {
         guard let folder else { throw XCTSkip("set NOTCH_RENDER") }
         _ = NSApplication.shared
-        LiquidGlass.snapshotSafe = true
+        GlassStyle.forceFallback = true
         let h = NSHostingView(rootView: v)
         h.frame = CGRect(origin: .zero, size: size)
         let w = NSWindow(contentRect: h.frame, styleMask: .borderless, backing: .buffered, defer: false)

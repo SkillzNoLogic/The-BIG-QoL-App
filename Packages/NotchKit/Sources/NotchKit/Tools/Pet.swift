@@ -185,14 +185,14 @@ struct PetTile: View {
     var body: some View {
         VStack(spacing: 4) {
             Button { f.stroke() } label: { PetView(mood: f.mood, hue: f.hue, still: !f.animate).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(.rect) }.buttonStyle(PressStyle()).help("Stroke \(f.name)").accessibilityLabel("Stroke \(f.name)")
-                .overlay(alignment: .top) { Image(systemName: "heart.fill").font(.system(size: 13)).foregroundStyle(Ink.pink).opacity(heart ? 1 : 0).offset(y: heart ? -6 : 10) }
+                .overlay(alignment: .top) { Image(systemName: "heart.fill").font(.system(size: 13)).foregroundStyle(Ink.pink).opacity(heart ? 1 : 0).scaleEffect(heart ? 1.15 : 0.6).offset(y: heart ? -6 : 10).symbolEffect(.bounce, value: f.hearts) }
             HStack(spacing: 7) {
                 VStack(spacing: 3) { need("carrot.fill", f.pet.food, Ink.orange, "Food"); need("heart.fill", f.pet.joy, Ink.pink, "Joy") }
                 GlyphButton("carrot.fill", "Feed \(f.name)", size: 24, tint: Ink.orange) { f.feed() }
             }
         }
         .help(PetState.caption(f.mood, f.name))
-        .onChange(of: f.hearts) { withAnimation(.spring(duration: 0.4)) { heart = true }; DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { withAnimation { heart = false } } }
+        .onChange(of: f.hearts) { Motion.animate { heart = true }; DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { withAnimation(Motion.gentle) { heart = false } } }
     }
     private func need(_ i: String, _ v: Double, _ c: Color, _ l: String) -> some View { HStack(spacing: 5) { Image(systemName: i).font(.system(size: 8)).foregroundStyle(c).frame(width: 10); LevelBar(value: v, color: c, height: 4, label: l).frame(height: 8) } }
 }

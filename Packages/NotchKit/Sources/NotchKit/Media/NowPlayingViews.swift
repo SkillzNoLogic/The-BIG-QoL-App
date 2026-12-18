@@ -1,4 +1,5 @@
 import SwiftUI
+import QoLCore
 import AppKit
 
 struct ArtworkView: View {
@@ -6,16 +7,25 @@ struct ArtworkView: View {
     var size: CGFloat
     var shape = ArtShape.rounded
     var body: some View {
-        Group {
-            if let image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fill) }
-            else {
-                ZStack {
-                    LinearGradient(colors: [Color(white: 0.28), Color(white: 0.16)], startPoint: .top, endPoint: .bottom)
-                    Image(systemName: "music.note").font(.system(size: size * 0.42, weight: .medium)).foregroundStyle(Ink.secondary)
+        // A new cover cross-fades over the old one instead of popping in.
+        let key = image.map(ObjectIdentifier.init)
+        ZStack {
+            Group {
+                if let image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fill) }
+                else {
+                    ZStack {
+                        LinearGradient(colors: [Color(white: 0.28), Color(white: 0.16)], startPoint: .top, endPoint: .bottom)
+                        Image(systemName: "music.note").font(.system(size: size * 0.42, weight: .medium)).foregroundStyle(Ink.secondary)
+                    }
                 }
             }
+            .frame(width: size, height: size)
+            .id(key)
+            .transition(.opacity.combined(with: .scale(scale: 1.04)))
         }
         .frame(width: size, height: size).clipShape(.rect(cornerRadius: size * shape.radius, style: .continuous))
+        .springAnimation(value: key, Motion.gentle)
+        .springAnimation(value: shape, Motion.snappy)
         .accessibilityHidden(true)
     }
 }
@@ -111,11 +121,12 @@ struct NowPlayingTile: View {
             HStack(spacing: 14) {
                 Button(action: f.artworkClicked) { ArtworkView(image: f.artwork, size: 92, shape: f.artShape) }.buttonStyle(PressStyle()).accessibilityLabel(f.artClick.title)
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(alignment: .top, spacing: 4) { Text(f.media.title).notchTitle().lineLimit(1); Spacer(minLength: 0); PopOutButton(size: 18) }
-                    Text(f.media.artist).notchCaption().lineLimit(1)
+                    HStack(alignment: .top, spacing: 4) { Text(f.media.title).notchTitle().lineLimit(1).contentTransition(.opacity); Spacer(minLength: 0); PopOutButton(size: 18) }
+                    Text(f.media.artist).notchCaption().lineLimit(1).contentTransition(.opacity)
                     Spacer(minLength: 0)
                     TransportButtons(f: f, size: 26).frame(maxWidth: .infinity)
                 }
+                .springAnimation(value: f.media.title, Motion.gentle)
             }
         }
     }
@@ -130,13 +141,15 @@ struct NowPlayingPage: View {
             HStack(spacing: 22) {
                 Button(action: f.artworkClicked) {
                     ArtworkView(image: f.artwork, size: 196, shape: f.artShape).shadow(color: f.accent.opacity(0.28), radius: 22)
+                    .scaleEffect(f.media.playing || Motion.reduced ? 1 : 0.94).springAnimation(value: f.media.playing)
                 }.buttonStyle(PressStyle()).accessibilityLabel(f.artClick.title)
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(f.media.title).font(.system(size: 18, weight: .bold)).lineLimit(2)
-                            Text([f.media.artist, f.showAlbum ? f.media.album : ""].filter { !$0.isEmpty }.joined(separator: " · ")).font(.system(size: 12.5)).foregroundStyle(Ink.secondary).lineLimit(1)
+                            Text(f.media.title).font(.system(size: 18, weight: .bold)).lineLimit(2).contentTransition(.opacity)
+                            Text([f.media.artist, f.showAlbum ? f.media.album : ""].filter { !$0.isEmpty }.joined(separator: " · ")).font(.system(size: 12.5)).foregroundStyle(Ink.secondary).lineLimit(1).contentTransition(.opacity)
                         }
+                        .springAnimation(value: f.media.title, Motion.gentle)
                         Spacer()
                         PopOutButton()
                         VisualiserBars(playing: f.media.playing && f.visualiser, color: f.accent, count: 4).frame(width: 22, height: 18)

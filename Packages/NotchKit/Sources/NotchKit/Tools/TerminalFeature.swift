@@ -157,6 +157,8 @@ struct TerminalPage: View {
                         .onSubmit { f.submit(text); text = ""; recall = nil; focused = true }
                         .onKeyPress(.upArrow) { step(-1) }.onKeyPress(.downArrow) { step(1) }
                 }.padding(.horizontal, 10).frame(height: 28).notchCard(9)
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Ink.green.opacity(focused ? 0.45 : 0), lineWidth: 1))
+                .springAnimation(value: focused, Motion.snappy)
                 GlyphButton("stop.fill", "Interrupt (Control-C)", tint: Ink.red) { f.control(3) }
                 GlyphButton("eraser", "Clear") { f.clear() }
                 GlyphButton("arrow.clockwise", "New session") { f.restart() }

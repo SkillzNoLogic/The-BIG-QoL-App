@@ -41,6 +41,9 @@ struct NotchRootView: View {
         .padding(.top, display.layout.topInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .ignoresSafeArea()
+        // Opening and closing morph with the phase spring (at the user's speed); other size changes, such as a
+        // new activity or another tab, with the content spring.
+        .animation(display.phaseAnimation ?? Motion.content, value: phase)
         .animation(Motion.content, value: size)
         .environment(\.colorScheme, .dark)
         .foregroundStyle(Ink.primary)
@@ -57,7 +60,10 @@ struct NotchRootView: View {
         case .expanded:
             ExpandedContent(display: display, feature: feature)
                 .transition(Motion.reduced ? AnyTransition.opacity : .asymmetric(
-                    insertion: .scale(scale: 0.94, anchor: .top).combined(with: .opacity), removal: .opacity.animation(.easeOut(duration: 0.1))))
+                    // The shape leads; the content grows out of the camera housing a moment later.
+                    insertion: .scale(scale: 0.9, anchor: .top).combined(with: .opacity).combined(with: .offset(y: -6))
+                        .animation(Motion.content.delay(0.04)),
+                    removal: .scale(scale: 0.96, anchor: .top).combined(with: .opacity).animation(.easeOut(duration: 0.1))))
         }
     }
 }
@@ -101,7 +107,7 @@ struct ClosedContent: View {
                 if let s = a.detailSize, let d = a.detail, a.inline == nil || display.layout.hasHardwareNotch {
                     d().frame(width: s.width, height: s.height)
                 }
-            }.id(a.id).transition(.opacity)
+            }.id(a.id).transition(.opacity.combined(with: .scale(scale: 0.96)))
         } else if display.layout.resolvedStyle == .bar {
             HStack {
                 Text(.now, format: .dateTime.weekday(.abbreviated).day().month(.abbreviated)).foregroundStyle(Ink.secondary)
@@ -161,11 +167,18 @@ struct ExpandedContent: View {
                     HomeGrid(display: display, feature: feature).id("home")
                 }
             }
-            .transition(.opacity)
+            .transition(pageTransition)
             .padding(.horizontal, NotchLayout.padding)
             .padding(.bottom, NotchLayout.padding)
         }
         .overlay(alignment: .bottom) { banner }
+    }
+    /// Pages cross-fade and drift in from the side of the tab that was picked.
+    private var pageTransition: AnyTransition {
+        guard !Motion.reduced else { return .opacity }
+        let x = 16 * CGFloat(display.tabStep)
+        return .asymmetric(insertion: .opacity.combined(with: .offset(x: x)).combined(with: .scale(scale: 0.985)),
+                           removal: .opacity.combined(with: .offset(x: -x)).animation(.easeOut(duration: 0.12)))
     }
     /// Messages and levels stay visible while a page is open.
     @ViewBuilder private var banner: some View {
@@ -208,7 +221,8 @@ struct NotchHeader: View {
                 if l.hasHardwareNotch { Spacer(minLength: 0) }
                 if display.feature.headerClock {
                     TimelineView(.everyMinute) { t in
-                        Text(display.feature.clockFormat.time(t.date)).font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(Ink.secondary)
+                        let time = display.feature.clockFormat.time(t.date)
+                        Text(time).font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(Ink.secondary).counting(time)
                     }
                 }
                 if display.selectedPage == nil {
@@ -231,7 +245,7 @@ struct NotchHeader: View {
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: icon).font(.system(size: 12, weight: .semibold)).frame(width: 16)
-                if on { Text(title).font(.system(size: 11.5, weight: .semibold)).fixedSize() }
+                if on { Text(title).font(.system(size: 11.5, weight: .semibold)).fixedSize().transition(.opacity.combined(with: .scale(scale: 0.8, anchor: .leading))) }
             }
             .foregroundStyle(on ? Ink.primary : Ink.secondary)
             .padding(.horizontal, on ? 9 : 6).frame(height: 24)
@@ -258,7 +272,7 @@ struct NotchFill<S: Shape>: View {
         case .glass:
             if reduceTransparency {
                 shape.fill(.black)
-            } else if LiquidGlass.available, #available(macOS 26, *) {
+            } else if GlassStyle.isLiquid, #available(macOS 26, *) {
                 // Darkness tints the glass itself, so the glass keeps its edge highlights.
                 Color.clear.glassEffect(.regular.tint(.black.opacity(darkness.clamped(0...1))), in: shape)
             } else {

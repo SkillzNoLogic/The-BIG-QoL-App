@@ -106,7 +106,10 @@ struct FloatingPlayerView: View {
                         else { EmptyHint(icon: "quote.bubble", title: "Lyrics are off", detail: "Turn on Lyrics to see synced lyrics here. They come from lrclib.net.") }
                     case .upNext: UpNextList(f: f)
                     }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .id(f.pane)
+                .transition(.opacity.combined(with: .offset(y: 8)))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 12)
         }
@@ -120,11 +123,13 @@ private struct TrackTitle: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(m.media.title.isEmpty ? "Nothing playing" : m.media.title).font(.system(size: size, weight: .bold)).lineLimit(lines)
-                .foregroundStyle(m.media.title.isEmpty ? Ink.secondary : Ink.primary)
+                .foregroundStyle(m.media.title.isEmpty ? Ink.secondary : Ink.primary).contentTransition(.opacity)
             if !m.media.artist.isEmpty || !m.media.album.isEmpty {
                 Text([m.media.artist, m.media.album].filter { !$0.isEmpty }.joined(separator: " · ")).font(.system(size: size - 2)).foregroundStyle(Ink.secondary).lineLimit(1)
+                    .contentTransition(.opacity)
             }
         }
+        .springAnimation(value: m.media.title, Motion.gentle)
     }
 }
 
@@ -177,15 +182,10 @@ private struct PanePicker: View {
     var tint: Color
     var body: some View {
         HStack(spacing: 6) {
-            HStack(spacing: 2) {
-                item(.lyrics, "Lyrics", "quote.bubble")
-                item(.upNext, "Up Next", "list.bullet")
-            }.padding(2).notchGlass(Capsule())
+            GlassTabs(selection: Binding(get: { f.pane }, set: { f.setPane($0) }), items: [(.lyrics, "Lyrics", "quote.bubble"), (.upNext, "Up Next", "list.bullet")])
+                .tint(tint)
             Spacer()
         }
-    }
-    private func item(_ p: FloatingPlayerFeature.Pane, _ title: String, _ icon: String) -> some View {
-        GlassSegment(title: title, icon: icon, on: f.pane == p, tint: tint) { f.setPane(p) }
     }
 }
 
@@ -240,6 +240,7 @@ struct UpNextList: View {
                                 Spacer(minLength: 4)
                                 if t.duration > 0 { Text(t.duration.clock).font(.system(size: 11, design: .rounded)).monospacedDigit().foregroundStyle(Ink.tertiary) }
                             }.padding(.vertical, 5).padding(.horizontal, 6)
+                            .hoverLift()
                         }
                     }
                 }.scrollIndicators(.never)

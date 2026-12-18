@@ -234,6 +234,7 @@ enum ToastActivity {
         let width = min(max(w, 150), 400)
         let row = HStack(spacing: 8) {
             Image(systemName: icon).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white.opacity(0.75))
+                .symbolEffect(.bounce, options: .nonRepeating, value: text)
             Text(text).font(.system(size: 12.5, weight: .medium)).lineLimit(2).minimumScaleFactor(0.85)
         }
         var a = LiveActivity(id: "toast", kind: .toast, title: text, leadingWidth: 0, trailingWidth: 0) { EmptyView() } trailing: { EmptyView() }

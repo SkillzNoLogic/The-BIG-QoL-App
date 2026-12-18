@@ -133,18 +133,20 @@ struct MeditationPage: View {
                             Button { f.patternID = p.id } label: {
                                 HStack { Text(p.title).font(.system(size: 12.5, weight: .medium)); Spacer(); if f.patternID == p.id { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(f.tint) } }
                                     .padding(.horizontal, 11).frame(height: 28).notchCard(9, tint: f.patternID == p.id ? f.tint.opacity(0.3) : nil)
-                            }.buttonStyle(PressStyle()).accessibilityAddTraits(f.patternID == p.id ? .isSelected : [])
+                            }.buttonStyle(PressStyle()).hoverLift().accessibilityAddTraits(f.patternID == p.id ? .isSelected : [])
                         }
                     }
                     HStack(spacing: 8) {
                         GlyphButton("minus", "Shorter") { f.minutes = max(1, f.minutes - 1) }
-                        Text("\(Int(f.minutes)) min").notchNumber(15).frame(width: 58)
+                        Text("\(Int(f.minutes)) min").notchNumber(15).frame(width: 58).springAnimation(value: f.minutes, Motion.snappy)
                         GlyphButton("plus", "Longer") { f.minutes = min(60, f.minutes + 1) }
                         Spacer()
                         Button("Begin") { f.begin() }.buttonStyle(PillButtonStyle(tint: f.tint, prominent: true))
                     }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
+            .springAnimation(value: f.ends == nil)
+            .springAnimation(value: f.patternID, Motion.snappy)
         }
     }
 }
@@ -270,10 +272,15 @@ struct WaterTile: View {
     var body: some View {
         VStack(spacing: 6) {
             let goal = f.waterGoal.clamped(4...12)
-            HStack { Text("Water").notchTitle(); Spacer(); Text("\(f.glassesToday)/\(goal)").notchCaption().monospacedDigit() }
+            HStack { Text("Water").notchTitle(); Spacer(); Text("\(f.glassesToday)/\(goal)").notchCaption().monospacedDigit().counting(f.glassesToday) }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: goal > 8 ? 6 : 4), spacing: 4) {
-                ForEach(0..<goal, id: \.self) { i in Image(systemName: i < f.glassesToday ? "drop.fill" : "drop").font(.system(size: 14)).foregroundStyle(i < f.glassesToday ? Ink.blue : Ink.tertiary) }
-            }.accessibilityHidden(true)
+                ForEach(0..<goal, id: \.self) { i in
+                    Image(systemName: i < f.glassesToday ? "drop.fill" : "drop").font(.system(size: 14)).foregroundStyle(i < f.glassesToday ? Ink.blue : Ink.tertiary)
+                        .contentTransition(.symbolEffect(.replace))
+                        // The glass just drunk splashes.
+                        .symbolEffect(.bounce, value: i == f.glassesToday - 1 ? f.glassesToday : 0)
+                }
+            }.accessibilityHidden(true).springAnimation(value: f.glassesToday, Motion.snappy)
             HStack { GlyphButton("minus", "One glass less", size: 22) { f.drink(-1) }; Spacer(); GlyphButton("plus", "One glass more", size: 22, tint: Ink.blue) { f.drink(1) } }
         }
     }

@@ -190,16 +190,18 @@ private struct NotificationSettings: View {
             }
             SettingsGroup("Ignored apps", footer: "Banners of these apps are left alone: not repeated, not closed. Use the name the banner shows, such as Mail.") {
                 ForEach(f.ignored, id: \.self) { a in
-                    HStack { Text(a); Spacer(); Button { f.ignored.removeAll { $0 == a } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).accessibilityLabel("Stop ignoring \(a)") }
+                    HStack { Text(a); Spacer(); Button { Motion.animate { f.ignored.removeAll { $0 == a } } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).accessibilityLabel("Stop ignoring \(a)") }
+                        .transition(.move(edge: .top).combined(with: .opacity))
                 }
                 HStack {
                     TextField("App name", text: $app).textFieldStyle(.roundedBorder).onSubmit(add)
                     Button("Ignore", action: add).glassButtonStyle().disabled(app.trimmingCharacters(in: .whitespaces).isEmpty)
                     if !f.recentApps.isEmpty {
-                        Menu("Recent") { ForEach(f.recentApps.filter { a in !f.ignored.contains(a) }, id: \.self) { a in Button(a) { f.ignored.append(a) } } }.fixedSize()
+                        Menu("Recent") { ForEach(f.recentApps.filter { a in !f.ignored.contains(a) }, id: \.self) { a in Button(a) { Motion.animate { f.ignored.append(a) } } } }.fixedSize()
                     }
                 }
             }
+            .springAnimation(value: f.ignored)
         }
     }
     private func add() {
@@ -233,9 +235,10 @@ struct NotificationsPage: View {
                             }
                             Spacer()
                             Text(f.clock.time(e.at)).notchCaption()
-                        }.padding(.horizontal, 10).frame(height: 42).notchCard(11)
+                        }.padding(.horizontal, 10).frame(height: 42).notchCard(11).hoverLift(1.01)
+                        .transition(.move(edge: .top).combined(with: .opacity))
                     }
-                }.notchGlassGroup(spacing: 3)
+                }.glassGroup(spacing: 3).springAnimation(value: f.recent.map(\.id))
             }.scrollIndicators(.never)
             .overlay(alignment: .bottomTrailing) { Button("Clear", action: f.clear).buttonStyle(PillButtonStyle()).background(Capsule().fill(.black.opacity(0.6)).blur(radius: 6)) }
         }
