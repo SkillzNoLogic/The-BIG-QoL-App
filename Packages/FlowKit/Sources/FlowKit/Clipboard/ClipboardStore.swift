@@ -138,7 +138,7 @@ enum ClipColor {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(f))
         }
     }
-    static func search(_ entries: [ClipEntry], _ q: String, kind: ClipEntry.Kind? = nil) -> [ClipEntry] {
+    static func search(_ entries: [ClipEntry], _ q: String, kind: ClipEntry.Kind? = nil, pinnedFirst: Bool = true) -> [ClipEntry] {
         let words = FuzzyMatcher.fold(q.trimmed).split(separator: " ")
         let hits = entries.filter { e in
             guard kind == nil || e.kind == kind else { return false }
@@ -146,7 +146,7 @@ enum ClipColor {
             let t = FuzzyMatcher.fold(String(e.text.prefix(20000)) + " " + (e.app ?? "") + " " + e.kind.rawValue)
             return words.allSatisfy { t.contains($0) }
         }
-        return hits.filter(\.pinned) + hits.filter { !$0.pinned }
+        return pinnedFirst ? hits.filter(\.pinned) + hits.filter { !$0.pinned } : hits
     }
 
     func write(_ e: ClipEntry, to pb: NSPasteboard, plain: Bool = false) -> Bool {

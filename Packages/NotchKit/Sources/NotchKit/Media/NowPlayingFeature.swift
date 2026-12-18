@@ -8,11 +8,23 @@ import QoLCore
 final class NowPlayingFeature: Feature {
     @Published private(set) var media = MediaInfo()
     @Published private(set) var artwork: NSImage?
-    @Published private(set) var accent = Color.white
+    /// The liveliest colour of the cover.
+    @Published private(set) var coverColor = Color.white
     @Published private(set) var sourceNote: String?
     @Published private(set) var appVolume: Double?
     @Setting("now-playing.visualiser") var visualiser = true
     @Setting("now-playing.showPaused") var showPaused = false
+    /// Colour of the scrubber, the bars and the glow; automatic follows the cover.
+    @Setting("now-playing.accent") var accentChoice = Accent.automatic
+    @Setting("now-playing.artShape") var artShape = ArtShape.rounded
+    @Setting("now-playing.artClick") var artClick = ArtClick.openPlayer
+    @Setting("now-playing.showAlbum") var showAlbum = true
+    @Setting("now-playing.showVolume") var showVolume = true
+    @Setting("now-playing.showShuffle") var showShuffle = true
+    /// Right of the scrubber: time left, or the length of the track.
+    @Setting("now-playing.remaining") var showRemaining = true
+    /// Seconds a paused track stays next to the closed notch.
+    @Setting("now-playing.pauseLinger") var pauseLinger = 8.0
     /// Extra row under the closed notch (lyrics).
     var detail: (() -> (CGSize, AnyView)?)? { didSet { refreshActivity() } }
 
@@ -54,7 +66,7 @@ final class NowPlayingFeature: Feature {
         helper.stop(); helper.onLine = nil; helper.onUnavailable = nil
         tokens.forEach(DistributedNotificationCenter.default().removeObserver); tokens = []
         bag = []; pauseTimer?.cancel(); pauseTimer = nil
-        media = MediaInfo(); artwork = nil; accent = .white; sourceNote = nil; helperWorks = false
+        media = MediaInfo(); artwork = nil; coverColor = .white; sourceNote = nil; helperWorks = false
         LiveActivities.shared.end("music")
     }
 
@@ -82,7 +94,7 @@ final class NowPlayingFeature: Feature {
         if !i.playing, !showPaused {
             // Keep a paused track around briefly so that play can be pressed again.
             let w = DispatchWorkItem { [weak self] in self?.refreshActivity() }
-            pauseTimer = w; DispatchQueue.main.asyncAfter(deadline: .now() + 8.1, execute: w)
+            pauseTimer = w; DispatchQueue.main.asyncAfter(deadline: .now() + pauseLinger + 0.1, execute: w)
             pausedAt = pausedAt ?? Date()
         } else { pausedAt = nil }
     }
@@ -90,14 +102,14 @@ final class NowPlayingFeature: Feature {
     private func setArtwork(_ d: Data?) {
         let img = d.flatMap(NSImage.init(data:))
         artwork = img
-        accent = img.flatMap(AccentColor.of) ?? .white
+        coverColor = img.flatMap(AccentColor.of) ?? .white
     }
 
     func refreshActivity() {
-        let recent = pausedAt.map { Date().timeIntervalSince($0) < 8 } ?? true
+        let recent = pausedAt.map { Date().timeIntervalSince($0) < pauseLinger } ?? true
         guard isRunning || Settings.isTesting, !media.title.isEmpty, media.playing || showPaused || recent else { LiveActivities.shared.end("music"); return }
         var a = LiveActivity(id: "music", kind: .music, title: media.title, subtitle: media.artist, leadingWidth: 22, trailingWidth: 22, tab: "now-playing.page", tint: accent) { [weak self] in
-            ArtworkView(image: self?.artwork, size: 20)
+            ArtworkView(image: self?.artwork, size: 20, shape: self?.artShape ?? .rounded)
         } trailing: { [weak self] in
             VisualiserBars(playing: (self?.media.playing ?? false) && (self?.visualiser ?? false), color: self?.accent ?? .white).frame(width: 18, height: 14)
         }
@@ -127,6 +139,16 @@ final class NowPlayingFeature: Feature {
             if let k = a.mediaKey, MediaKeys.post(k) { return }
             if let c = a.remoteCommand, await MediaHelper.remote("$.MRMediaRemoteSendCommand(\(c), null)") { return }
             if !Settings.isTesting { Toast.show("The player did not accept the command", icon: "exclamationmark.triangle") }
+        }
+    }
+    /// The colour everything of this feature is drawn in.
+    var accent: Color { accentChoice.color(coverColor) }
+    /// What a click on the cover does.
+    func artworkClicked() {
+        switch artClick {
+        case .openPlayer: openPlayer()
+        case .playPause: perform(.playPause)
+        case .openTab: NotchFeature.show(tab: "now-playing.page")
         }
     }
     var canShuffle: Bool { MediaAction.shuffle(true).script(for: media.bundleID) != nil }
@@ -163,12 +185,43 @@ final class NowPlayingFeature: Feature {
 private struct NowPlayingSettings: View {
     @ObservedObject var f: NowPlayingFeature
     var body: some View {
-        SettingsGroup("Now Playing", footer: "macOS asks once whether this app may control Music or Spotify. That is used for seeking, shuffle and volume.") {
-            SettingsRow("Moving bars next to the notch", detail: "Decorative. They move while something plays.") { Toggle("", isOn: $f.visualiser).toggleStyle(.switch) }
-            SettingsRow("Keep showing a paused track") { Toggle("", isOn: $f.showPaused).toggleStyle(.switch) }
-            if let n = f.sourceNote { Label(n, systemImage: "info.circle").foregroundStyle(.secondary) }
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Appearance") {
+                AccentRow("Colour", detail: "Used for the scrubber, the bars and Edge Glow.", selection: $f.accentChoice, automatic: f.coverColor, automaticHelp: "Taken from the cover")
+                ChoiceRow("Cover", ArtShape.allCases, selection: $f.artShape) { $0.title }
+                SwitchRow("Moving bars next to the notch", detail: "Decorative. They move while something plays.", isOn: $f.visualiser)
+            }
+            SettingsGroup("Behaviour") {
+                ChoiceRow("Clicking the cover", ArtClick.allCases, selection: $f.artClick, segmented: false) { $0.title }
+                SwitchRow("Keep showing a paused track", isOn: $f.showPaused)
+                if !f.showPaused { SliderRow("Hide a paused track after", value: $f.pauseLinger, in: 2...60) { "\(Int($0)) s" } }
+            }
+            SettingsGroup("Content", footer: "macOS asks once whether this app may control Music or Spotify. That is used for seeking, shuffle and volume.") {
+                SwitchRow("Album name", isOn: $f.showAlbum)
+                SwitchRow("Volume slider", isOn: $f.showVolume)
+                SwitchRow("Shuffle button", detail: "Only Music and Spotify can shuffle from here.", isOn: $f.showShuffle)
+                ChoiceRow("Right of the scrubber", [true, false].map(TimeLabel.init), selection: Binding(get: { TimeLabel(id: f.showRemaining) }, set: { f.showRemaining = $0.id })) { $0.id ? "Time left" : "Length" }
+                if let n = f.sourceNote { Label(n, systemImage: "info.circle").foregroundStyle(.secondary) }
+            }
         }
     }
+    private struct TimeLabel: Identifiable, Hashable { let id: Bool }
+}
+
+/// How the cover is cut.
+enum ArtShape: String, Codable, CaseIterable, Identifiable {
+    case rounded, square, circle
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+    /// Corner radius as a share of the side.
+    var radius: CGFloat { switch self { case .rounded: 0.2; case .square: 0.06; case .circle: 0.5 } }
+}
+
+/// What clicking the cover does.
+enum ArtClick: String, Codable, CaseIterable, Identifiable {
+    case openPlayer, playPause, openTab
+    var id: String { rawValue }
+    var title: String { switch self { case .openPlayer: "Opens the player app"; case .playPause: "Plays or pauses"; case .openTab: "Opens the Music tab" } }
 }
 
 /// Posts the same system event as the keys on an Apple keyboard.

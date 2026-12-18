@@ -44,6 +44,15 @@ enum NotchStyle: String, Codable, CaseIterable, Identifiable {
     var title: String { switch self { case .notch: "Notch"; case .island: "Floating pill"; case .bar: "Bar" } }
 }
 
+/// What the shape is filled with.
+enum NotchBackground: String, Codable, CaseIterable, Identifiable {
+    case solid, glass, tinted
+    var id: String { rawValue }
+    var title: String { switch self { case .solid: "Black"; case .glass: "Frosted glass"; case .tinted: "Tinted" } }
+    /// Closed over a camera housing the shape has to stay black, or it would not blend in with the housing.
+    func resolved(phase: NotchPhase, hardwareNotch: Bool) -> NotchBackground { phase == .closed && hardwareNotch ? .solid : self }
+}
+
 enum IdleLook: String, Codable, CaseIterable, Identifiable {
     case automatic, full, slim, hidden
     var id: String { rawValue }

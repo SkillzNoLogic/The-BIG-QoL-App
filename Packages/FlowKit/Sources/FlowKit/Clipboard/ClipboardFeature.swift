@@ -18,6 +18,19 @@ import QoLCore
     @Setting("clipboard.finderPasteImage") var finderPasteImage = false
     @Setting("clipboard.denied") var denied = ["com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop", "com.apple.keychainaccess", "com.apple.Passwords", "com.dashlane.Dashlane", "com.lastpass.LastPass",
                                                "org.keepassxc.keepassxc", "in.sinew.Enpass-Desktop", "me.proton.pass.electron"]
+    // Window and list
+    @Setting("clipboard.panelWidth") var panelWidth = 760.0
+    @Setting("clipboard.panelHeight") var panelHeight = 460.0
+    @Setting("clipboard.showSource") var showSource = true
+    @Setting("clipboard.pinnedFirst") var pinnedFirst = true
+    @Setting("clipboard.widgetCount") var widgetCount = 4
+    // What is saved
+    @Setting("clipboard.skipKinds") var skipKinds: [ClipEntry.Kind] = []
+    @Setting("clipboard.minLength") var minLength = 1
+    @Setting("clipboard.maxImageMB") var maxImageMB = 30.0
+    // Pasting
+    @Setting("clipboard.returnAction") var returnAction = ClipReturnAction.paste
+    @Setting("clipboard.mergeSeparator") var mergeSeparator = "\n"
     @Published private(set) var entries: [ClipEntry] = []
     @Published var stackMode = false
     @Published private(set) var stack: [UUID] = []
@@ -82,7 +95,9 @@ import QoLCore
         if e.sensitive == true { autoClear.copied(changeCount: seen, sensitive: true, entry: e.id, at: now) } else { autoClear.attach(e.id, changeCount: seen) }
     }
     @discardableResult func capture(from bundleID: String?, name: String?) -> ClipEntry? {
-        guard let store, !(bundleID.map { denied.contains($0) } ?? false), let c = ClipContent.read(pasteboard, images: saveImages) else { return nil }
+        guard let store, !(bundleID.map { denied.contains($0) } ?? false),
+              let c = ClipContent.read(pasteboard, images: saveImages && !skipKinds.contains(.image), maxBytes: Int(maxImageMB * 1_000_000)),
+              Self.keeps(c, skip: skipKinds, minLength: minLength) else { return nil }
         do {
             let e = try store.add(c, app: name)
             if stackMode { stack.append(e.id) }
@@ -90,6 +105,12 @@ import QoLCore
             if c.kind == .image, ocr, e.text.isEmpty, let d = c.blob { recognise(d, for: e.id) }
             return e
         } catch { Toast.show("Clipboard history: \(error.localizedDescription)", icon: "exclamationmark.triangle"); return nil }
+    }
+
+    /// Kinds the user does not want, and text shorter than the minimum, are not saved.
+    static func keeps(_ c: ClipContent, skip: [ClipEntry.Kind], minLength: Int) -> Bool {
+        guard !skip.contains(c.kind) else { return false }
+        return [.text, .rich].contains(c.kind) ? c.text.trimmed.count >= max(1, minLength) : true
     }
 
     // MARK: auto-clear
@@ -159,7 +180,7 @@ import QoLCore
 
     // MARK: use
 
-    func search(_ q: String, kind: ClipEntry.Kind? = nil) -> [ClipEntry] { ClipboardStore.search(entries, q, kind: kind) }
+    func search(_ q: String, kind: ClipEntry.Kind? = nil) -> [ClipEntry] { ClipboardStore.search(entries, q, kind: kind, pinnedFirst: pinnedFirst) }
     @discardableResult func copy(_ e: ClipEntry, plain: Bool = false) -> Bool {
         let ok = store?.write(e, to: pasteboard, plain: plain) ?? false
         if !ok { Toast.show(e.kind == .files ? "These files no longer exist" : "This entry has no text", icon: "exclamationmark.triangle") }
@@ -197,7 +218,7 @@ import QoLCore
     func showPanel() {
         if panel.isOpen { panel.close(); return }
         list.reset()
-        panel.show(CGSize(width: 760, height: 460)) { ClipboardPanel(f: self, m: list) }
+        panel.show(CGSize(width: panelWidth.clamped(to: 600...1400), height: panelHeight.clamped(to: 320...1000))) { ClipboardPanel(f: self, m: list) }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             guard let self, let w = self.panel.window, e.window === w else { return e }
             if (w.firstResponder as? NSTextView)?.hasMarkedText() == true { return e }
@@ -219,6 +240,8 @@ import QoLCore
     override var notchWidgets: [NotchWidget] { [NotchWidget(id: "clipboard.recent", title: "Clipboard", icon: "doc.on.clipboard", size: .medium) { ClipboardWidget(f: self) }] }
     override var settingsView: AnyView? { AnyView(ClipboardSettings(f: self)) }
 }
+
+enum ClipReturnAction: String, Codable, CaseIterable { case paste = "Paste into the app", copy = "Copy only" }
 
 enum OCR {
     static func text(in image: Data) async -> String {
@@ -251,7 +274,10 @@ enum OCR {
         case (kVK_DownArrow, []): if n > 0 { index = min(index + 1, n - 1) }; return true
         case (kVK_UpArrow, []): index = max(index - 1, 0); return true
         case (kVK_DownArrow, .shift), (kVK_UpArrow, .shift): if let c = current { toggleMark(c); index = max(0, min(n - 1, index + (code == kVK_DownArrow ? 1 : -1))) }; return true
-        case (kVK_Return, []): marked.count > 1 ? f.merge(marked) : current.map { f.paste($0) }; return true
+        case (kVK_Return, []):
+            if marked.count > 1 { f.merge(marked, separator: f.mergeSeparator) }
+            else if let c = current { if f.returnAction == .copy { if f.copy(c) { f.closePanel() } } else { f.paste(c) } }
+            return true
         case (kVK_Return, .option): current.map { f.paste($0, plain: true) }; return true
         case (kVK_Return, .command): if let c = current, f.copy(c) { f.closePanel() }; return true
         case (kVK_Delete, .command): if let c = current { f.delete(marked.isEmpty ? [c.id] : Set(marked)); marked = []; index = min(index, max(0, n - 2)) }; return true

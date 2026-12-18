@@ -4,22 +4,51 @@ import QoLCore
 struct NotchSettingsView: View {
     @ObservedObject var f: NotchFeature
     @ObservedObject private var registry = FeatureRegistry.shared
+    @ObservedObject private var hotkeys = HotkeyCenter.shared
     /// Display whose order is edited; nil edits the order for all displays.
     @State private var display: String?
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            SettingsGroup("Look", footer: "Displays with a camera housing always use the notch shape. Automatic shows a full-height notch next to a menu bar and a thin line where there is none.") {
+            SettingsGroup("Appearance", footer: "Displays with a camera housing always use the notch shape, and stay black while closed so they blend in with the housing. Automatic shows a full-height notch next to a menu bar and a thin line where there is none.") {
                 SettingsRow("Style") { Picker("Style", selection: $f.style) { ForEach(NotchStyle.allCases) { Text($0.title).tag($0) } }.fixedSize() }
-                SettingsRow("Size when open") { Picker("Size", selection: $f.size) { ForEach(NotchSize.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented).fixedSize() }
+                SettingsRow("Size when open", detail: "Compact fits three widgets in a row, Wide five.") { Picker("Size", selection: $f.size) { ForEach(NotchSize.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented).fixedSize() }
                 SettingsRow("When idle, without a camera housing") { Picker("Idle", selection: $f.idle) { ForEach(IdleLook.allCases) { Text($0.title).tag($0) } }.fixedSize() }
                 SliderRow("Corner radius", value: $f.radius, in: 10...36) { "\(Int($0)) pt" }
+                ChoiceRow("Background", NotchBackground.allCases, selection: $f.background) { $0.title }
+                if f.background == .tinted {
+                    AccentRow("Tint", selection: $f.tint, automatic: Ink.blue, automaticHelp: "Blue")
+                    SliderRow("Tint strength", value: $f.tintStrength, in: 0.05...0.8) { "\(Int($0 * 100))%" }
+                }
+                if f.background == .glass { SliderRow("Darkness over the glass", value: $f.glassDarkness, in: 0...0.9) { "\(Int($0 * 100))%" } }
+                SliderRow("Shadow", value: $f.shadow, in: 0...1) { $0 < 0.01 ? "Off" : "\(Int($0 * 100))%" }
+                SwitchRow("Light edge", detail: "A faint outline that keeps the shape visible over dark windows.", isOn: $f.edgeHighlight)
+                SwitchRow("Clock at the top right when open", isOn: $f.headerClock)
+                ChoiceRow("Clock", ClockFormat.allCases, selection: $f.clockFormat) { $0.title }
             }
-            SettingsGroup("Opening", footer: "A click, a two-finger swipe down, a shortcut or dragging a file onto the notch always open it. Swipe up on its top row, press Esc or click elsewhere to close.") {
-                SettingsRow("Show a preview when the pointer touches it") { Toggle("", isOn: $f.peekOnHover).toggleStyle(.switch) }
-                SettingsRow("Open when the pointer rests on it") { Toggle("", isOn: $f.hoverExpands).toggleStyle(.switch) }
+            SettingsGroup("Opening", footer: "Dragging a file onto the notch always opens it. Swipe up on its top row, press Esc or click elsewhere to close.") {
+                SwitchRow("Show a preview when the pointer touches it", isOn: $f.peekOnHover)
+                SwitchRow("Open when the pointer rests on it", isOn: $f.hoverExpands)
                 if f.hoverExpands { SliderRow("Rest for", value: $f.hoverDelay, in: 0.05...1.5) { String(format: "%.2f s", $0) } }
+                SwitchRow("Open with a click", isOn: $f.clickOpens)
+                SwitchRow("Open with a two-finger swipe down", isOn: $f.swipeOpens)
+                if let c = f.commands.first {
+                    SettingsRow("Keyboard shortcut", detail: "Opens or closes the notch on the display with the pointer.") {
+                        HotkeyRecorder(Binding(get: { hotkeys.binding(for: c) }, set: { hotkeys.bind(c, to: $0) }))
+                    }
+                }
                 SliderRow("Close after leaving", value: $f.closeDelay, in: 0.05...2) { String(format: "%.2f s", $0) }
-                SettingsRow("Trackpad feedback") { Toggle("", isOn: $f.haptics).toggleStyle(.switch) }
+                SliderRow("Animation speed", value: $f.speed, in: 0.5...2) { $0 == 1 ? "Normal" : String(format: "%.1f×", $0) }
+                SettingsRow("Open on", detail: "The tab shown when the notch opens. Activities such as a call or a timer still open their own tab.") {
+                    Picker("Open on", selection: $f.defaultTab) {
+                        Text("Last used tab").tag("")
+                        Text("Home").tag(NotchDisplay.homeTab)
+                        ForEach(registry.notchWidgets.filter { $0.size == .page }) { Text($0.title).tag($0.id) }
+                        if !f.defaultTab.isEmpty, f.defaultTab != NotchDisplay.homeTab, !registry.notchWidgets.contains(where: { $0.id == f.defaultTab }) {
+                            Text("A tab of a feature that is off").tag(f.defaultTab)
+                        }
+                    }.fixedSize()
+                }
+                SwitchRow("Trackpad feedback", isOn: $f.haptics)
             }
             SettingsGroup("Displays") {
                 ForEach(f.screenProvider()) { s in

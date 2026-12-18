@@ -37,6 +37,14 @@ final class CalendarFeature: Feature {
     @Setting("calendar-widget.hidden") var hiddenCalendars: Set<String> = []
     @Setting("calendar-widget.lead") var lead = 10.0
     @Setting("calendar-widget.declined") var showDeclined = false
+    @Setting("calendar-widget.clock") var clock = ClockFormat.system
+    @Setting("calendar-widget.location") var showLocation = true
+    @Setting("calendar-widget.joinButton") var showJoin = true
+    /// All-day events on the Home widget too.
+    @Setting("calendar-widget.tileAllDay") var tileAllDay = false
+    @Setting("calendar-widget.badge") var badge = Accent.automatic
+    /// Days before today in the strip on the Calendar tab.
+    @Setting("calendar-widget.pastDays") var pastDays = 3
     private var store: EKEventStore?
     private var tokens: [(NotificationCenter, NSObjectProtocol)] = []
     private var timer: Timer?
@@ -92,13 +100,19 @@ final class CalendarFeature: Feature {
         objectWillChange.send()
         // Shown from a few minutes before until five minutes after the start.
         guard let e = AgendaEvent.next(events, now: .now), !dismissed.contains(e.id), e.start.timeIntervalSinceNow <= lead * 60, e.start.timeIntervalSinceNow > -300 else { LiveActivities.shared.end("calendar"); return }
-        LiveActivities.shared.post(Self.activity(e))
+        LiveActivities.shared.post(Self.activity(e, clock: clock))
     }
-    static func activity(_ e: AgendaEvent) -> LiveActivity {
-        LiveActivity(id: "calendar", kind: .calendar, title: e.title, subtitle: e.start <= .now ? "Started at " + e.start.formatted(.dateTime.hour().minute()) : "Starts " + e.start.relativeShort(), leadingWidth: 22, trailingWidth: 58, tab: "calendar-widget.page", tint: e.color) {
+    static func activity(_ e: AgendaEvent, clock: ClockFormat = .system) -> LiveActivity {
+        LiveActivity(id: "calendar", kind: .calendar, title: e.title, subtitle: e.start <= .now ? "Started at " + clock.time(e.start) : "Starts " + e.start.relativeShort(clock: clock), leadingWidth: 22, trailingWidth: 58, tab: "calendar-widget.page", tint: e.color) {
             Image(systemName: e.join != nil ? "video.fill" : "calendar").font(.system(size: 12, weight: .semibold)).foregroundStyle(e.color)
-        } trailing: { Text(e.start.relativeShort()).foregroundStyle(e.color).lineLimit(1).fixedSize() }
+        } trailing: { Text(e.start.relativeShort(clock: clock)).foregroundStyle(e.color).lineLimit(1).fixedSize() }
     }
+    /// What the Home widget lists: the next two that have not ended.
+    static func upcoming(_ events: [AgendaEvent], now: Date, allDay: Bool) -> [AgendaEvent] {
+        Array(events.filter { !$0.declined && $0.end > now && (allDay || !$0.allDay) }.sorted { ($0.allDay ? 0 : 1, $0.start) < ($1.allDay ? 0 : 1, $1.start) }.prefix(2))
+    }
+    /// Days shown in the strip on the Calendar tab, relative to today.
+    static func stripDays(past: Int) -> Range<Int> { let p = past.clamped(0...7); return -p..<(14 - p) }
     var next: AgendaEvent? { AgendaEvent.next(events, now: .now) }
     func join(_ e: AgendaEvent) {
         guard let u = e.join, let s = e.service else { return }
@@ -137,18 +151,30 @@ final class CalendarFeature: Feature {
 private struct CalendarSettings: View {
     @ObservedObject var f: CalendarFeature
     var body: some View {
-        SettingsGroup("Calendar") {
-            SliderRow("Announce before", value: $f.lead, in: 1...60) { "\(Int($0)) min" }
-            SettingsRow("Show declined events") { Toggle("", isOn: $f.showDeclined).toggleStyle(.switch).onChange(of: f.showDeclined) { f.reload() } }
-        }
-        SettingsGroup("Calendars") {
-            if f.calendars.isEmpty { Text("Turn this on to choose calendars.").foregroundStyle(.secondary) }
-            ForEach(f.calendars, id: \.id) { c in
-                HStack {
-                    Circle().fill(c.color).frame(width: 9, height: 9); Text(c.title); Text(c.account).font(.caption).foregroundStyle(.secondary); Spacer()
-                    Toggle(c.title, isOn: Binding(get: { !f.hiddenCalendars.contains(c.id) }, set: { on in
-                        if on { f.hiddenCalendars.remove(c.id) } else { f.hiddenCalendars.insert(c.id) }; f.reload()
-                    })).labelsHidden().toggleStyle(.switch).controlSize(.small)
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Appearance") {
+                ChoiceRow("Times", ClockFormat.allCases, selection: $f.clock) { $0.title }
+                AccentRow("Today", detail: "Colour of today's date on the widget and the tab.", selection: $f.badge, automatic: Ink.red, automaticHelp: "Red")
+            }
+            SettingsGroup("Behaviour") {
+                SliderRow("Announce before", value: $f.lead, in: 1...60) { "\(Int($0)) min" }
+                SwitchRow("Join buttons for video calls", isOn: $f.showJoin)
+                StepperRow("Past days on the Calendar tab", value: $f.pastDays, in: 0...7)
+            }
+            SettingsGroup("Content") {
+                SwitchRow("Locations", isOn: $f.showLocation)
+                SwitchRow("All-day events on the Home widget", isOn: $f.tileAllDay)
+                SettingsRow("Show declined events") { Toggle("", isOn: $f.showDeclined).toggleStyle(.switch).onChange(of: f.showDeclined) { f.reload() } }
+            }
+            SettingsGroup("Calendars") {
+                if f.calendars.isEmpty { Text("Turn this on to choose calendars.").foregroundStyle(.secondary) }
+                ForEach(f.calendars, id: \.id) { c in
+                    HStack {
+                        Circle().fill(c.color).frame(width: 9, height: 9); Text(c.title); Text(c.account).font(.caption).foregroundStyle(.secondary); Spacer()
+                        Toggle(c.title, isOn: Binding(get: { !f.hiddenCalendars.contains(c.id) }, set: { on in
+                            if on { f.hiddenCalendars.remove(c.id) } else { f.hiddenCalendars.insert(c.id) }; f.reload()
+                        })).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    }
                 }
             }
         }
@@ -158,6 +184,9 @@ private struct CalendarSettings: View {
 struct EventRow: View {
     let e: AgendaEvent
     var showDay = false
+    var clock = ClockFormat.system
+    var showLocation = true
+    var showJoin = true
     let join: () -> Void
     var body: some View {
         let running = e.start <= .now && e.end > .now && !e.allDay
@@ -166,13 +195,13 @@ struct EventRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(e.title).font(.system(size: 12.5, weight: .semibold)).lineLimit(1).strikethrough(e.declined)
                 HStack(spacing: 4) {
-                    Text(e.allDay ? "All day" : (showDay && !Calendar.current.isDateInToday(e.start) ? e.start.formatted(.dateTime.weekday(.abbreviated)) + " " : "") + e.start.formatted(.dateTime.hour().minute()) + " – " + e.end.formatted(.dateTime.hour().minute()))
+                    Text(e.allDay ? "All day" : (showDay && !Calendar.current.isDateInToday(e.start) ? e.start.formatted(.dateTime.weekday(.abbreviated)) + " " : "") + clock.time(e.start) + " – " + clock.time(e.end))
                     if running { Text("Now").fontWeight(.bold).foregroundStyle(e.color) }
-                    if !e.location.isEmpty, e.join == nil { Text("· " + e.location).lineLimit(1) }
+                    if showLocation, !e.location.isEmpty, e.join == nil || !showJoin { Text("· " + e.location).lineLimit(1) }
                 }.font(.system(size: 11)).foregroundStyle(Ink.secondary)
             }
             Spacer(minLength: 4)
-            if e.join != nil, e.end > .now { Button("Join", action: join).buttonStyle(PillButtonStyle(tint: Ink.green, prominent: e.start.timeIntervalSinceNow < 900)).help("Join with \(e.service?.rawValue ?? "browser")") }
+            if showJoin, e.join != nil, e.end > .now { Button("Join", action: join).buttonStyle(PillButtonStyle(tint: Ink.green, prominent: e.start.timeIntervalSinceNow < 900)).help("Join with \(e.service?.rawValue ?? "browser")") }
         }.frame(height: 34).opacity(e.end < .now ? 0.5 : 1)
     }
 }
@@ -180,15 +209,15 @@ struct EventRow: View {
 struct CalendarTile: View {
     @ObservedObject var f: CalendarFeature
     var body: some View {
-        let up = f.events.filter { !$0.declined && $0.end > .now && !$0.allDay }.sorted { $0.start < $1.start }.prefix(2)
+        let up = CalendarFeature.upcoming(f.events, now: .now, allDay: f.tileAllDay)
         HStack(alignment: .top, spacing: 14) {
             VStack(spacing: 0) {
-                Text(.now, format: .dateTime.weekday(.abbreviated)).font(.system(size: 11, weight: .bold)).textCase(.uppercase).foregroundStyle(Ink.red)
+                Text(.now, format: .dateTime.weekday(.abbreviated)).font(.system(size: 11, weight: .bold)).textCase(.uppercase).foregroundStyle(f.badge.color(Ink.red))
                 Text(.now, format: .dateTime.day()).notchNumber(34)
                 Text(.now, format: .dateTime.month(.abbreviated)).notchCaption()
             }.frame(width: 48).frame(maxHeight: .infinity)
             if up.isEmpty { EmptyHint(icon: "checkmark.circle", title: "Nothing coming up") }
-            else { VStack(spacing: 10) { ForEach(up) { e in EventRow(e: e, showDay: true) { f.join(e) } } }.frame(maxHeight: .infinity) }
+            else { VStack(spacing: 10) { ForEach(up) { e in EventRow(e: e, showDay: true, clock: f.clock, showLocation: f.showLocation, showJoin: f.showJoin) { f.join(e) } } }.frame(maxHeight: .infinity) }
         }
     }
 }
@@ -201,19 +230,19 @@ struct CalendarPage: View {
         let cal = Calendar.current, today = cal.startOfDay(for: .now), list = AgendaEvent.on(f.day, f.events)
         VStack(spacing: 10) {
             HStack(spacing: 4) {
-                ForEach(-3..<11, id: \.self) { i in
+                ForEach(CalendarFeature.stripDays(past: f.pastDays), id: \.self) { i in
                     let d = cal.date(byAdding: .day, value: i, to: today) ?? today, on = cal.isDate(d, inSameDayAs: f.day)
                     Button { withAnimation(Motion.content) { f.day = d } } label: {
                         VStack(spacing: 2) {
                             Text(d, format: .dateTime.weekday(.narrow)).font(.system(size: 9.5, weight: .semibold)).foregroundStyle(on ? Color.black.opacity(0.6) : Ink.tertiary)
-                            Text(d, format: .dateTime.day()).font(.system(size: 14, weight: .semibold, design: .rounded)).foregroundStyle(on ? .black : i == 0 ? Ink.red : i < 0 ? Ink.tertiary : Ink.primary)
+                            Text(d, format: .dateTime.day()).font(.system(size: 14, weight: .semibold, design: .rounded)).foregroundStyle(on ? .black : i == 0 ? f.badge.color(Ink.red) : i < 0 ? Ink.tertiary : Ink.primary)
                             Circle().fill(on ? .black.opacity(0.5) : Ink.secondary).frame(width: 3.5, height: 3.5).opacity(AgendaEvent.on(d, f.events).isEmpty ? 0 : 1)
                         }.frame(maxWidth: .infinity).frame(height: 44).background(on ? Color.white : .clear, in: .rect(cornerRadius: 11, style: .continuous)).contentShape(.rect)
                     }.buttonStyle(PressStyle()).accessibilityLabel(d.formatted(date: .complete, time: .omitted)).accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
             if list.isEmpty { EmptyHint(icon: "sun.max", title: cal.isDateInToday(f.day) ? "Nothing today" : "Nothing planned") }
-            else { ScrollView { LazyVStack(spacing: 6) { ForEach(list) { e in EventRow(e: e) { f.join(e) } } } }.scrollIndicators(.never) }
+            else { ScrollView { LazyVStack(spacing: 6) { ForEach(list) { e in EventRow(e: e, clock: f.clock, showLocation: f.showLocation, showJoin: f.showJoin) { f.join(e) } } } }.scrollIndicators(.never) }
             NotchField("New event, for example “Lunch with Sam Friday at 12:30”", text: $text, icon: "plus") { error = f.quickAdd(text); if error == nil { text = "" } }
                 .overlay(alignment: .trailing) { if let error { Text(error).font(.system(size: 11)).foregroundStyle(Ink.red).padding(.trailing, 10) } }
         }

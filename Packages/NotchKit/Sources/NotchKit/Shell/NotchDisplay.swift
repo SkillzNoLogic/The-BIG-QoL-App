@@ -24,7 +24,7 @@ final class NotchDisplay: ObservableObject {
     func handle(_ e: NotchMachine.Event) -> [NotchMachine.Effect] {
         let fx = machine.handle(e, feature.machineConfig)
         if machine.phase != phase {
-            withAnimation(Motion.phase(opening: machine.phase > phase)) { phase = machine.phase }
+            withAnimation(Motion.phase(opening: machine.phase > phase, speed: feature.speed)) { phase = machine.phase }
             if phase != .expanded, editing { editing = false }
             if phase != .expanded, openFolder != nil { openFolder = nil }
         }
@@ -73,6 +73,14 @@ final class NotchDisplay: ObservableObject {
         if j != i { withAnimation(Motion.content) { tab = t[j]; editing = false; openFolder = nil } }
     }
 
+    /// The tab to show when the notch opens by itself, nil to keep the one shown last time.
+    var openingTab: String? { Self.openingTab(feature.defaultTab, pages: visiblePages.map(\.id)) }
+    static func openingTab(_ setting: String, pages: [String]) -> String? {
+        guard !setting.isEmpty else { return nil }
+        // A tab whose feature is off or hidden falls back to Home.
+        return pages.contains(setting) ? setting : homeTab
+    }
+
     var activities: [LiveActivity] { LiveActivities.shared.ranked(hiding: feature.hiddenActivities) }
     var activity: LiveActivity? { activities.first }
 
@@ -117,9 +125,14 @@ final class NotchDisplay: ObservableObject {
 
 enum Motion {
     @MainActor static var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-    @MainActor static func phase(opening: Bool) -> Animation {
+    @MainActor static func phase(opening: Bool, speed: Double = 1) -> Animation {
         if reduced { return .easeOut(duration: 0.12) }
-        return opening ? .spring(response: 0.40, dampingFraction: 0.78) : .spring(response: 0.34, dampingFraction: 0.92)
+        let r = response(opening: opening, speed: speed)
+        return opening ? .spring(response: r, dampingFraction: 0.78) : .spring(response: r, dampingFraction: 0.92)
+    }
+    /// Spring response in seconds; `speed` 2 is twice as fast, 0.5 half as fast.
+    static func response(opening: Bool, speed: Double) -> Double {
+        (opening ? 0.40 : 0.34) / speed.clamped(0.25...4)
     }
     @MainActor static var content: Animation { reduced ? .easeOut(duration: 0.12) : .spring(response: 0.36, dampingFraction: 0.84) }
 }
@@ -131,6 +144,8 @@ final class NotchGlow: ObservableObject {
     @Published var color: Color?
     /// 0...1
     @Published var strength = 0.0
+    /// Thickness, 1 is the original.
+    @Published var width = 1.0
 }
 
 /// What to do with things dropped on the notch. Set by the file shelf while it runs.

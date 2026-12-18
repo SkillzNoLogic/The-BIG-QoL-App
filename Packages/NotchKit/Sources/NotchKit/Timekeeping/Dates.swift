@@ -19,20 +19,57 @@ struct Countdown: Codable, Identifiable, Equatable {
         return cal.nextDate(after: today, matching: c, matchingPolicy: .nextTime).map(cal.startOfDay) ?? d
     }
     func days(_ now: Date, _ cal: Calendar = .current) -> Int { cal.dateComponents([.day], from: cal.startOfDay(for: now), to: target(now, cal)).day ?? 0 }
+    /// The big figure and the words under it, in the unit chosen.
+    static func figure(_ d: Int, unit: CountdownUnit) -> (number: String, label: String) {
+        guard d != 0 else { return ("Today", "") }
+        let n = abs(d), past = d < 0
+        switch unit {
+        case .days: return ("\(n)", label(d))
+        case .weeks where n >= 7:
+            let w = n / 7, r = n % 7
+            return (r == 0 ? "\(w) w" : "\(w) w \(r) d", past ? "ago" : "to go")
+        case .months where n >= 60:
+            let m = Int((Double(n) / 30.44).rounded())
+            return ("\(m)", m == 1 ? (past ? "month ago" : "month to go") : (past ? "months ago" : "months to go"))
+        default: return ("\(n)", label(d))
+        }
+    }
     static func label(_ d: Int) -> String { d == 0 ? "today" : d == 1 ? "day to go" : d > 0 ? "days to go" : d == -1 ? "day ago" : "days ago" }
+}
+
+enum CountdownUnit: String, Codable, CaseIterable, Identifiable {
+    case days, weeks, months
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
 }
 
 @MainActor
 final class CountdownsFeature: Feature {
+    /// Reset to defaults keeps these. The countdowns.
+    override var keysKeptOnReset: Set<String> { ["countdowns.items"] }
     @Setting("countdowns.items") var items: [Countdown] = []
+    @Setting("countdowns.unit") var unit = CountdownUnit.days
+    @Setting("countdowns.hidePast") var hidePast = false
+    /// Seconds between countdowns on the widget; 0 to change only on click.
+    @Setting("countdowns.rotate") var rotate = 0.0
+    @Setting("countdowns.size") var size = TextScale.regular
     init() { super.init(FeatureInfo(id: "countdowns", title: "Countdowns", summary: "Days until birthdays, trips and deadlines.", icon: "calendar.badge.clock", category: .notch, keywords: ["days until", "birthday", "deadline"])) }
-    var sorted: [Countdown] { items.sorted { a, b in let x = a.days(.now), y = b.days(.now); return (x < 0 ? 1 : 0, abs(x)) < (y < 0 ? 1 : 0, abs(y)) } }
+    var sorted: [Countdown] { Self.order(items, now: .now, hidePast: hidePast) }
+    static func order(_ items: [Countdown], now: Date, hidePast: Bool) -> [Countdown] {
+        items.filter { !hidePast || $0.days(now) >= 0 }.sorted { a, b in let x = a.days(now), y = b.days(now); return (x < 0 ? 1 : 0, abs(x)) < (y < 0 ? 1 : 0, abs(y)) }
+    }
     override var notchWidgets: [NotchWidget] { [NotchWidget(id: "countdowns.tile", title: "Countdown", icon: "calendar.badge.clock", size: .small) { CountdownTile(f: self) }] }
     override var settingsView: AnyView? { AnyView(CountdownSettings(f: self)) }
 }
 private struct CountdownSettings: View {
     @ObservedObject var f: CountdownsFeature
     var body: some View {
+        SettingsGroup("Widget") {
+            ChoiceRow("Count in", CountdownUnit.allCases, selection: $f.unit) { $0.title }
+            ChoiceRow("Number size", TextScale.allCases, selection: $f.size) { $0.title }
+            SliderRow("Show the next one every", value: $f.rotate, in: 0...60) { $0 < 3 ? "Only on click" : "\(Int($0)) s" }
+            SwitchRow("Hide dates that have passed", isOn: $f.hidePast)
+        }
         SettingsGroup("Countdowns") {
             if f.items.isEmpty { Text("Nothing to count down to yet.").foregroundStyle(.secondary) }
             ForEach($f.items) { $i in
@@ -53,18 +90,22 @@ struct CountdownTile: View {
     @State private var index = 0
     var body: some View {
         let list = f.sorted
-        if list.isEmpty { EmptyHint(icon: "calendar.badge.plus", title: "Add one in Settings") }
-        else {
-            let c = list[index % list.count], d = c.days(.now), tint = Color(hue: c.hue, saturation: 0.55, brightness: 1)
-            Button { withAnimation(Motion.content) { index += 1 } } label: {
+        if list.isEmpty { EmptyHint(icon: "calendar.badge.plus", title: f.items.isEmpty ? "Add one in Settings" : "All dates have passed") }
+        else if f.rotate >= 3, list.count > 1 {
+            TimelineView(.periodic(from: .now, by: f.rotate)) { t in card(list, Int(t.date.timeIntervalSinceReferenceDate / f.rotate) + index) }
+        } else { card(list, index) }
+    }
+    private func card(_ list: [Countdown], _ at: Int) -> some View {
+        let c = list[at % list.count], d = c.days(.now), tint = Color(hue: c.hue, saturation: 0.55, brightness: 1), fig = Countdown.figure(d, unit: f.unit)
+            let long = fig.number.count > 4
+            return Button { withAnimation(Motion.content) { index += 1 } } label: {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(c.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(tint).lineLimit(2).multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
-                    Text(d == 0 ? "Today" : "\(abs(d))").notchNumber(d == 0 ? 26 : 36).contentTransition(.numericText())
-                    HStack { if d != 0 { Text(Countdown.label(d)).notchCaption() }; Spacer(); if list.count > 1 { Text("\(index % list.count + 1)/\(list.count)").font(.system(size: 10)).foregroundStyle(Ink.tertiary) } }
+                    Text(fig.number).notchNumber((d == 0 || long ? 26 : 36) * f.size.factor).lineLimit(1).minimumScaleFactor(0.6).contentTransition(.numericText())
+                    HStack { if !fig.label.isEmpty { Text(fig.label).notchCaption() }; Spacer(); if list.count > 1 { Text("\(at % list.count + 1)/\(list.count)").font(.system(size: 10)).foregroundStyle(Ink.tertiary) } }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).contentShape(.rect)
             }.buttonStyle(.plain).help(list.count > 1 ? "Show the next one" : c.title)
-        }
     }
 }
 
@@ -94,9 +135,28 @@ struct WorldCity: Codable, Hashable, Identifiable {
     }
 }
 
+enum ClockFace: String, Codable, CaseIterable, Identifiable {
+    case analog, digital
+    var id: String { rawValue }
+    var title: String { self == .analog ? "Hands" : "Digits" }
+}
+
 @MainActor
 final class WorldClockFeature: Feature {
+    /// Reset to defaults keeps these. The cities.
+    override var keysKeptOnReset: Set<String> { ["world-clock.cities"] }
     @Setting("world-clock.cities") var cities = [WorldCity(zone: "America/New_York", name: "New York"), WorldCity(zone: "Europe/London", name: "London"), WorldCity(zone: "Asia/Tokyo", name: "Tokyo")]
+    @Setting("world-clock.face") var face = ClockFace.analog
+    @Setting("world-clock.clock") var clock = ClockFormat.system
+    @Setting("world-clock.offset") var showOffset = true
+    @Setting("world-clock.count") var count = 4
+    /// This Mac's own time before the cities.
+    @Setting("world-clock.local") var showLocal = false
+    /// Cities on the widget, with this Mac's time first when asked.
+    static func shown(_ cities: [WorldCity], count: Int, local: Bool, here: TimeZone = .current) -> [WorldCity] {
+        let mine = WorldCity(zone: here.identifier, name: "Here")
+        return Array(((local ? [mine] : []) + cities).prefix(count.clamped(1...5)))
+    }
     init() { super.init(FeatureInfo(id: "world-clock", title: "World Clock", summary: "The time in other cities.", icon: "globe", category: .notch, keywords: ["time zone", "cities"])) }
     override var notchWidgets: [NotchWidget] { [NotchWidget(id: "world-clock.tile", title: "World Clock", icon: "globe", size: .medium) { WorldClockTile(f: self) }] }
     override var settingsView: AnyView? { AnyView(WorldClockSettings(f: self)) }
@@ -106,7 +166,14 @@ private struct WorldClockSettings: View {
     @State private var query = ""
     private let all = WorldCity.all()
     var body: some View {
-        SettingsGroup("Cities", footer: "The notch shows the first four.") {
+        SettingsGroup("Widget") {
+            ChoiceRow("Clocks", ClockFace.allCases, selection: $f.face) { $0.title }
+            ChoiceRow("Times", ClockFormat.allCases, selection: $f.clock) { $0.title }
+            StepperRow("Clocks on the widget", value: $f.count, in: 2...5)
+            SwitchRow("This Mac's time first", isOn: $f.showLocal)
+            SwitchRow("Difference to your time", isOn: $f.showOffset)
+        }
+        SettingsGroup("Cities", footer: "The notch shows the first \(f.count.clamped(1...5) - (f.showLocal ? 1 : 0)).") {
             ForEach(f.cities) { c in
                 HStack {
                     Text(c.name); Spacer()
@@ -130,13 +197,14 @@ struct WorldClockTile: View {
         else {
             TimelineView(.periodic(from: Calendar.current.dateInterval(of: .minute, for: .now)?.start ?? .now, by: 10)) { t in
                 HStack(spacing: 6) {
-                    ForEach(f.cities.prefix(4)) { c in
+                    ForEach(WorldClockFeature.shown(f.cities, count: f.count, local: f.showLocal)) { c in
                         let z = TimeZone(identifier: c.zone) ?? .current
                         VStack(spacing: 5) {
-                            ClockFace(date: t.date, zone: z).frame(width: 46, height: 46)
+                            if f.face == .analog { AnalogClock(date: t.date, zone: z).frame(width: 46, height: 46) }
+                            else { Text(f.clock.time(t.date, zone: z)).notchNumber(17).lineLimit(1).minimumScaleFactor(0.6).frame(height: 46) }
                             Text(c.name).font(.system(size: 11, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
-                            Text(WorldCity.offset(z, from: .current, at: t.date)).font(.system(size: 9.5)).foregroundStyle(Ink.tertiary).lineLimit(1).minimumScaleFactor(0.7)
-                        }.frame(maxWidth: .infinity).accessibilityElement(children: .ignore).accessibilityLabel("\(c.name), \(Self.time(t.date, z))").help(Self.time(t.date, z))
+                            if f.showOffset { Text(WorldCity.offset(z, from: .current, at: t.date)).font(.system(size: 9.5)).foregroundStyle(Ink.tertiary).lineLimit(1).minimumScaleFactor(0.7) }
+                        }.frame(maxWidth: .infinity).accessibilityElement(children: .ignore).accessibilityLabel("\(c.name), \(f.clock.time(t.date, zone: z, weekday: true))").help(f.clock.time(t.date, zone: z, weekday: true))
                     }
                 }
             }
@@ -145,7 +213,7 @@ struct WorldClockTile: View {
     static func time(_ d: Date, _ z: TimeZone) -> String { var s = Date.FormatStyle.dateTime.weekday(.abbreviated).hour().minute(); s.timeZone = z; return d.formatted(s) }
 }
 /// White by day, dark by night.
-struct ClockFace: View {
+struct AnalogClock: View {
     let date: Date, zone: TimeZone
     var body: some View {
         var cal = Calendar(identifier: .gregorian); cal.timeZone = zone
@@ -171,30 +239,99 @@ enum PeriodProgress {
         return min(1, max(0, now.timeIntervalSince(i.start) / i.duration))
     }
 }
+/// Which stretch of time the widget shows.
+enum ProgressPeriod: String, Codable, CaseIterable, Identifiable {
+    case year, month, week, day
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+    var component: Calendar.Component { switch self { case .year: .year; case .month: .month; case .week: .weekOfYear; case .day: .day } }
+    /// Cells drawn and the one we are in (1-based): days, or hours for a day.
+    func cells(_ now: Date, _ cal: Calendar = .current) -> (total: Int, current: Int) {
+        switch self {
+        case .year: (cal.range(of: .day, in: .year, for: now)?.count ?? 365, cal.ordinality(of: .day, in: .year, for: now) ?? 1)
+        case .month: (cal.range(of: .day, in: .month, for: now)?.count ?? 30, cal.component(.day, from: now))
+        case .week: (7, cal.ordinality(of: .weekday, in: .weekOfYear, for: now) ?? 1)
+        case .day: (24, cal.component(.hour, from: now) + 1)
+        }
+    }
+    func heading(_ now: Date, _ cal: Calendar = .current) -> String {
+        switch self {
+        case .year: now.formatted(.dateTime.year())
+        case .month: now.formatted(.dateTime.month(.wide))
+        case .week: "Week \(cal.component(.weekOfYear, from: now))"
+        case .day: now.formatted(.dateTime.weekday(.wide))
+        }
+    }
+    func left(_ now: Date, _ cal: Calendar = .current) -> String {
+        let c = cells(now, cal), n = c.total - c.current
+        return self == .day ? (n == 1 ? "1 hour left" : "\(n) hours left") : (n == 1 ? "1 day left" : "\(n) days left")
+    }
+}
+
+enum ProgressStyle: String, Codable, CaseIterable, Identifiable {
+    case dots, bar
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+}
+
 @MainActor
 final class YearProgressFeature: Feature {
+    @Setting("year-progress.period") var period = ProgressPeriod.year
+    @Setting("year-progress.style") var style = ProgressStyle.dots
+    @Setting("year-progress.color") var color = Accent.automatic
+    @Setting("year-progress.left") var showLeft = true
+    @Setting("year-progress.percent") var showPercent = true
     init() { super.init(FeatureInfo(id: "year-progress", title: "Year Progress", summary: "How much of the year, month and day has passed.", icon: "circle.grid.3x3.fill", category: .notch)) }
-    override var notchWidgets: [NotchWidget] { [NotchWidget(id: "year-progress.tile", title: "Year Progress", icon: "circle.grid.3x3.fill", size: .medium) { YearProgressTile() }] }
+    override var notchWidgets: [NotchWidget] { [NotchWidget(id: "year-progress.tile", title: "Year Progress", icon: "circle.grid.3x3.fill", size: .medium) { YearProgressTile(f: self) }] }
+    override var settingsView: AnyView? { AnyView(YearProgressSettings(f: self)) }
 }
+
+private struct YearProgressSettings: View {
+    @ObservedObject var f: YearProgressFeature
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Content") {
+                ChoiceRow("Show", ProgressPeriod.allCases, selection: $f.period) { $0.title }
+                SwitchRow("Percentage", isOn: $f.showPercent)
+                SwitchRow("Days left", detail: "Hours left when showing a day.", isOn: $f.showLeft)
+            }
+            SettingsGroup("Appearance") {
+                ChoiceRow("Style", ProgressStyle.allCases, selection: $f.style) { $0.title }
+                AccentRow("Colour", selection: $f.color, automatic: Ink.orange, automaticHelp: "Orange")
+            }
+        }
+    }
+}
+
 struct YearProgressTile: View {
+    @ObservedObject var f: YearProgressFeature
     var body: some View {
         TimelineView(.everyMinute) { t in
-            let y = PeriodProgress.of(.year, t.date), days = Calendar.current.range(of: .day, in: .year, for: t.date)?.count ?? 365, today = Calendar.current.component(.dayOfYear, from: t.date)
+            let p = f.period, y = PeriodProgress.of(p.component, t.date), c = p.cells(t.date), tint = f.color.color(Ink.orange)
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(t.date, format: .dateTime.year()).notchTitle()
-                    Text("\(Int(y * 100))%").font(.system(size: 13, weight: .semibold, design: .rounded)).foregroundStyle(Ink.orange)
+                    Text(p.heading(t.date)).notchTitle()
+                    if f.showPercent { Text("\(Int(y * 100))%").font(.system(size: 13, weight: .semibold, design: .rounded)).foregroundStyle(tint) }
                     Spacer()
-                    Text("\(days - today) days left").notchCaption()
+                    if f.showLeft { Text(p.left(t.date)).notchCaption() }
                 }
-                Canvas { g, s in
-                    let cols = 38, rows = Int((Double(days) / Double(cols)).rounded(.up)), p = min(s.width / CGFloat(cols), s.height / CGFloat(rows)), px = s.width / CGFloat(cols), d = p * 0.62
-                    for i in 0..<days {
-                        let r = CGRect(x: CGFloat(i % cols) * px + (px - d) / 2, y: CGFloat(i / cols) * p + (p - d) / 2, width: d, height: d)
-                        g.fill(Path(ellipseIn: r), with: .color(i + 1 == today ? Ink.orange : i + 1 < today ? .white.opacity(0.85) : .white.opacity(0.16)))
+                if f.style == .bar {
+                    VStack(spacing: 6) {
+                        LevelBar(value: y, color: tint, height: 10, label: p.title)
+                        HStack { Text(c.current == 1 ? "Started" : "\(c.current - 1) done").notchCaption(); Spacer(); Text("\(c.total) in all").notchCaption() }
+                    }.frame(maxHeight: .infinity)
+                } else {
+                    Canvas { g, s in
+                        let days = c.total, today = c.current
+                        let cols = days > 60 ? 38 : days > 24 ? 16 : days > 7 ? 12 : 7
+                        let rows = Int((Double(days) / Double(cols)).rounded(.up)), px = s.width / CGFloat(cols), p = min(px, s.height / CGFloat(rows)), d = p * 0.62
+                        for i in 0..<days {
+                            let r = CGRect(x: CGFloat(i % cols) * px + (px - d) / 2, y: CGFloat(i / cols) * p + (p - d) / 2, width: d, height: d)
+                            g.fill(Path(ellipseIn: r), with: .color(i + 1 == today ? tint : i + 1 < today ? .white.opacity(0.85) : .white.opacity(0.16)))
+                        }
                     }
                 }
-            }.accessibilityElement(children: .ignore).accessibilityLabel("\(Int(y * 100)) percent of the year has passed, \(days - today) days left")
+            }.accessibilityElement(children: .ignore).accessibilityLabel("\(Int(y * 100)) percent of the \(p.rawValue) has passed, \(p.left(t.date))")
         }
     }
 }

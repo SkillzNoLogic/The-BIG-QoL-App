@@ -52,21 +52,22 @@ struct RadialWheel: View {
     let depth: Int
     let radius: CGFloat
     let icons: RadialIcons
+    var style = RadialStyle()
 
     var body: some View {
-        let n = RadialGeometry.segments(slices.count), w = 360 / Double(n), inner = radius * 0.3
+        let n = RadialGeometry.segments(slices.count), w = 360 / Double(n), inner = radius * style.innerFraction
         let iconSize = min(30, max(18, radius * 0.2)), ring = (radius + inner) / 2
         ZStack {
             Circle().fill(.regularMaterial)
             ForEach(0..<n, id: \.self) { i in
                 let mid = RadialGeometry.centre(of: i, segments: n)
                 RadialSector(start: mid - w / 2 + 0.6, end: mid + w / 2 - 0.6, inner: inner + 3)
-                    .fill(i == selected ? Color.accentColor.opacity(0.85) : Color.primary.opacity(i < slices.count ? 0.06 : 0.02))
+                    .fill(i == selected ? style.highlight.with(alpha: 0.85).color : Color.primary.opacity(i < slices.count ? 0.06 : 0.02))
                 if i < slices.count {
                     let s = slices[i], rad = mid * .pi / 180
                     VStack(spacing: 2) {
                         RadialSliceIcon(slice: s, icons: icons, size: iconSize)
-                        if n <= 8 || radius >= 130 {
+                        if style.labels.shows(segments: n, radius: radius) {
                             Text(s.label).font(.system(size: max(9, radius * 0.085), weight: .medium)).lineLimit(1).frame(maxWidth: radius * 0.55)
                         }
                     }
@@ -80,14 +81,17 @@ struct RadialWheel: View {
                     .accessibilityAddTraits(i == selected ? [.isButton, .isSelected] : .isButton)
                 }
             }
-            VStack(spacing: 2) {
-                if depth > 1 { Image(systemName: "chevron.left").font(.caption2).foregroundStyle(.secondary) }
-                Text(centreText).font(.system(size: max(9, radius * 0.08), weight: .semibold)).multilineTextAlignment(.center).lineLimit(2)
-            }.frame(width: inner * 1.7).accessibilityHidden(true)
+            if style.showCentre {
+                VStack(spacing: 2) {
+                    if depth > 1 { Image(systemName: "chevron.left").font(.caption2).foregroundStyle(.secondary) }
+                    Text(centreText).font(.system(size: max(9, radius * 0.08), weight: .semibold)).multilineTextAlignment(.center).lineLimit(2)
+                }.frame(width: inner * 1.7).accessibilityHidden(true)
+            }
         }
         .frame(width: radius * 2, height: radius * 2)
         .overlay(Circle().strokeBorder(.separator))
-        .shadow(color: .black.opacity(0.25), radius: 10, y: 3)
+        .opacity(style.opacity)
+        .shadow(color: .black.opacity(style.shadow ? 0.25 : 0), radius: 10, y: 3)
         .animation(.easeOut(duration: 0.08), value: selected)
     }
     private var centreText: String {
@@ -103,13 +107,15 @@ struct RadialPanelView: View {
         ZStack {
             if let n = f.nav {
                 VStack(spacing: 0) {
-                    RadialWheel(slices: n.slices, selected: n.selected, title: n.level.title, depth: n.depth, radius: f.radius, icons: f.icons)
+                    RadialWheel(slices: n.slices, selected: n.selected, title: n.level.title, depth: n.depth, radius: f.radius, icons: f.icons, style: f.style)
                 }
                 .scaleEffect(shown ? 1 : 0.88).opacity(shown ? 1 : 0)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear { withAnimation(.easeOut(duration: 0.12)) { shown = true } }
+        .onAppear {
+            if f.animate && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { withAnimation(.easeOut(duration: 0.12)) { shown = true } } else { shown = true }
+        }
         .accessibilityElement(children: .contain).accessibilityLabel("Radial menu")
     }
 }
@@ -142,7 +148,20 @@ struct RadialSettings: View {
                         Picker("Modifier", selection: $f.modifier) { ForEach(ModifierChoice.allCases) { Text($0.title).tag($0) } }.frame(width: 120)
                     }
                 }
-                SliderRow("Size", value: $f.size, in: 0.8...1.5) { "\(Int($0 * 100))%" }
+                ChoiceRow("Opens", value: $f.placement, options: RadialPlacement.allCases, label: \.title)
+                SliderRow("Tap or hold", value: $f.tapTime, in: 0.15...0.8) { String(format: "%.2f s", $0) }
+                ToggleRow("Scroll to move round", isOn: $f.scrollSelects)
+                SoundRow("Sound when a slice runs", value: $f.sound)
+            }
+            SettingsGroup("Appearance", footer: "The centre hole cancels: letting go there runs nothing.") {
+                SliderRow("Size", value: $f.size, in: 0.6...2) { "\(Int($0 * 100))%" }
+                SliderRow("Centre hole", value: $f.innerFraction, in: 0.15...0.5) { "\(Int($0 * 100))%" }
+                ColorRow("Highlight", value: $f.highlight, supportsOpacity: false)
+                ChoiceRow("Slice names", value: $f.labels, options: RadialLabels.allCases, label: \.title)
+                ToggleRow("Name in the centre", isOn: $f.showCentre)
+                SliderRow("Opacity", value: $f.opacity, in: 0.4...1) { "\(Int($0 * 100))%" }
+                ToggleRow("Shadow", isOn: $f.shadow)
+                ToggleRow("Animate opening", isOn: $f.animate)
             }
             if f.mouseTrigger != .off { AppListEditor("Apps where the mouse button works as usual", apps: $f.mouseIgnored) }
             profiles
@@ -235,7 +254,7 @@ struct RadialSettings: View {
         let items = level.wrappedValue
         return SettingsGroup("Slices", footer: "Up to \(RadialConfig.maxSlices) slices per wheel. Fewer than \(RadialConfig.minSegments) leave empty places. Destructive commands ask before they run.") {
             HStack(alignment: .top, spacing: 16) {
-                RadialWheel(slices: items, selected: items.firstIndex { $0.id == editing }, title: breadcrumb.last ?? "", depth: path.count + 1, radius: 90, icons: f.icons)
+                RadialWheel(slices: items, selected: items.firstIndex { $0.id == editing }, title: breadcrumb.last ?? "", depth: path.count + 1, radius: 90, icons: f.icons, style: f.style)
                     .padding(6)
                 VStack(alignment: .leading, spacing: 6) {
                     if !path.isEmpty {

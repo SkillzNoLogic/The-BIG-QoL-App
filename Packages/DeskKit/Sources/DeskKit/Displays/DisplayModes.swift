@@ -11,7 +11,14 @@ struct DisplayModesInfo: Identifiable {
 
 final class DisplayModesFeature: Feature {
     @Setting("display-modes.favourites") var favourites: [String: [String]] = [:]   // display UUID -> mode keys
+    /// Things the user made, not options: survive "Reset to defaults".
+    override var keysKeptOnReset: Set<String> { ["display-modes.favourites"] }
     @Setting("display-modes.hiDPIOnly") var hiDPIOnly = false
+    @Setting("display-modes.trialSeconds") var trialSeconds = 15
+    @Setting("display-modes.confirm") var confirmChanges = true
+    @Setting("display-modes.minWidth") var minWidth = 640
+    @Setting("display-modes.minHz") var minHz = 0.0
+    @Setting("display-modes.smallestFirst") var smallestFirst = false
     @Published private(set) var displays: [DisplayModesInfo] = []
     @Published private(set) var trial: TrialCountdown?
     @Published private(set) var virtualFor: CGDirectDisplayID?
@@ -42,6 +49,7 @@ final class DisplayModesFeature: Feature {
 
     func reload() {
         let s = NSScreen.screens.map { ($0.displayID, $0.deskName) }, only = hiDPIOnly, virtualID = virtual?.id
+        let minWidth = minWidth, minHz = minHz, smallestFirst = smallestFirst
         // A mirrored display has no NSScreen of its own, but must stay reachable to undo the mirroring.
         var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
         CGGetOnlineDisplayList(16, &ids, &n)
@@ -51,7 +59,7 @@ final class DisplayModesFeature: Feature {
             online.map { id in
                 let modes = DisplayConfig.modes(id).map(\.0)
                 return DisplayModesInfo(id: id, uuid: DisplayID.uuid(id), name: s.first { $0.0 == id }?.1 ?? DisplayNames.name(id, fallback: "Display \(id)"),
-                                        groups: ModeCatalog.groups(modes, hiDPIOnly: only), current: DisplayConfig.current(id).map(DisplayConfig.info),
+                                        groups: ModeCatalog.groups(modes, hiDPIOnly: only, minWidth: minWidth, minHz: minHz, smallestFirst: smallestFirst), current: DisplayConfig.current(id).map(DisplayConfig.info),
                                         isMain: CGDisplayIsMain(id) != 0, mirrorOf: CGDisplayMirrorsDisplay(id), canRotate: rotatable[id] ?? false,
                                         rotation: Int(CGDisplayRotation(id)), native: modes.filter { !$0.isHiDPI }.max { $0.pixelWidth < $1.pixelWidth })
             }
@@ -101,8 +109,9 @@ final class DisplayModesFeature: Feature {
 
     private func attempt(_ what: String, _ go: @MainActor () throws -> Void, revert: @escaping @MainActor () -> Void, keep: @escaping @MainActor () -> Void) {
         do { try go() } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle"); return }
+        guard confirmChanges else { keep(); after(0.8) { [weak self] in if self?.isRunning == true { self?.reload() } }; return }
         self.revert = revert; confirmKeep = keep
-        trial = TrialCountdown()
+        trial = TrialCountdown(seconds: max(5, trialSeconds))
         timer?.invalidate()
         timer = every(1) { [weak self] in
             guard let self, var t = trial else { return }
@@ -166,7 +175,18 @@ struct DisplayModesSettings: View {
             if !f.isRunning { Text("Turn this on to see your displays.").foregroundStyle(.secondary) }
             ForEach(f.displays) { d in card(d) }
             if f.isRunning {
-                Toggle("Show only HiDPI modes", isOn: $f.hiDPIOnly).onChange(of: f.hiDPIOnly) { f.reload() }
+                SettingsGroup("List", footer: "Changes the lists above.") {
+                    ToggleRow("Show only HiDPI modes", isOn: $f.hiDPIOnly)
+                    ToggleRow("Smallest sizes first", isOn: $f.smallestFirst)
+                    DetailSlider("Hide sizes narrower than", value: .double($f.minWidth), in: 320...1920, step: 64) { "\(Int($0)) px" }
+                    SliderRow("Hide refresh rates below", value: $f.minHz, in: 0...120) { $0 < 1 ? "Off" : "\(Int($0)) Hz" }
+                }
+                .onChange(of: f.hiDPIOnly) { f.reload() }.onChange(of: f.smallestFirst) { f.reload() }
+                .onChange(of: f.minWidth) { f.reload() }.onChange(of: f.minHz) { f.reload() }
+                SettingsGroup("Safety", footer: "Without confirmation a change sticks at once. Only turn this off if you are sure every mode works on your displays.") {
+                    ToggleRow("Ask to keep each change", isOn: $f.confirmChanges)
+                    if f.confirmChanges { DetailSlider("Go back after", value: .double($f.trialSeconds), in: 5...60, step: 1) { "\(Int($0)) s" } }
+                }
             }
         }.disabled(f.trial != nil)
     }

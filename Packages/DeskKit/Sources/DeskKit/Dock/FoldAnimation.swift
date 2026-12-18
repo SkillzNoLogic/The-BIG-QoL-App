@@ -34,20 +34,49 @@ enum FoldMath {
 
 @MainActor final class FoldState: ObservableObject { @Published var progress = 0.0 }
 
+enum FoldCurve: String, CaseIterable, Codable, Identifiable {
+    case easeInOut, linear, easeOut, spring
+    var id: String { rawValue }
+    var title: String { switch self { case .easeInOut: "Smooth"; case .linear: "Linear"; case .easeOut: "Quick start"; case .spring: "Springy" } }
+    func animation(_ d: Double) -> Animation {
+        switch self {
+        case .easeInOut: .easeInOut(duration: d); case .linear: .linear(duration: d); case .easeOut: .easeOut(duration: d)
+        case .spring: .spring(duration: d, bounce: 0.3)
+        }
+    }
+}
+
+enum FoldDisplays: String, CaseIterable, Codable, Identifiable {
+    case all, builtIn, pointer
+    var id: String { rawValue }
+    var title: String { switch self { case .all: "Every display"; case .builtIn: "Built-in display only"; case .pointer: "Display under the pointer" } }
+    @MainActor var screens: [NSScreen] {
+        switch self {
+        case .all: NSScreen.screens
+        case .builtIn: NSScreen.screens.filter { CGDisplayIsBuiltin($0.displayID) != 0 }.nilIfEmpty ?? NSScreen.screens
+        case .pointer: NSScreen.underMouse.map { [$0] } ?? NSScreen.screens
+        }
+    }
+}
+
+extension Array { var nilIfEmpty: Self? { isEmpty ? nil : self } }
+
 struct FoldView: View {
     @ObservedObject var s: FoldState
     let image: CGImage?
+    var base = RGBA(0, 0, 0)
+    var shading = 1.0
     var body: some View {
         GeometryReader { g in
             let h = g.size.height / 2
             ZStack(alignment: .top) {
-                Color.black
+                base.color
                 half(g.size, top: true).frame(width: g.size.width, height: h, alignment: .top).clipped()
-                    .overlay(Color.black.opacity(s.progress * 0.75))
+                    .overlay(Color.black.opacity(s.progress * 0.75 * shading))
                     .rotation3DEffect(.degrees(-88 * s.progress), axis: (x: 1, y: 0, z: 0), anchor: .bottom, perspective: 0.5)
                 half(g.size, top: false).frame(width: g.size.width, height: h, alignment: .bottom).clipped()
-                    .overlay(Color.black.opacity(s.progress * 0.35))
-                    .overlay(alignment: .top) { LinearGradient(colors: [.black.opacity(0.6 * s.progress), .clear], startPoint: .top, endPoint: .bottom).frame(height: 60) }
+                    .overlay(Color.black.opacity(s.progress * 0.35 * shading))
+                    .overlay(alignment: .top) { LinearGradient(colors: [.black.opacity(0.6 * s.progress * shading), .clear], startPoint: .top, endPoint: .bottom).frame(height: 60) }
                     .offset(y: h)
             }
         }.ignoresSafeArea()
@@ -62,6 +91,14 @@ final class FoldAnimationFeature: Feature {
     @Setting("fold-animation.wake") var onWake = true
     @Setting("fold-animation.lid") var followLid = false
     @Setting("fold-animation.duration") var duration = 0.7
+    @Setting("fold-animation.curve") var curve = FoldCurve.easeInOut
+    @Setting("fold-animation.displays") var displays = FoldDisplays.all
+    @Setting("fold-animation.wallpaper") var useWallpaper = true
+    @Setting("fold-animation.base") var baseColor = RGBA(0, 0, 0)
+    @Setting("fold-animation.shading") var shading = 1.0
+    @Setting("fold-animation.lidStart") var lidStart = 70.0
+    @Setting("fold-animation.lidEnd") var lidEnd = 15.0
+    @Setting("fold-animation.reduceMotion") var respectReduceMotion = true
     @Published private(set) var angle: Int?
     @Published private(set) var hasSensor = false
     private var sensor: LidSensor?
@@ -107,7 +144,7 @@ final class FoldAnimationFeature: Feature {
             guard timer != nil else { return }
             if angle != a { angle = a }
             guard followLid, let a, let built = NSScreen.screens.first(where: { CGDisplayIsBuiltin($0.displayID) != 0 }) else { return }
-            let p = FoldMath.progress(angle: a)
+            let p = FoldMath.progress(angle: a, start: Int(lidStart), end: min(Int(lidEnd), Int(lidStart) - 5))
             if p > 0, !followed, panels.isEmpty { followed = true; shade = FoldState(); show([built]) }
             if followed { if p == 0 { followed = false; close() } else { shade.progress = p } }
         }
@@ -115,8 +152,8 @@ final class FoldAnimationFeature: Feature {
 
     private func show(_ screens: [NSScreen]) {
         for s in screens {
-            let image = pictures[s.displayID]
-            let p = FloatingPanel(size: s.frame.size, level: .screenSaver, clickThrough: true) { FoldView(s: self.shade, image: image) }
+            let image = useWallpaper ? pictures[s.displayID] : nil, base = baseColor, shading = shading
+            let p = FloatingPanel(size: s.frame.size, level: .screenSaver, clickThrough: true) { FoldView(s: self.shade, image: image, base: base, shading: shading) }
             p.setFrame(s.frame, display: true); p.orderFrontRegardless(); panels.append(p)
         }
     }
@@ -139,13 +176,13 @@ final class FoldAnimationFeature: Feature {
 
     private func animate(from: Double, to: Double, then: @escaping @MainActor () -> Void) {
         close(); followed = false
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { then(); return }
+        guard !(respectReduceMotion && NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) else { then(); return }
         shade = FoldState(); shade.progress = from
-        show(NSScreen.screens)
-        let n = run, d = duration
+        show(displays.screens)
+        let n = run, d = duration, curve = curve
         after(0.05) { [weak self] in
             guard let self, n == run else { return }
-            withAnimation(.easeInOut(duration: d)) { self.shade.progress = to }
+            withAnimation(curve.animation(d)) { self.shade.progress = to }
             after(d + 0.1) { [weak self] in if let self, n == run { then() } }
         }
     }
@@ -198,7 +235,21 @@ struct FoldSettings: View {
                     Toggle("Follow the lid", isOn: $f.followLid).toggleStyle(.switch).onChange(of: f.followLid) { f.updateTimer() }
                 }.disabled(!f.hasSensor)
                 SliderRow("Duration", value: $f.duration, in: 0.3...2) { String(format: "%.1f s", $0) }
+                ChoiceRow("Motion", value: $f.curve, options: FoldCurve.allCases, label: \.title)
+                ChoiceRow("Displays", value: $f.displays, options: FoldDisplays.allCases, label: \.title)
+                ToggleRow("Skip when Reduce Motion is on", isOn: $f.respectReduceMotion)
                 Button("Play") { f.fold { f.unfold() } }.disabled(!f.isRunning)
+            }
+            SettingsGroup("Appearance") {
+                ToggleRow("Show the wallpaper", detail: "Off folds a plain grey picture.", isOn: $f.useWallpaper)
+                ColorRow("Background", value: $f.baseColor, allowsAccent: false, supportsOpacity: false)
+                SliderRow("Shading", value: $f.shading, in: 0...1.3) { "\(Int($0 * 100))%" }
+            }
+            if f.hasSensor {
+                SettingsGroup("Following the lid", footer: "The fold starts at the first angle and is complete at the second.") {
+                    SliderRow("Start folding at", value: $f.lidStart, in: 30...120) { "\(Int($0))°" }
+                    SliderRow("Fully folded at", value: $f.lidEnd, in: 0...60) { "\(Int($0))°" }
+                }
             }
             SettingsGroup("Lid angle") {
                 if f.hasSensor { LidAngleView(f: f).frame(maxWidth: .infinity) }

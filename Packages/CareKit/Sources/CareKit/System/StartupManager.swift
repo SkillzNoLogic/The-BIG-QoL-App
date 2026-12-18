@@ -2,13 +2,19 @@ import SwiftUI
 import QoLCore
 
 @MainActor final class StartupManager: Feature {
+    /// State and data, not options: "Reset to defaults" leaves these alone.
+    override var keysKeptOnReset: Set<String> { ["startup-manager.apps", "startup-manager.last", "startup-manager.sort"] }
     @Setting("startup-manager.apps") var delayed: [DelayedApp] = []
     @Setting("startup-manager.last") var lastLogin: TimeInterval = 0
     @Published private(set) var items: [StartupItem] = []
     @Published private(set) var background: [StartupScan.BackgroundItem] = []
     @Published private(set) var loginItems: [String]?
     @Published private(set) var busy = false
-    @Published var sort = "Impact"
+    @Setting("startup-manager.sort") var sort = "Impact"
+    @Setting("startup-manager.show-apple") var showApple = true
+    @Setting("startup-manager.kinds") var kinds: [StartupItem.Kind] = StartupItem.Kind.allCases
+    @Setting("startup-manager.login-window") var loginWindow = 10.0
+    @Setting("startup-manager.skip-on-battery") var skipOnBattery = false
     @Published var message: String?
     private var sequence: Task<Void, Never>?
     private lazy var window = CareWindow()
@@ -20,8 +26,9 @@ import QoLCore
 
     private func runSequence() {
         let login = LaunchSequence.loginTime()
-        guard !delayed.isEmpty, LaunchSequence.shouldRun(login: login, last: lastLogin, now: Date().timeIntervalSince1970) else { return }
+        guard !delayed.isEmpty, LaunchSequence.shouldRun(login: login, last: lastLogin, now: Date().timeIntervalSince1970, window: loginWindow * 60) else { return }
         lastLogin = login ?? 0
+        guard LaunchSequence.allowed(onBattery: PowerReading.read().map { !$0.onAC }, skipOnBattery: skipOnBattery) else { message = "Your startup apps were not opened: the Mac is on battery."; return }
         launch(delayed)
     }
     func launch(_ apps: [DelayedApp]) {
@@ -47,16 +54,8 @@ import QoLCore
             guard let self else { return }; self.items = l; self.busy = false
         }
     }
-    var sorted: [StartupItem] {
-        items.sorted {
-            switch sort {
-            case "Name": $0.name.localizedStandardCompare($1.name) == .orderedAscending
-            case "Developer": ($0.developer, $0.name) < ($1.developer, $1.name)
-            case "Kind": ($0.kind.rawValue, $0.name) < ($1.kind.rawValue, $1.name)
-            default: ($0.impact, $0.memory, $1.name) > ($1.impact, $1.memory, $0.name)
-            }
-        }
-    }
+    var sorted: [StartupItem] { StartupFilter.sorted(StartupFilter.visible(items, showApple: showApple, kinds: kinds), by: sort) }
+    var hiddenCount: Int { items.count - StartupFilter.visible(items, showApple: showApple, kinds: kinds).count }
     func set(_ i: StartupItem, _ on: Bool) {
         let warn = i.isApple ? "This one belongs to macOS. Turning it off can break parts of the system.\n\n" : ""
         guard confirm(on ? "Turn on “\(i.name)”?" : "Turn off “\(i.name)”?", warn + (on ? "It will start again by itself." : "It stops now and does not start by itself any more. Features of its app that rely on it, such as updates or syncing, stop working. The file stays in place, so you can turn it on again.") + "\n\n\(i.label)\n\(i.plist)", button: on ? "Turn On" : "Turn Off", destructive: i.isApple) else { objectWillChange.send(); return }
@@ -110,6 +109,7 @@ struct StartupView: View {
             }
             if let m = f.message { Label(m, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
             if f.items.isEmpty, !f.busy { Text("Press Refresh to list them.").foregroundStyle(.secondary) }
+            if f.hiddenCount > 0 { Text("\(f.hiddenCount) hidden by the display options below.").font(.caption).foregroundStyle(.secondary) }
             ForEach(f.sorted) { i in
                 HStack {
                     VStack(alignment: .leading, spacing: 1) {
@@ -136,6 +136,15 @@ struct StartupView: View {
                 }.buttonStyle(.borderless)
             }
             HStack { Button("Add App…") { if let u = pickApplication() { f.delayed.append(DelayedApp(path: u.path)) } }; Button("Sort by Name") { f.delayed.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }.disabled(f.delayed.count < 2) }
+            SliderRow("Only within", value: Binding(get: { f.loginWindow }, set: { f.loginWindow = $0.rounded() }), in: 2...60) { "\(Int($0)) min" }
+            Text("The list runs only if this app starts within this time after login, so reopening the app later does not open them again.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            SettingsRow("Skip on battery power", detail: "Saves energy when you start the Mac unplugged. “Open My Startup Apps Now” still works.") { Toggle("Skip on battery power", isOn: $f.skipOnBattery).toggleStyle(.switch) }
+        }
+        SettingsGroup("Display", footer: "Hidden items still start as before; this only changes what is listed.") {
+            SettingsRow("Show items that belong to macOS", detail: "Turning those off can break parts of the system.") { Toggle("Show items that belong to macOS", isOn: $f.showApple).toggleStyle(.switch) }
+            ForEach(StartupItem.Kind.allCases, id: \.self) { k in
+                SettingsRow(k.rawValue) { Toggle(k.rawValue, isOn: Binding(get: { f.kinds.contains(k) }, set: { on in f.kinds = StartupItem.Kind.allCases.filter { $0 == k ? on : f.kinds.contains($0) } })).toggleStyle(.switch) }
+            }
         }
     }
     private func move(_ a: DelayedApp, _ by: Int) { guard let i = f.delayed.firstIndex(where: { $0.id == a.id }), f.delayed.indices.contains(i + by) else { return }; f.delayed.swapAt(i, i + by) }

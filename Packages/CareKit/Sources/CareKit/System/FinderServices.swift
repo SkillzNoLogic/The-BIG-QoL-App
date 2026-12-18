@@ -1,12 +1,47 @@
 import SwiftUI
 import ImageIO
 import UniformTypeIdentifiers
+import CryptoKit
 import QoLCore
+
+/// How Copy Path writes paths.
+enum PathStyle: String, Codable, CaseIterable, Identifiable, Sendable {
+    case full = "Full path", tilde = "Short (~/…)", name = "Name only", quoted = "Quoted for Terminal"
+    var id: String { rawValue }
+    func text(_ urls: [URL], home: String = NSHomeDirectory()) -> String {
+        urls.map { u in
+            switch self {
+            case .full: u.path
+            case .tilde: u.path == home ? "~" : u.path.hasPrefix(home + "/") ? "~" + u.path.dropFirst(home.count) : u.path
+            case .name: u.lastPathComponent
+            case .quoted: Shell.quote(u.path)
+            }
+        }.joined(separator: self == .quoted ? " " : "\n")
+    }
+}
+enum ChecksumKind: String, Codable, CaseIterable, Identifiable, Sendable {
+    case sha256 = "SHA-256", sha1 = "SHA-1", md5 = "MD5"
+    var id: String { rawValue }
+    /// Streams the file. nil for folders and unreadable files.
+    func hash(_ path: String) -> String? {
+        switch self { case .sha256: Self.run(path, SHA256()); case .sha1: Self.run(path, Insecure.SHA1()); case .md5: Self.run(path, Insecure.MD5()) }
+    }
+    private static func run<H: HashFunction>(_ path: String, _ start: H) -> String? {
+        guard let h = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? h.close() }
+        var s = start
+        while true {
+            guard let more = autoreleasepool(invoking: { () -> Bool? in guard let d = try? h.read(upToCount: 1 << 20) ?? Data() else { return nil }; s.update(data: d); return !d.isEmpty }) else { return nil }
+            if !more { break }
+        }
+        return s.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}
 
 /// Work on files, apart from how they were chosen.
 enum FileActions {
     static func convert(_ u: URL, to t: UTType, quality: Double = 0.9) throws -> URL { try write(u, t, maxPixels: nil, suffix: "", quality) }
-    static func resize(_ u: URL, maxPixels: Int) throws -> URL { let t = UTType(filenameExtension: u.pathExtension) ?? .jpeg; return try write(u, [.png, .jpeg, .heic, .tiff].contains(t) ? t : .jpeg, maxPixels: maxPixels, suffix: " \(maxPixels)px", 0.9) }
+    static func resize(_ u: URL, maxPixels: Int, quality: Double = 0.9) throws -> URL { let t = UTType(filenameExtension: u.pathExtension) ?? .jpeg; return try write(u, [.png, .jpeg, .heic, .tiff].contains(t) ? t : .jpeg, maxPixels: maxPixels, suffix: " \(maxPixels)px", quality) }
     private static func write(_ u: URL, _ t: UTType, maxPixels: Int?, suffix: String, _ q: Double) throws -> URL {
         guard let s = CGImageSourceCreateWithURL(u as CFURL, nil), CGImageSourceGetCount(s) > 0, let p = CGImageSourceCopyPropertiesAtIndex(s, 0, nil) as? [CFString: Any] else { throw FeatureError("\(u.lastPathComponent) is not an image.") }
         let ext = t == .jpeg ? "jpg" : t.preferredFilenameExtension ?? "png"
@@ -34,7 +69,12 @@ enum FileActions {
     }
     static func setLocked(_ u: URL, _ on: Bool) throws { try FileManager.default.setAttributes([.immutable: on], ofItemAtPath: u.path) }
     static func isLocked(_ u: URL) -> Bool { (try? FileManager.default.attributesOfItem(atPath: u.path)[.immutable] as? Bool) ?? false }
-    static func newFile(in d: URL) throws -> URL { let u = Tidy.free(d.appendingPathComponent("untitled.txt")); try Data().write(to: u, options: .withoutOverwriting); return u }
+    static func newFile(in d: URL, name: String = "untitled.txt") throws -> URL { let u = Tidy.free(d.appendingPathComponent(validName(name) ?? "untitled.txt")); try Data().write(to: u, options: .withoutOverwriting); return u }
+    /// A plain file name: not empty, not hidden, no folders, not too long.
+    static func validName(_ s: String) -> String? {
+        let n = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return n.isEmpty || n.hasPrefix(".") || n.contains("/") || n.contains(":") || n.utf8.count > 255 ? nil : n
+    }
 }
 struct RenameRule: Equatable, Sendable { var find = "", replace = "", prefix = "", suffix = "", number = false, start = 1, digits = 2
     /// New names in order. The extension is kept.
@@ -72,6 +112,11 @@ enum BatchRename {
 @MainActor final class FinderServices: Feature {
     @Setting("finder-services.terminal") var terminal = "/System/Applications/Utilities/Terminal.app"
     @Setting("finder-services.pixels") var pixels = 1600.0
+    @Setting("finder-services.jpeg-quality") var quality = 0.9
+    @Setting("finder-services.path-style") var pathStyle: PathStyle = .full
+    @Setting("finder-services.checksum") var checksum: ChecksumKind = .sha256
+    @Setting("finder-services.new-file-name") var newFileName = "untitled.txt"
+    @Setting("finder-services.reveal") var reveal = false
     @Published var files: [URL] = []
     @Published var rule = RenameRule()
     @Published var message: String?
@@ -85,8 +130,11 @@ enum BatchRename {
     private func selection(_ go: @escaping @MainActor ([URL]) async -> Void) { Task {
         let r = await Shell.appleScript(Self.script); guard r.ok else { Toast.show("Finder did not answer. Allow Automation for this app in Privacy & Security.", icon: "exclamationmark.triangle"); return }
         let l = Self.parse(r.stdout); guard !l.isEmpty else { Toast.show("Select files in Finder first", icon: "exclamationmark.triangle"); return }; await go(l) } }
-    private func each(_ done: String, _ work: @escaping @Sendable (URL) throws -> Void) { selection { l in
-        let e = await Task.detached { l.compactMap { u -> String? in do { try work(u); return nil } catch { return error.localizedDescription } } }.value
+    /// `work` returns the file it made, if any; those are shown in Finder when the user asked for it.
+    private func each(_ done: String, _ work: @escaping @Sendable (URL) throws -> URL?) { selection { [weak self] l in
+        let r = await Task.detached { l.map { u -> Result<URL?, Error> in Result { try work(u) } } }.value
+        let e = r.compactMap { if case .failure(let x) = $0 { return x.localizedDescription }; return nil }, made = r.compactMap { try? $0.get() }
+        if self?.reveal == true, !made.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(made) }
         Toast.show(e.isEmpty ? "\(done): \(l.count) file\(l.count == 1 ? "" : "s")" : e[0] + (e.count > 1 ? " (and \(e.count - 1) more)" : ""), icon: e.isEmpty ? "checkmark.circle" : "exclamationmark.triangle") } }
     private func copy(_ s: String, _ note: String) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(s, forType: .string); Toast.show(note, icon: "doc.on.clipboard") }
     private func folder(_ go: @escaping @MainActor (URL) -> Void) { Task { let r = await Shell.appleScript(Self.folderScript); if r.ok, let u = Self.parse(r.stdout).first { go(u) } else { Toast.show("Finder did not answer. Allow Automation for this app in Privacy & Security.", icon: "exclamationmark.triangle") } } }
@@ -95,15 +143,15 @@ enum BatchRename {
     override var commands: [QoLCommand] {
         func c(_ id: String, _ t: String, _ i: String, _ s: String = "Files selected in Finder", _ run: @escaping @MainActor (FinderServices) -> Void) -> QoLCommand { QoLCommand(id: "finder-services." + id, title: t, subtitle: s, icon: i, keywords: ["finder", "selection"]) { [weak self] in if let self { run(self) } } }
         return [
-            c("copy-path", "Copy Path", "link") { f in f.selection { f.copy($0.map(\.path).joined(separator: "\n"), "Path copied") } },
-            c("hash", "Copy SHA-256 Checksum", "number") { f in f.selection { l in let h = await Task.detached { l.compactMap { u in Duplicates.fullHash(u.path).map { l.count == 1 ? $0 : "\($0)  \(u.lastPathComponent)" } } }.value; h.isEmpty ? Toast.show("Choose files, not folders", icon: "exclamationmark.triangle") : f.copy(h.joined(separator: "\n"), "Checksum copied") } },
-            c("to-png", "Convert Images to PNG", "photo") { $0.each("Converted") { _ = try FileActions.convert($0, to: .png) } },
-            c("to-jpg", "Convert Images to JPEG", "photo") { $0.each("Converted") { _ = try FileActions.convert($0, to: .jpeg) } },
-            c("resize", "Resize Images", "arrow.down.right.and.arrow.up.left") { f in let p = Int(f.pixels); f.each("Resized") { _ = try FileActions.resize($0, maxPixels: p) } },
-            c("zip", "Compress to ZIP", "doc.zipper") { f in f.selection { l in let r = await Task.detached { Result { try FileActions.zip(l) } }.value; switch r { case .success(let u): Toast.show("Created \(u.lastPathComponent)", icon: "doc.zipper"); case .failure(let e): Toast.show(e.localizedDescription, icon: "exclamationmark.triangle") } } },
-            c("lock", "Lock or Unlock Files", "lock") { $0.each("Changed lock") { try FileActions.setLocked($0, !FileActions.isLocked($0)) } },
+            c("copy-path", "Copy Path", "link") { f in let s = f.pathStyle; f.selection { f.copy(s.text($0), "Path copied") } },
+            c("hash", "Copy \(checksum.rawValue) Checksum", "number") { f in let k = f.checksum; f.selection { l in let h = await Task.detached { l.compactMap { u in k.hash(u.path).map { l.count == 1 ? $0 : "\($0)  \(u.lastPathComponent)" } } }.value; h.isEmpty ? Toast.show("Choose files, not folders", icon: "exclamationmark.triangle") : f.copy(h.joined(separator: "\n"), "\(k.rawValue) checksum copied") } },
+            c("to-png", "Convert Images to PNG", "photo") { $0.each("Converted") { try FileActions.convert($0, to: .png) } },
+            c("to-jpg", "Convert Images to JPEG", "photo") { f in let q = f.quality; f.each("Converted") { try FileActions.convert($0, to: .jpeg, quality: q) } },
+            c("resize", "Resize Images", "arrow.down.right.and.arrow.up.left") { f in let p = Int(f.pixels), q = f.quality; f.each("Resized") { try FileActions.resize($0, maxPixels: p, quality: q) } },
+            c("zip", "Compress to ZIP", "doc.zipper") { f in f.selection { l in let r = await Task.detached { Result { try FileActions.zip(l) } }.value; switch r { case .success(let u): Toast.show("Created \(u.lastPathComponent)", icon: "doc.zipper"); if f.reveal { NSWorkspace.shared.activateFileViewerSelecting([u]) }; case .failure(let e): Toast.show(e.localizedDescription, icon: "exclamationmark.triangle") } } },
+            c("lock", "Lock or Unlock Files", "lock") { $0.each("Changed lock") { try FileActions.setLocked($0, !FileActions.isLocked($0)); return nil } },
             c("rename", "Rename Files…", "character.cursor.ibeam") { f in f.selection { l in f.files = l; f.message = nil; f.window.show("Rename Files") { RenameView(f: f) } } },
-            c("new-file", "New Text File Here", "doc.badge.plus", "In the front Finder window") { $0.folder { d in do { let u = try FileActions.newFile(in: d); NSWorkspace.shared.activateFileViewerSelecting([u]) } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") } } },
+            c("new-file", "New Text File Here", "doc.badge.plus", "In the front Finder window") { f in let n = f.newFileName; f.folder { d in do { let u = try FileActions.newFile(in: d, name: n); NSWorkspace.shared.activateFileViewerSelecting([u]) } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") } } },
             c("terminal", "Open Terminal Here", "terminal", "In the front Finder window") { f in f.folder { NSWorkspace.shared.open([$0], withApplicationAt: URL(fileURLWithPath: f.terminal), configuration: .init()) { _, e in if let e { Task { @MainActor in Toast.show(e.localizedDescription, icon: "exclamationmark.triangle") } } } } },
         ]
     }
@@ -112,8 +160,17 @@ enum BatchRename {
 struct FinderServicesView: View {
     @ObservedObject var f: FinderServices
     var body: some View {
-        SettingsGroup("Options", footer: "Start the actions from the launcher, or give them a keyboard shortcut.") {
+        SettingsGroup("Images", footer: "Converted and resized images are new files next to the originals.") {
             SliderRow("Longest side after resizing", value: $f.pixels, in: 200...5000) { "\(Int($0)) px" }
+            SliderRow("JPEG and HEIC quality", value: Binding(get: { f.quality }, set: { f.quality = ($0 * 20).rounded() / 20 }), in: 0.3...1) { "\(Int(($0 * 100).rounded()))%" }
+            SettingsRow("Show results in Finder", detail: "Selects the new files after converting, resizing or compressing.") { Toggle("Show results in Finder", isOn: $f.reveal).toggleStyle(.switch) }
+        }
+        SettingsGroup("Copying", footer: "SHA-1 and MD5 are for comparing with checksums others publish; they are not secure.") {
+            SettingsRow("Copy Path gives", detail: f.pathStyle.text([URL(fileURLWithPath: NSHomeDirectory() + "/Documents/My File.txt")])) { Picker("Copy Path gives", selection: $f.pathStyle) { ForEach(PathStyle.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }
+            SettingsRow("Checksum") { Picker("Checksum", selection: $f.checksum) { ForEach(ChecksumKind.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).fixedSize() }
+        }
+        SettingsGroup("Finder window", footer: "Start the actions from the launcher, or give them a keyboard shortcut.") {
+            SettingsRow("New file name", detail: FileActions.validName(f.newFileName) == nil ? "Not a usable name: “untitled.txt” is used." : "A number is added when the name is taken.") { TextField("New file name", text: $f.newFileName).textFieldStyle(.roundedBorder).frame(width: 160) }
             SettingsRow("Terminal app") { Button(((f.terminal as NSString).lastPathComponent as NSString).deletingPathExtension) { if let u = pickApplication() { f.terminal = u.path } } }
         }
         SettingsGroup("Actions") { ForEach(f.commands) { c in Label(c.title, systemImage: c.icon) } }

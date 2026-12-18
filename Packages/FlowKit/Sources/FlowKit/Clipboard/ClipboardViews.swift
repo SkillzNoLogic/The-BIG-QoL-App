@@ -49,7 +49,7 @@ struct ClipboardPanel: View {
             }
             Divider()
             HStack(spacing: 14) {
-                Text(m.marked.count > 1 ? "↩ Paste \(m.marked.count) together" : "↩ Paste"); Text("⌥↩ Plain"); Text("⌘↩ Copy"); Text("⇧↓ Select"); Text("⌘P Pin"); Text("⌘⌫ Delete"); Spacer()
+                Text(m.marked.count > 1 ? "↩ Paste \(m.marked.count) together" : f.returnAction == .copy ? "↩ Copy" : "↩ Paste"); Text("⌥↩ Plain"); Text("⌘↩ Copy"); Text("⇧↓ Select"); Text("⌘P Pin"); Text("⌘⌫ Delete"); Spacer()
                 if f.stackMode { Label("\(f.stack.count) in stack", systemImage: "square.stack") }
             }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 14).frame(height: 28)
         }.onAppear { focused = true }
@@ -60,7 +60,7 @@ struct ClipboardPanel: View {
             ClipThumb(e: e, f: f)
             VStack(alignment: .leading, spacing: 1) {
                 Text(e.title).lineLimit(1)
-                Text([e.app, Dates.ago(e.date)].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(on ? .white.opacity(0.8) : .secondary).lineLimit(1)
+                if f.showSource { Text([e.app, Dates.ago(e.date)].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(on ? .white.opacity(0.8) : .secondary).lineLimit(1) }
             }
             Spacer(minLength: 4)
             if m.marked.contains(e.id) { Image(systemName: "checkmark.circle.fill") }
@@ -93,7 +93,7 @@ struct ClipboardWidget: View {
         if f.entries.isEmpty { EmptyState("Nothing copied yet", "doc.on.clipboard") }
         else {
             VStack(spacing: 2) {
-                ForEach(f.search("").prefix(4)) { e in
+                ForEach(f.search("").prefix(max(1, f.widgetCount))) { e in
                     Button { if f.copy(e) { Toast.show("Copied") } } label: {
                         HStack(spacing: 7) { ClipThumb(e: e, f: f, size: 16); Text(e.title).lineLimit(1).font(.caption); Spacer(minLength: 0); if e.pinned { Image(systemName: "pin.fill").font(.caption2) } }.padding(.horizontal, 6).frame(height: 24).contentShape(.rect)
                     }.buttonStyle(.plain)
@@ -113,6 +113,7 @@ struct ClipboardSettings: View {
                 SliderRow("Entries", value: $f.maxItems, in: 50...2000) { "\(Int($0))" }
                 SliderRow("Days", value: $f.maxDays, in: 0...365) { $0 < 1 ? "No limit" : "\(Int($0))" }
                 Toggle("Save images", isOn: $f.saveImages)
+                if f.saveImages { SliderRow("Largest image", value: $f.maxImageMB, in: 1...100) { "\(Int($0)) MB" } }
                 Toggle("Make text in images searchable", isOn: $f.ocr).disabled(!f.saveImages)
                 Toggle("Clear history when BigQoL quits or this is turned off", isOn: $f.clearOnQuit)
                 SettingsRow("\(f.entries.count) entries") { Button("Clear History…") { f.askClear() }.disabled(f.entries.isEmpty) }
@@ -127,7 +128,20 @@ struct ClipboardSettings: View {
                 Toggle("Press ⌘V in Finder to save a copied image as a file", isOn: Binding(get: { f.finderPasteImage }, set: { f.finderPasteImage = $0; f.syncFinderTap(active: f.isRunning) }))
                 if f.finderPasteImage, !Permissions.shared.isGranted(.accessibility) { SettingsRow("Needs Accessibility access") { Button("Allow…") { Permissions.shared.request(.accessibility) } } }
             }
+            SettingsGroup("Save", footer: "Turned-off kinds are not saved. Short text such as single characters can be skipped.") {
+                ForEach(ClipEntry.Kind.allCases, id: \.self) { k in Toggle(k.rawValue, isOn: Binding(get: { !f.skipKinds.contains(k) }, set: { on in f.skipKinds.removeAll { $0 == k }; if !on { f.skipKinds.append(k) } })) }
+                SettingsRow("Shortest text saved") { Stepper("\(f.minLength) character\(f.minLength == 1 ? "" : "s")", value: $f.minLength, in: 1...50) }
+            }
+            SettingsGroup("Window") {
+                SliderRow("Width", value: $f.panelWidth, in: 600...1400) { "\(Int($0)) pt" }
+                SliderRow("Height", value: $f.panelHeight, in: 320...1000) { "\(Int($0)) pt" }
+                Toggle("Show app and time under each entry", isOn: $f.showSource)
+                Toggle("Keep pinned entries at the top", isOn: $f.pinnedFirst)
+                SettingsRow("Entries in the notch") { Stepper("\(f.widgetCount)", value: $f.widgetCount, in: 1...4) }
+            }
             SettingsGroup("Pasting") { Toggle("Always paste as plain text", isOn: $f.plainByDefault)
+                SettingsRow("Return key") { Picker("", selection: $f.returnAction) { ForEach(ClipReturnAction.allCases, id: \.self) { Text($0.rawValue) } }.frame(width: 170) }
+                SettingsRow("Join several entries with", detail: "Select with ⇧↓, then press ↩.") { Picker("", selection: $f.mergeSeparator) { Text("New line").tag("\n"); Text("Blank line").tag("\n\n"); Text("Space").tag(" "); Text("Comma").tag(", "); Text("Tab").tag("\t") }.frame(width: 140) }
                 SettingsRow("Paste stack", detail: "Copy several things, then paste them one after another.") { Button(f.stackMode ? "Stop" : "Start") { f.toggleStack() }.disabled(!f.isRunning) } }
             SettingsGroup("Never save from", footer: "Anything marked as a password is skipped in every app.") {
                 ForEach(f.denied, id: \.self) { id in

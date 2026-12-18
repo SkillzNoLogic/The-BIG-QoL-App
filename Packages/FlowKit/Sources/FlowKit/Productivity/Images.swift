@@ -36,6 +36,12 @@ enum ImageTools {
         guard CGImageDestinationFinalize(dst) else { throw FeatureError("The picture could not be saved") }
         return d as Data
     }
+    /// Puts a cut-out on a solid colour (r, g, b from 0 to 1). nil keeps it transparent.
+    static func flatten(_ i: CGImage, on rgb: (Double, Double, Double)?) -> CGImage {
+        guard let rgb, let c = CGContext(data: nil, width: i.width, height: i.height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return i }
+        c.setFillColor(red: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1); c.fill(CGRect(x: 0, y: 0, width: i.width, height: i.height))
+        c.draw(i, in: CGRect(x: 0, y: 0, width: i.width, height: i.height)); return c.makeImage() ?? i
+    }
     static func fit(_ w: Int, _ h: Int, longest: Int) -> (Int, Int) {
         guard longest > 0, max(w, h) > longest else { return (w, h) }
         let k = Double(longest) / Double(max(w, h)); return (max(1, Int((Double(w) * k).rounded())), max(1, Int((Double(h) * k).rounded())))
@@ -52,6 +58,11 @@ enum ImageTools {
     @Setting("bg-remove.format") var format = "PNG"
     @Setting("bg-remove.longest") var longest = 0.0
     @Setting("bg-remove.quality") var quality = 0.85
+    @Setting("bg-remove.fill") var fill = CutoutFill.transparent
+    @Setting("bg-remove.suffix") var suffix = "no background"
+    @Setting("bg-remove.outputFolder") var outputFolder = ""
+    @Setting("bg-remove.reveal") var reveal = false
+    @Setting("bg-remove.startInConvert") var startInConvert = false
     @Published private(set) var result: NSImage?
     @Published private(set) var busy = false
     @Published private(set) var message: String?
@@ -59,13 +70,19 @@ enum ImageTools {
     private let panel = PanelHost(closesOnBlur: false)
     init() { super.init(FeatureInfo(id: "bg-remove", title: "Background Remover", summary: "Cuts out the subject of a picture and saves a transparent PNG, on this Mac. Also converts, shrinks and strips location data from pictures.", icon: "person.and.background.dotted", category: .productivity, keywords: ["image", "photo", "transparent", "convert", "heic", "resize"], limitations: "Works best with one clear subject. Originals are never changed; results are saved next to them.")) }
     override func stop() { panel.close(); result = nil; resultData = nil }
-    func show() { panel.show(CGSize(width: 420, height: 400)) { ImageToolsPanel(f: self, close: { [weak self] in self?.panel.close() }) } }
+    func show() { panel.show(CGSize(width: 420, height: 400)) { ImageToolsPanel(f: self, convert: startInConvert, close: { [weak self] in self?.panel.close() }) } }
 
-    func removeBackground(_ urls: [URL]) { let crop = crop; batch(urls, suffix: "no background", ext: "png") { try ImageTools.encode(ImageTools.removeBackground($0, crop: crop), .png) } }
+    func removeBackground(_ urls: [URL]) {
+        let crop = crop, rgb = fill.rgb
+        batch(urls, suffix: suffix.trimmed.nilIfEmpty ?? "no background", ext: "png") { try ImageTools.encode(ImageTools.flatten(ImageTools.removeBackground($0, crop: crop), on: rgb), .png) }
+    }
+    /// Results go next to the original unless the user chose a folder.
+    nonisolated static func destination(for u: URL, folder: String) -> URL { folder.isEmpty ? u.deletingLastPathComponent() : URL(fileURLWithPath: folder, isDirectory: true) }
     func convert(_ urls: [URL]) { let f = ImageTools.Format(rawValue: format) ?? .png, l = Int(longest), q = quality; batch(urls, suffix: l > 0 ? "\(l) px" : "converted", ext: f.type.preferredFilenameExtension ?? "png") { try ImageTools.encode(ImageTools.resize($0, longest: l), f, quality: q) } }
     private func batch(_ urls: [URL], suffix: String, ext: String, _ work: @escaping @Sendable (CGImage) throws -> Data) {
         guard !busy, !urls.isEmpty else { return }
         busy = true; message = nil
+        let folder = outputFolder
         Task {
             defer { busy = false }
             var saved: [URL] = [], errors: [String] = [], last: Data?
@@ -73,13 +90,14 @@ enum ImageTools {
                 let r: Result<(URL, Data), Error> = await Task.detached(priority: .userInitiated) {
                     Result {
                         guard let i = ImageTools.load(try Data(contentsOf: u)) else { throw FeatureError("“\(u.lastPathComponent)” is not a picture") }
-                        let d = try work(i), out = NoteStore.unique("\(u.deletingPathExtension().lastPathComponent) (\(suffix))", in: u.deletingLastPathComponent(), ext: ext)
+                        let d = try work(i), out = NoteStore.unique("\(u.deletingPathExtension().lastPathComponent) (\(suffix))", in: Self.destination(for: u, folder: folder), ext: ext)
                         try d.write(to: out, options: .withoutOverwriting); return (out, d)
                     }
                 }.value
                 switch r { case .success(let (o, d)): saved.append(o); last = d; case .failure(let e): errors.append(e.localizedDescription) }
             }
             if let last { resultData = last; result = NSImage(data: last) }
+            if reveal, !saved.isEmpty, !Settings.isTesting { NSWorkspace.shared.activateFileViewerSelecting(saved) }
             message = errors.first ?? "Saved \(saved.count == 1 ? saved[0].lastPathComponent : "\(saved.count) pictures")"
             if !panel.isOpen { Toast.show(message!, icon: errors.isEmpty ? "checkmark.circle" : "exclamationmark.triangle") }
         }
@@ -88,10 +106,10 @@ enum ImageTools {
         let pb = NSPasteboard.general
         if let f = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !f.isEmpty { removeBackground(f); return }
         guard let d = pb.data(forType: .png) ?? pb.data(forType: .tiff) else { Toast.show("Copy a picture first", icon: "photo"); return }
-        let crop = crop; busy = true
+        let crop = crop, rgb = fill.rgb; busy = true
         Task {
             defer { busy = false }
-            let r: Result<Data, Error> = await Task.detached(priority: .userInitiated) { Result { guard let i = ImageTools.load(d) else { throw FeatureError("This is not a picture") }; return try ImageTools.encode(ImageTools.removeBackground(i, crop: crop), .png) } }.value
+            let r: Result<Data, Error> = await Task.detached(priority: .userInitiated) { Result { guard let i = ImageTools.load(d) else { throw FeatureError("This is not a picture") }; return try ImageTools.encode(ImageTools.flatten(ImageTools.removeBackground(i, crop: crop), on: rgb), .png) } }.value
             switch r { case .success(let x): resultData = x; result = NSImage(data: x); copy(); case .failure(let e): message = e.localizedDescription; Toast.show(e.localizedDescription, icon: "exclamationmark.triangle") }
         }
     }
@@ -107,7 +125,19 @@ struct ImageToolsSettings: View {
     @ObservedObject var f: BackgroundRemoverFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            SettingsGroup("Background") { Toggle("Crop to the subject", isOn: $f.crop); Button("Open Window") { f.show() }.disabled(!f.isRunning) }
+            SettingsGroup("Background") {
+                Toggle("Crop to the subject", isOn: $f.crop)
+                SettingsRow("Behind the subject") { Picker("", selection: $f.fill) { ForEach(CutoutFill.allCases, id: \.self) { Text($0.rawValue) } }.frame(width: 130) }
+                Button("Open Window") { f.show() }.disabled(!f.isRunning)
+            }
+            SettingsGroup("Saving", footer: "Originals are never changed. Existing files are never replaced.") {
+                SettingsRow("Save to", detail: f.outputFolder.isEmpty ? "Next to the original" : f.outputFolder.replacingOccurrences(of: NSHomeDirectory(), with: "~")) {
+                    HStack { Button("Choose…") { if let u = pickFiles(folders: true, multiple: false).first { f.outputFolder = u.path } }; if !f.outputFolder.isEmpty { Button("Next to Original") { f.outputFolder = "" } } }
+                }
+                SettingsRow("Name ending", detail: "“Photo (\(f.suffix)).png”") { TextField("no background", text: $f.suffix).textFieldStyle(.roundedBorder).frame(width: 150) }
+                Toggle("Show results in Finder", isOn: $f.reveal)
+                SettingsRow("Window opens on") { Picker("", selection: $f.startInConvert) { Text("Remove Background").tag(false); Text("Convert").tag(true) }.frame(width: 170) }
+            }
             SettingsGroup("Convert") {
                 SettingsRow("Format") { Picker("Format", selection: $f.format) { ForEach(ImageTools.Format.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) } }.frame(width: 110) }
                 SliderRow("Longest side", value: $f.longest, in: 0...4000) { $0 < 1 ? "Keep" : "\(Int($0)) px" }
@@ -117,9 +147,10 @@ struct ImageToolsSettings: View {
     }
 }
 struct ImageToolsPanel: View {
-    @ObservedObject var f: BackgroundRemoverFeature; let close: () -> Void
+    @ObservedObject var f: BackgroundRemoverFeature
+    @State var convert = false
+    let close: () -> Void
     @State private var over = false
-    @State private var convert = false
     private func go(_ u: [URL]) { convert ? f.convert(u) : f.removeBackground(u) }
     var body: some View {
         VStack(spacing: 10) {
@@ -133,5 +164,8 @@ struct ImageToolsPanel: View {
             HStack { Button("Choose…") { go(pickFiles()) }; Button("From Clipboard") { f.fromClipboard() }; Spacer(); Button("Copy") { f.copy() }.disabled(f.result == nil) }
         }.padding(14)
     }
+}
+enum CutoutFill: String, Codable, CaseIterable { case transparent = "Transparent", white = "White", black = "Black", grey = "Light grey"
+    var rgb: (Double, Double, Double)? { switch self { case .transparent: nil; case .white: (1, 1, 1); case .black: (0, 0, 0); case .grey: (0.93, 0.93, 0.93) } }
 }
 struct Checkerboard: View { var body: some View { Canvas { c, s in let n: CGFloat = 10; for y in 0...Int(s.height / n) { for x in 0...Int(s.width / n) where (x + y) % 2 == 0 { c.fill(Path(CGRect(x: CGFloat(x) * n, y: CGFloat(y) * n, width: n, height: n)), with: .color(.gray.opacity(0.25))) } } } } }

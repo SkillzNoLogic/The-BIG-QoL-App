@@ -22,9 +22,10 @@ struct ModeGroup: Equatable, Identifiable {
 
 enum ModeCatalog {
     /// Largest first, HiDPI before plain at the same size, duplicates removed, highest refresh rate first.
-    static func groups(_ modes: [ModeInfo], hiDPIOnly: Bool = false, minWidth: Int = 640) -> [ModeGroup] {
+    /// `minHz` hides slower refresh rates (modes reporting 0 Hz are always kept); `smallestFirst` reverses the size order.
+    static func groups(_ modes: [ModeInfo], hiDPIOnly: Bool = false, minWidth: Int = 640, minHz: Double = 0, smallestFirst: Bool = false) -> [ModeGroup] {
         var byKey: [String: ModeGroup] = [:]
-        for m in modes where m.width >= minWidth && (!hiDPIOnly || m.isHiDPI) {
+        for m in modes where m.width >= minWidth && (!hiDPIOnly || m.isHiDPI) && (m.hz <= 0 || m.hz + 0.5 >= minHz) {
             let k = "\(m.width)x\(m.height)\(m.isHiDPI ? "h" : "")"
             var g = byKey[k] ?? ModeGroup(width: m.width, height: m.height, hiDPI: m.isHiDPI, modes: [])
             if let i = g.modes.firstIndex(where: { abs($0.hz - m.hz) < 0.01 }) {
@@ -33,8 +34,9 @@ enum ModeCatalog {
             } else { g.modes.append(m) }
             byKey[k] = g
         }
-        return byKey.values.map { g in var g = g; g.modes.sort { $0.hz > $1.hz }; return g }
+        let sorted = byKey.values.map { g in var g = g; g.modes.sort { $0.hz > $1.hz }; return g }
             .sorted { ($0.width * $0.height, $0.width, $0.hiDPI ? 1 : 0) > ($1.width * $1.height, $1.width, $1.hiDPI ? 1 : 0) }
+        return smallestFirst ? sorted.reversed() : sorted
     }
 }
 

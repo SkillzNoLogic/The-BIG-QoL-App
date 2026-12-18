@@ -8,6 +8,8 @@ struct WakeFlow: Equatable {
     enum Phase: Equatable { case idle, asleep(resume: Bool), waking(since: TimeInterval, nudged: Bool) }
     enum Action: Equatable { case none, pause, nudge, resume }
     static let timeout: TimeInterval = 12
+    /// Longest wait for sound before resuming anyway.
+    var limit: TimeInterval = WakeFlow.timeout
     private(set) var phase = Phase.idle
 
     mutating func willSleep(players: [String], ignored: Set<String>) -> Action {
@@ -24,7 +26,7 @@ struct WakeFlow: Equatable {
     }
     mutating func poll(deviceReady: Bool, audioFlowing: Bool, at t: TimeInterval) -> Action {
         guard case .waking(let since, let nudged) = phase else { return .none }
-        if t - since > Self.timeout || audioFlowing { phase = .idle; return .resume }
+        if t - since > limit || audioFlowing { phase = .idle; return .resume }
         if deviceReady, !nudged { phase = .waking(since: since, nudged: true); return .nudge }
         return .none
     }
@@ -90,6 +92,12 @@ final class VideoWakeFixFeature: Feature {
     @Setting("video-wake-fix.resume") var resume = true
     @Setting("video-wake-fix.switchDevice") var switchDevice = false
     @Setting("video-wake-fix.ignored") var ignored: [String] = VideoWakeFixFeature.calls
+    @Setting("video-wake-fix.timeout") var timeout = WakeFlow.timeout
+    @Setting("video-wake-fix.resumeDelay") var resumeDelay = 0.0
+    @Setting("video-wake-fix.minSleep") var minSleepMinutes = 0.0
+    @Setting("video-wake-fix.displaySleep") var displaySleep = false
+    @Setting("video-wake-fix.toasts") var toasts = false
+    private var sleptAt: Date?
     @Published private(set) var lastResult: String?
     private var flow = WakeFlow()
     private var observers = Observers()
@@ -109,17 +117,32 @@ final class VideoWakeFixFeature: Feature {
         Private.loadAll() // not at the moment of sleep, when every millisecond counts
         observers.workspace(NSWorkspace.willSleepNotification) { [weak self] _ in self?.willSleep() }
         observers.workspace(NSWorkspace.didWakeNotification) { [weak self] _ in self?.didWake() }
+        if displaySleep {
+            observers.workspace(NSWorkspace.screensDidSleepNotification) { [weak self] _ in self?.willSleep() }
+            observers.workspace(NSWorkspace.screensDidWakeNotification) { [weak self] _ in self?.didWake() }
+        }
+    }
+    /// Short naps (shorter than `minimum` minutes) are left alone: the player is resumed at once instead of waiting for sound.
+    nonisolated static func isShortNap(sleptAt: Date?, now: Date, minimum: Double) -> Bool {
+        guard minimum > 0, let sleptAt else { return false }
+        return now.timeIntervalSince(sleptAt) < minimum * 60
     }
     override func stop() {
         observers.removeAll(); timer?.invalidate(); timer = nil; endProbe(); switchBack(); flow.reset()
     }
     private func willSleep() {
         timer?.invalidate(); timer = nil; endProbe(); switchBack()
+        sleptAt = Date(); flow.limit = max(3, timeout)
         if flow.willSleep(players: AudioActivity.players().map(\.bundleID), ignored: Set(ignored)) == .pause { MediaRemote.send(.pause) }
     }
     private func didWake() {
         let t0 = ProcessInfo.processInfo.systemUptime
         guard flow.didWake(at: t0) else { return }
+        if Self.isShortNap(sleptAt: sleptAt, now: Date(), minimum: minSleepMinutes) {
+            flow.reset(); lastResult = "Short sleep: resumed at once"
+            if resume { MediaRemote.send(.play) }
+            return
+        }
         timer?.invalidate()
         timer = every(0.25) { [weak self] in
             guard let self else { return }
@@ -130,8 +153,11 @@ final class VideoWakeFixFeature: Feature {
             case .resume:
                 let flowed = (probe?.count ?? 0) >= 20
                 timer?.invalidate(); timer = nil; endProbe(); switchBack()
-                lastResult = flowed ? String(format: "Sound was back %.1f s after waking", now - t0) : "Sound device did not answer within \(Int(WakeFlow.timeout)) s"
-                if resume { MediaRemote.send(.play) }
+                lastResult = flowed ? String(format: "Sound was back %.1f s after waking", now - t0) : "Sound device did not answer within \(Int(flow.limit)) s"
+                Notify.toast(toasts, lastResult ?? "", icon: flowed ? "speaker.wave.2" : "speaker.slash")
+                if resume {
+                    if resumeDelay > 0.05 { after(resumeDelay) { MediaRemote.send(.play) } } else { MediaRemote.send(.play) }
+                }
             }
         }
     }
@@ -163,6 +189,15 @@ struct VideoWakeSettings: View {
                 SettingsRow("Switch the sound output away and back", detail: "Stronger nudge. Try this if video still starts silent.") { Toggle("Switch the sound output away and back", isOn: $f.switchDevice).toggleStyle(.switch) }
                 SettingsRow("Last wake") { Text(f.lastResult ?? "Nothing yet").foregroundStyle(.secondary) }
             }
+            SettingsGroup("Timing") {
+                SliderRow("Wait for sound at most", value: $f.timeout, in: 3...30) { "\(Int($0)) s" }
+                SliderRow("Extra pause before playing", value: $f.resumeDelay, in: 0...3) { $0 < 0.05 ? "None" : String(format: "%.1f s", $0) }
+                SliderRow("Skip naps shorter than", value: $f.minSleepMinutes, in: 0...30) { $0 < 0.5 ? "Off" : "\(Int($0)) min" }
+            }
+            SettingsGroup("Behaviour", footer: "Changes to the display option take effect the next time the feature starts.") {
+                ToggleRow("Also when only the displays sleep", detail: "Pause when the displays turn off and wait for sound when they turn on.", isOn: $f.displaySleep)
+                ToggleRow("Tell me how long sound took", isOn: $f.toasts)
+            }
             AppListEditor("Ignore sound from", apps: $f.ignored, footer: "Calls should not count as a playing video.")
         }
     }
@@ -178,9 +213,18 @@ struct PowerHook: Codable, Equatable, Identifiable {
             case .lidClosed: "Lid closes"; case .lidOpened: "Lid opens"; case .unplugged: "Power unplugged"; case .pluggedIn: "Power plugged in"
             }
         } }
+    enum Power: String, Codable, CaseIterable { case any, battery, adapter
+        var title: String { switch self { case .any: "Always"; case .battery: "On battery"; case .adapter: "On the power adapter" } } }
     var id = UUID()
     var event = Event.wake
     var shortcut: String
+    /// Optional so that hooks saved before these existed still load.
+    var paused: Bool?
+    var power: Power?
+    func applies(onBattery: Bool) -> Bool {
+        guard paused != true else { return false }
+        switch power ?? .any { case .any: return true; case .battery: return onBattery; case .adapter: return !onBattery }
+    }
 }
 
 /// Turns polled states into edges.
@@ -197,6 +241,10 @@ struct PowerEdges: Equatable {
 
 final class SleepHooksFeature: Feature {
     @Setting("sleep-hooks.hooks") var hooks: [PowerHook] = []
+    @Setting("sleep-hooks.wakeDelay") var wakeDelay = 0.0
+    @Setting("sleep-hooks.poll") var pollInterval = 2.0
+    @Setting("sleep-hooks.toasts") var toasts = false
+    @Setting("sleep-hooks.timeout") var timeout = 120.0
     @Published private(set) var shortcuts: [String] = []
     private var observers = Observers(), timer: Timer?, edges = PowerEdges()
 
@@ -212,18 +260,25 @@ final class SleepHooksFeature: Feature {
         observers.workspace(NSWorkspace.didWakeNotification) { [weak self] _ in self?.fire(.wake) }
         observers.workspace(NSWorkspace.screensDidSleepNotification) { [weak self] _ in self?.fire(.displaysOff) }
         observers.workspace(NSWorkspace.screensDidWakeNotification) { [weak self] _ in self?.fire(.displaysOn) }
-        timer = every(2) { [weak self] in
+        timer = every(min(max(pollInterval, 1), 30)) { [weak self] in
             guard let self, hooks.contains(where: { [.lidClosed, .lidOpened, .unplugged, .pluggedIn].contains($0.event) }) else { return }
             edges.update(lidClosed: PowerInfo.lidClosed, onBattery: PowerInfo.current().onBattery).forEach(fire)
         }
     }
     override func stop() { observers.removeAll(); timer?.invalidate(); timer = nil; edges = PowerEdges() }
     private func fire(_ e: PowerHook.Event) {
-        for h in hooks where h.event == e {
-            guard !Settings.isTesting else { continue }
+        let onBattery = PowerInfo.current().onBattery
+        let due = hooks.filter { $0.event == e && $0.applies(onBattery: onBattery) }
+        guard !due.isEmpty, !Settings.isTesting else { return }
+        // Waking needs a moment for the network and disks; sleep cannot wait.
+        let delay = [.wake, .displaysOn, .lidOpened].contains(e) ? wakeDelay : 0
+        let toasts = toasts, limit = max(5, timeout)
+        for h in due {
             Task {
-                let r = await Shell.run("/usr/bin/shortcuts", ["run", h.shortcut], timeout: 120)
+                if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+                let r = await Shell.run("/usr/bin/shortcuts", ["run", h.shortcut], timeout: limit)
                 if !r.ok { Toast.show("Shortcut “\(h.shortcut)” failed", icon: "exclamationmark.triangle") }
+                else if toasts { Toast.show("Ran “\(h.shortcut)”", icon: "bolt.badge.clock") }
             }
         }
     }
@@ -240,13 +295,19 @@ final class SleepHooksFeature: Feature {
 struct SleepHooksSettings: View {
     @ObservedObject var f: SleepHooksFeature
     var body: some View {
-        SettingsGroup("Shortcuts") {
+        VStack(alignment: .leading, spacing: 16) {
+        SettingsGroup("Shortcuts", footer: "Untick a shortcut to pause it without removing it. The power menu limits it to battery or the adapter.") {
             if f.hooks.isEmpty { Text("No shortcuts added").foregroundStyle(.secondary) }
             ForEach($f.hooks) { $h in
                 HStack {
+                    Toggle("On", isOn: Binding(get: { h.paused != true }, set: { h.paused = $0 ? nil : true })).toggleStyle(.checkbox).labelsHidden()
+                        .accessibilityLabel("Run \(h.shortcut)")
                     Picker("When", selection: $h.event) { ForEach(PowerHook.Event.allCases, id: \.self) { Text($0.title).tag($0) } }.labelsHidden().fixedSize()
                     Image(systemName: "arrow.right").foregroundStyle(.secondary).accessibilityHidden(true)
-                    Text(h.shortcut).lineLimit(1); Spacer()
+                    Text(h.shortcut).lineLimit(1).foregroundStyle(h.paused == true ? .secondary : .primary); Spacer()
+                    Picker("Power", selection: Binding(get: { h.power ?? .any }, set: { h.power = $0 == .any ? nil : $0 })) {
+                        ForEach(PowerHook.Power.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }.labelsHidden().fixedSize()
                     Button { f.hooks.removeAll { $0.id == h.id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Remove")
                 }
             }
@@ -254,6 +315,13 @@ struct SleepHooksSettings: View {
                 if f.shortcuts.isEmpty { Text("No shortcuts found in the Shortcuts app") }
                 ForEach(f.shortcuts, id: \.self) { s in Button(s) { f.hooks.append(PowerHook(shortcut: s)) } }
             }.fixedSize()
+        }
+        SettingsGroup("Timing", footer: "Lid and power changes are checked this often. Before sleep there is never a delay.") {
+            SliderRow("Wait after waking", value: $f.wakeDelay, in: 0...30) { $0 < 0.5 ? "None" : "\(Int($0)) s" }
+            SliderRow("Check lid and power every", value: $f.pollInterval, in: 1...30) { "\(Int($0)) s" }
+            SliderRow("Give up after", value: $f.timeout, in: 10...600) { "\(Int($0)) s" }
+            ToggleRow("Tell me when a shortcut ran", detail: "Failures are always shown.", isOn: $f.toasts)
+        }
         }.onAppear { f.loadShortcuts() }
     }
 }

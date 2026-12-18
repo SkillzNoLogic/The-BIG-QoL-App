@@ -17,10 +17,11 @@ struct Calculator {
         return Double(String(format: "%.14g", r)) ?? r
     }
 
-    static func format(_ d: Double) -> String {
+    /// `decimals` caps the digits after the point; `grouping` adds thousands separators.
+    static func format(_ d: Double, decimals: Int = 10, grouping: Bool = true) -> String {
         if d != 0, abs(d) >= 1e15 || abs(d) < 1e-9 { return String(format: "%.8g", d) }
-        let f = NumberFormatter(); f.numberStyle = .decimal; f.maximumFractionDigits = 10; f.maximumSignificantDigits = 15
-        f.usesSignificantDigits = false
+        let f = NumberFormatter(); f.numberStyle = .decimal; f.maximumFractionDigits = min(max(decimals, 0), 10); f.maximumSignificantDigits = 15
+        f.usesSignificantDigits = false; f.usesGroupingSeparator = grouping
         return f.string(from: NSNumber(value: d)) ?? "\(d)"
     }
     /// Without grouping, for pasting into code and spreadsheets.

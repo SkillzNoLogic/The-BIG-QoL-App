@@ -13,13 +13,12 @@ struct LauncherView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").font(.title2).foregroundStyle(.secondary)
-                TextField("Search apps, files and commands", text: $m.query).textFieldStyle(.plain).font(.system(size: 22)).focused($focused)
+                TextField("Search apps, files and commands", text: $m.query).textFieldStyle(.plain).font(.system(size: f.searchFontSize)).focused($focused)
                 if m.searchingFiles { ProgressView().controlSize(.small) }
-            }.padding(.horizontal, 18).frame(height: 58)
+            }.padding(.horizontal, 18).frame(height: max(44, f.searchFontSize + 36))
             Divider()
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider()
-            footer
+            if f.showFooter { Divider(); footer }
         }
         .background(.regularMaterial)
         .clipShape(.rect(cornerRadius: 16))
@@ -49,7 +48,7 @@ struct LauncherView: View {
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(Array(m.results.enumerated()), id: \.element.id) { i, r in
-                        LauncherRow(item: r, index: i, selected: i == m.selection, compact: f.compact, accent: accent)
+                        LauncherRow(item: r, index: i, selected: i == m.selection, compact: f.compact, accent: accent, showSubtitle: f.showSubtitles, showShortcut: f.showShortcuts, showKind: f.showKinds)
                             .contentShape(.rect).onTapGesture { m.activate(i) }.id(r.id)
                             .accessibilityElement(children: .combine).accessibilityAddTraits(i == m.selection ? [.isButton, .isSelected] : .isButton)
                     }
@@ -94,22 +93,25 @@ struct LauncherIconView: View {
 
 struct LauncherRow: View {
     let item: LauncherItem, index: Int, selected: Bool, compact: Bool, accent: Color
+    var showSubtitle = true, showShortcut = true, showKind = true
+    /// Answers and definitions always keep their detail line: it is the answer.
+    private var subtitleShown: Bool { !item.subtitle.isEmpty && (showSubtitle || isAnswer || item.kind == .dictionary) }
     private var isAnswer: Bool { item.kind == .answer }
     var body: some View {
         HStack(spacing: 11) {
             LauncherIconView(icon: item.icon, size: compact ? 22 : 30)
             if compact && !isAnswer {
                 Text(item.title).lineLimit(1)
-                Text(item.subtitle).lineLimit(1).truncationMode(.middle).foregroundStyle(selected ? .white.opacity(0.8) : .secondary).font(.caption)
+                if subtitleShown { Text(item.subtitle).lineLimit(1).truncationMode(.middle).foregroundStyle(selected ? .white.opacity(0.8) : .secondary).font(.caption) }
             } else {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(item.title).font(isAnswer ? .title2.weight(.semibold) : .body).lineLimit(1)
-                    if !item.subtitle.isEmpty { Text(item.subtitle).font(.caption).foregroundStyle(selected ? .white.opacity(0.8) : .secondary).lineLimit(item.kind == .dictionary ? 4 : 1).truncationMode(item.kind == .file ? .middle : .tail) }
+                    if subtitleShown { Text(item.subtitle).font(.caption).foregroundStyle(selected ? .white.opacity(0.8) : .secondary).lineLimit(item.kind == .dictionary ? 4 : 1).truncationMode(item.kind == .file ? .middle : .tail) }
                 }
             }
             Spacer(minLength: 8)
-            Text(item.kind.rawValue).font(.caption).foregroundStyle(selected ? .white.opacity(0.8) : .secondary)
-            if index < 9 { Text("⌘\(index + 1)").font(.caption2.monospacedDigit()).foregroundStyle(selected ? .white.opacity(0.7) : Color.secondary.opacity(0.7)).frame(width: 24, alignment: .trailing) }
+            if showKind { Text(item.kind.rawValue).font(.caption).foregroundStyle(selected ? .white.opacity(0.8) : .secondary) }
+            if showShortcut, index < 9 { Text("⌘\(index + 1)").font(.caption2.monospacedDigit()).foregroundStyle(selected ? .white.opacity(0.7) : Color.secondary.opacity(0.7)).frame(width: 24, alignment: .trailing) }
         }
         .padding(.horizontal, 10).padding(.vertical, compact ? 3 : 6)
         .foregroundStyle(selected ? .white : .primary)

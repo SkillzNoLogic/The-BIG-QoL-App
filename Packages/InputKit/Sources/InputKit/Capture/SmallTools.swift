@@ -14,9 +14,19 @@ enum OCR {
         }
         return rows.map { $0.sorted { $0.box.minX < $1.box.minX }.map(\.text).joined(separator: " ") }.joined(separator: keepBreaks ? "\n" : " ")
     }
-    static func read(_ image: CGImage, keepBreaks: Bool) async throws -> (text: String, codes: [String]) {
+    /// Joins a word split by a hyphen at the end of a line ("exam-" + "ple"). Only between letters, so "2020-" stays.
+    static func joinHyphens(_ s: String) -> String {
+        var lines: [String] = []
+        for l in s.components(separatedBy: "\n") {
+            if let last = lines.last, last.hasSuffix("-"), last.dropLast().last?.isLetter == true, l.first?.isLowercase == true {
+                lines[lines.count - 1] = String(last.dropLast()) + l
+            } else { lines.append(l) }
+        }
+        return lines.joined(separator: "\n")
+    }
+    static func read(_ image: CGImage, keepBreaks: Bool, fast: Bool = false, correction: Bool = true) async throws -> (text: String, codes: [String]) {
         try await Task.detached(priority: .userInitiated) {
-            let t = VNRecognizeTextRequest(); t.recognitionLevel = .accurate; t.usesLanguageCorrection = true; t.automaticallyDetectsLanguage = true
+            let t = VNRecognizeTextRequest(); t.recognitionLevel = fast ? .fast : .accurate; t.usesLanguageCorrection = correction; t.automaticallyDetectsLanguage = true
             let b = VNDetectBarcodesRequest()
             try VNImageRequestHandler(cgImage: image).perform([t, b])
             let lines = (t.results ?? []).compactMap { r in r.topCandidates(1).first.map { Line(text: $0.string, box: r.boundingBox) } }
@@ -29,6 +39,14 @@ enum OCR {
 final class OCRGrab: Feature {
     @Setting("ocr-grab.breaks") var keepBreaks = true
     @Setting("ocr-grab.open-links") var offerLinks = true
+    /// Quicker, less accurate recognition.
+    @Setting("ocr-grab.fast") var fast = false
+    @Setting("ocr-grab.correction") var correction = true
+    @Setting("ocr-grab.join-hyphens") var joinHyphens = false
+    /// Adds to the text already on the clipboard instead of replacing it.
+    @Setting("ocr-grab.append") var append = false
+    @Setting("ocr-grab.toast") var toast = true
+    @Setting("ocr-grab.sound") var sound = FeedbackSound.none
     private var task: Task<Void, Never>?
     init() {
         super.init(FeatureInfo(id: "ocr-grab", title: "Grab Text", summary: "Select part of the screen to copy its text, QR code or barcode.",
@@ -55,25 +73,45 @@ final class OCRGrab: Feature {
     }
     private func read(_ r: CGRect, on s: NSScreen, codesOnly: Bool) async {
         do {
-            let o = try await OCR.read(try await Shooter.area(r, on: s).image, keepBreaks: keepBreaks)
+            let o = try await OCR.read(try await Shooter.area(r, on: s).image, keepBreaks: keepBreaks, fast: fast, correction: correction)
             guard !Task.isCancelled, isRunning else { return }
+            if !o.codes.isEmpty || !o.text.isEmpty { Feedback.play(sound) }
             if let c = o.codes.first {
                 Clip.copy(o.codes.joined(separator: "\n"))
                 if offerLinks, let u = URL(string: c), ["http", "https"].contains(u.scheme?.lowercased()),
-                   confirm("Open this link?", c, button: "Open", destructive: false) { NSWorkspace.shared.open(u) } else { Toast.show("Code copied: \(c.prefix(60))", icon: "qrcode") }
+                   confirm("Open this link?", c, button: "Open", destructive: false) { NSWorkspace.shared.open(u) } else { Feedback.toast(toast, "Code copied: \(c.prefix(60))", icon: "qrcode") }
             } else if codesOnly { Toast.show("No QR code or barcode found", icon: "qrcode.viewfinder") }
             else if o.text.isEmpty { Toast.show("No text found", icon: "text.viewfinder") }
-            else { Clip.copy(o.text); Toast.show("Copied: \(o.text.prefix(60))", icon: "text.viewfinder") }
+            else {
+                let text = Self.result(o.text, joinHyphens: joinHyphens, keepBreaks: keepBreaks, appendTo: append ? Clip.text() : nil)
+                Clip.copy(text); Feedback.toast(toast, (append ? "Added: " : "Copied: ") + o.text.prefix(60), icon: "text.viewfinder")
+            }
         } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") }
+    }
+    /// Final clipboard text. Pure.
+    static func result(_ text: String, joinHyphens: Bool, keepBreaks: Bool, appendTo old: String?) -> String {
+        let t = joinHyphens && keepBreaks ? OCR.joinHyphens(text) : text
+        guard let old, !old.isEmpty else { return t }
+        return old + (keepBreaks ? "\n" : " ") + t
     }
     override var settingsView: AnyView? { AnyView(OCRGrabView(f: self)) }
 }
 private struct OCRGrabView: View {
     @ObservedObject var f: OCRGrab
     var body: some View {
-        SettingsGroup {
+        SettingsGroup("Text") {
             SettingsRow("Keep line breaks") { Toggle("Keep line breaks", isOn: $f.keepBreaks).toggleStyle(.switch) }
+            if f.keepBreaks { ToggleRow(title: "Join words split at a line end", detail: "“exam-” and “ple” become “example”.", isOn: $f.joinHyphens) }
+            ToggleRow(title: "Add to the clipboard", detail: "Collect text from several places: each grab is added after the text already copied.", isOn: $f.append)
+        }
+        SettingsGroup("Recognition", footer: "Everything is read on this Mac.") {
+            ToggleRow(title: "Fast", detail: "Quicker, but makes more mistakes.", isOn: $f.fast)
+            ToggleRow(title: "Correct spelling", detail: "Off suits code, serial numbers and names.", isOn: $f.correction)
+        }
+        SettingsGroup("Codes and feedback") {
             SettingsRow("Offer to open links in QR codes") { Toggle("Offer to open links", isOn: $f.offerLinks).toggleStyle(.switch) }
+            ToggleRow(title: "Show what was copied", isOn: $f.toast)
+            SoundRow(title: "Sound", sound: $f.sound)
         }
     }
 }
@@ -83,11 +121,12 @@ private struct OCRGrabView: View {
 enum ColorFormat: String, Codable, CaseIterable {
     case hex, rgb, hsl, swiftUI, nsColor
     var title: String { switch self { case .hex: "Hex"; case .rgb: "RGB"; case .hsl: "HSL"; case .swiftUI: "SwiftUI"; case .nsColor: "NSColor" } }
-    func string(_ c: CodableColor) -> String {
+    /// `uppercase` and `hash` only change hex codes.
+    func string(_ c: CodableColor, uppercase: Bool = true, hash: Bool = true) -> String {
         func b(_ v: Double) -> Int { Int((min(max(v, 0), 1) * 255).rounded()) }
         func f(_ v: Double) -> String { String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), min(max(v, 0), 1)) }
         switch self {
-        case .hex: return String(format: "#%02X%02X%02X", b(c.r), b(c.g), b(c.b))
+        case .hex: return (hash ? "#" : "") + String(format: uppercase ? "%02X%02X%02X" : "%02x%02x%02x", b(c.r), b(c.g), b(c.b))
         case .rgb: return "rgb(\(b(c.r)), \(b(c.g)), \(b(c.b)))"
         case .hsl: let h = Self.hsl(c); return "hsl(\(h.h), \(h.s)%, \(h.l)%)"
         case .swiftUI: return "Color(red: \(f(c.r)), green: \(f(c.g)), blue: \(f(c.b)))"
@@ -105,14 +144,21 @@ enum ColorFormat: String, Codable, CaseIterable {
 final class ColorPickerTool: Feature {
     @Setting("color-picker.history") var history: [CodableColor] = []
     @Setting("color-picker.format") var format = ColorFormat.hex
+    @Setting("color-picker.uppercase") var uppercase = true
+    @Setting("color-picker.hash") var hash = true
+    /// How many colours the history keeps.
+    @Setting("color-picker.limit") var limit = ColorPickerTool.defaultLimit { didSet { if history.count > limit { history = Array(history.prefix(max(limit, 1))) } } }
+    @Setting("color-picker.toast") var toast = true
+    @Setting("color-picker.sound") var sound = FeedbackSound.none
     private var sampler: NSColorSampler?
-    static let limit = 24
+    static let defaultLimit = 24
     init() {
         super.init(FeatureInfo(id: "color-picker", title: "Colour Picker", summary: "Pick any colour on screen and copy its code.",
             icon: "eyedropper", category: .capture, keywords: ["color", "hex", "rgb", "hsl", "eyedropper"], limitations: "Values are converted to sRGB."))
     }
     override func stop() { sampler = nil }
-    func remember(_ c: CodableColor) { history = Array(([c] + history.filter { $0 != c }).prefix(Self.limit)) }
+    func remember(_ c: CodableColor) { history = Array(([c] + history.filter { $0 != c }).prefix(max(limit, 1))) }
+    func text(_ c: CodableColor, as k: ColorFormat? = nil) -> String { (k ?? format).string(c, uppercase: uppercase, hash: hash) }
     func pick() {
         guard isRunning, sampler == nil, !Settings.isTesting else { return }
         let s = NSColorSampler(); sampler = s
@@ -124,11 +170,13 @@ final class ColorPickerTool: Feature {
             }
         }
     }
-    func copy(_ c: CodableColor) { let t = format.string(c); Clip.copy(t); Toast.show("\(t) copied", icon: "eyedropper") }
+    func copy(_ c: CodableColor) { let t = text(c); Clip.copy(t); Feedback.toast(toast, "\(t) copied", icon: "eyedropper"); Feedback.play(sound) }
     override var commands: [QoLCommand] { [QoLCommand(id: "color-picker.pick", title: "Pick Colour", icon: "eyedropper", keywords: ["color", "hex"]) { [weak self] in self?.pick() }] }
     override var notchWidgets: [NotchWidget] {
         [NotchWidget(id: "color-picker.history", title: "Colours", icon: "eyedropper", size: .small) { [weak self] in if let self { ColorTile(f: self) } }]
     }
+    /// Picked colours are the user's data, not an option.
+    override var keysKeptOnReset: Set<String> { ["color-picker.history"] }
     override var settingsView: AnyView? { AnyView(ColorPickerView(f: self)) }
 }
 struct ColorTile: View {
@@ -148,7 +196,7 @@ private struct ColorSwatch: View {
     let f: ColorPickerTool
     var body: some View {
         Button { f.copy(color) } label: { RoundedRectangle(cornerRadius: 6).fill(color.color).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(0.2))).frame(width: size, height: size) }
-            .buttonStyle(.plain).help(f.format.string(color)).accessibilityLabel("Copy \(f.format.string(color))")
+            .buttonStyle(.plain).help(f.text(color)).accessibilityLabel("Copy \(f.text(color))")
     }
 }
 private struct ColorPickerView: View {
@@ -156,14 +204,23 @@ private struct ColorPickerView: View {
     var body: some View {
         SettingsGroup {
             SettingsRow("Copy as") { Picker("Copy as", selection: $f.format) { ForEach(ColorFormat.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 120) }
+            if f.format == .hex {
+                ToggleRow(title: "Capital letters", detail: f.text(CodableColor(r: 1, g: 0.75, b: 0)), isOn: $f.uppercase)
+                ToggleRow(title: "Start with #", isOn: $f.hash)
+            }
             Button("Pick Colour") { f.pick() }.disabled(!f.isRunning)
+        }
+        SettingsGroup("Feedback") {
+            ToggleRow(title: "Show the copied code", isOn: $f.toast)
+            SoundRow(title: "Sound", sound: $f.sound)
         }
         SettingsGroup("History") {
             if f.history.isEmpty { Text("Picked colours appear here.").foregroundStyle(.secondary) }
+            SettingsRow("Keep") { Picker("Keep", selection: $f.limit) { ForEach([6, 12, 24, 48, 96], id: \.self) { Text("\($0) colours").tag($0) } }.frame(width: 120) }
             ForEach(f.history.prefix(12), id: \.self) { c in
                 HStack(spacing: 10) {
-                    ColorSwatch(color: c, size: 24, f: f); Text(f.format.string(c)).monospaced().textSelection(.enabled); Spacer()
-                    Menu("Copy") { ForEach(ColorFormat.allCases, id: \.self) { k in Button("\(k.title): \(k.string(c))") { Clip.copy(k.string(c)) } } }.frame(width: 80)
+                    ColorSwatch(color: c, size: 24, f: f); Text(f.text(c)).monospaced().textSelection(.enabled); Spacer()
+                    Menu("Copy") { ForEach(ColorFormat.allCases, id: \.self) { k in Button("\(k.title): \(f.text(c, as: k))") { Clip.copy(f.text(c, as: k)) } } }.frame(width: 80)
                 }
             }
             if !f.history.isEmpty { Button("Clear History") { f.history = [] } }
@@ -180,15 +237,33 @@ struct Measurement: Equatable {
         guard straight else { return .init(start: a, end: b) }
         return abs(b.x - a.x) >= abs(b.y - a.y) ? .init(start: a, end: CGPoint(x: b.x, y: a.y)) : .init(start: a, end: CGPoint(x: a.x, y: b.y))
     }
-    func text(scale: CGFloat) -> String {
+    enum Units: String, Codable, CaseIterable {
+        case both, points, pixels
+        var title: String { switch self { case .both: "Points and pixels"; case .points: "Points"; case .pixels: "Pixels" } }
+    }
+    func text(scale: CGFloat, units: Units = .both) -> String {
         let w = abs(end.x - start.x), h = abs(end.y - start.y), d = hypot(w, h)
         func n(_ v: CGFloat) -> String { v == v.rounded() ? "\(Int(v))" : String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), v) }
         let pt = "\(n(w)) × \(n(h))" + (w > 0 && h > 0 ? "  ↗ \(n((d * 10).rounded() / 10))" : "") + " pt"
-        return scale == 1 ? pt : pt + "  ·  \(n((w * scale).rounded())) × \(n((h * scale).rounded())) px"
+        let pw = (w * scale).rounded(), ph = (h * scale).rounded()
+        let px = "\(n(pw)) × \(n(ph))" + (units == .pixels && w > 0 && h > 0 ? "  ↗ \(n((hypot(pw, ph) * 10).rounded() / 10))" : "") + " px"
+        switch units {
+        case .both: return scale == 1 ? pt : pt + "  ·  " + px
+        case .points: return pt
+        case .pixels: return px
+        }
     }
 }
 
 final class PixelRuler: Feature {
+    /// nil: the system red.
+    @Setting("pixel-ruler.color") var color: CodableColor? = nil
+    @Setting("pixel-ruler.units") var units = Measurement.Units.both
+    /// Copies the measurement when you let go.
+    @Setting("pixel-ruler.copy") var copyOnRelease = false
+    @Setting("pixel-ruler.close-after") var closeAfter = false
+    /// How much the screen is tinted while measuring.
+    @Setting("pixel-ruler.dim") var dim = 0.06
     @Published private(set) var isActive = false
     private var panels: [FloatingPanel] = []
     private let observers = Observers()
@@ -206,8 +281,14 @@ final class PixelRuler: Feature {
         for s in NSScreen.screens {
             let p = FloatingPanel(size: s.frame.size, level: .screenSaver, keyable: true) { EmptyView() }
             let v = RulerView(frame: CGRect(origin: .zero, size: s.frame.size)); v.scale = s.backingScaleFactor
+            v.color = color?.ns ?? .systemRed; v.units = units; v.dim = dim
             let end: () -> Void = { [weak self] in self?.close() }
             v.close = end; p.onCancel = end
+            v.measured = { [weak self] text in
+                guard let self else { return }
+                if self.copyOnRelease { Clip.copy(text); Toast.show("Copied \(text)", icon: "ruler") }
+                if self.closeAfter { self.close() }
+            }
             p.contentView = v; p.setFrame(s.frame, display: true); p.orderFrontRegardless(); p.makeFirstResponder(v); panels.append(p)
             if NSMouseInRect(NSEvent.mouseLocation, s.frame, false) { p.makeKey() }
         }
@@ -217,30 +298,41 @@ final class PixelRuler: Feature {
     override var settingsView: AnyView? { AnyView(PixelRulerView(f: self)) }
 }
 private final class RulerView: NSView {
-    var scale: CGFloat = 1, close: (() -> Void)?
+    var scale: CGFloat = 1, close: (() -> Void)?, measured: ((String) -> Void)?
+    var color = NSColor.systemRed, units = Measurement.Units.both, dim = 0.06
     private var m: Measurement?
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
     override func mouseDown(with e: NSEvent) { m = Measurement(start: e.locationInWindow, end: e.locationInWindow); needsDisplay = true }
     override func mouseDragged(with e: NSEvent) { if let s = m?.start { m = .make(s, e.locationInWindow, straight: e.modifierFlags.contains(.shift)); needsDisplay = true } }
+    override func mouseUp(with e: NSEvent) { if let m, m.start != m.end { measured?(m.text(scale: scale, units: units)) } }
     override func rightMouseDown(with e: NSEvent) { close?() }
     override func keyDown(with e: NSEvent) { if e.keyCode == 53 { close?() } }
     override func draw(_ r: NSRect) {
-        NSColor.black.withAlphaComponent(0.06).setFill(); bounds.fill()
+        NSColor.black.withAlphaComponent(min(max(dim, 0.01), 0.6)).setFill(); bounds.fill()
         guard let m else { drawPill("Drag to measure  ·  Shift: straight  ·  Esc: close", at: CGPoint(x: bounds.midX, y: bounds.minY + 80), in: bounds); return }
         let box = Geo.rect(m.start, m.end)
-        NSColor.systemRed.withAlphaComponent(0.12).setFill(); box.fill()
-        let p = NSBezierPath(); p.move(to: m.start); p.line(to: m.end); p.lineWidth = 1.5; NSColor.systemRed.setStroke(); p.stroke()
+        color.withAlphaComponent(0.12).setFill(); box.fill()
+        let p = NSBezierPath(); p.move(to: m.start); p.line(to: m.end); p.lineWidth = 1.5; color.setStroke(); p.stroke()
         for q in [m.start, m.end] {
             let c = NSBezierPath(); c.move(to: CGPoint(x: q.x - 8, y: q.y)); c.line(to: CGPoint(x: q.x + 8, y: q.y)); c.move(to: CGPoint(x: q.x, y: q.y - 8)); c.line(to: CGPoint(x: q.x, y: q.y + 8)); c.lineWidth = 1; c.stroke()
         }
-        drawPill(m.text(scale: scale), at: CGPoint(x: m.end.x, y: m.end.y + (m.end.y >= m.start.y ? 22 : -22)), in: bounds)
+        drawPill(m.text(scale: scale, units: units), at: CGPoint(x: m.end.x, y: m.end.y + (m.end.y >= m.start.y ? 22 : -22)), in: bounds)
     }
 }
 private struct PixelRulerView: View {
     @ObservedObject var f: PixelRuler
     var body: some View {
-        SettingsGroup(footer: "Hold Shift for a straight line. Esc closes the ruler.") { Button("Measure") { f.open() }.disabled(!f.isRunning) }
+        SettingsGroup(footer: "Hold Shift for a straight line. Esc or a right click closes the ruler.") { Button("Measure") { f.open() }.disabled(!f.isRunning) }
+        SettingsGroup("Appearance") {
+            OptionalColorRow(title: "Colour", color: $f.color, fallback: .systemRed)
+            SliderRow("Tint the screen", value: $f.dim, in: 0.01...0.4) { "\(Int(($0 * 100).rounded()))%" }
+            SettingsRow("Show") { Picker("Show", selection: $f.units) { ForEach(Measurement.Units.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 170) }
+        }
+        SettingsGroup("After measuring") {
+            ToggleRow(title: "Copy the measurement", isOn: $f.copyOnRelease)
+            ToggleRow(title: "Close the ruler", isOn: $f.closeAfter)
+        }
     }
 }

@@ -158,6 +158,12 @@ struct LeftoverScanner: Sendable {
                        "Application Scripts", "Application Support/CrashReporter"]
     static let byName: Set<String> = ["Application Support", "Caches", "Logs"]
     static let systemFolders = ["Application Support", "Caches", "Preferences", "Logs", "LaunchAgents", "LaunchDaemons", "PrivilegedHelperTools"]
+    /// Also look in /Library, where files for all users live.
+    var includeSystem = true
+    /// Tick files that certainly belong to the app.
+    var preselectSure = true
+    /// List files that only may belong to it.
+    var includeMaybe = true
 
     func leftovers(_ m: LeftoverMatcher) -> (items: [CareItem], notes: [String]) {
         var out: [CareItem] = [], notes: [String] = []
@@ -165,16 +171,17 @@ struct LeftoverScanner: Sendable {
         let lib = home.appendingPathComponent("Library")
         func add(_ u: URL, _ r: LeftoverMatch?, _ group: String, system: Bool = false) {
             guard let r else { return }
+            if case .maybe = r, !includeMaybe { return }
             let s = DiskScan.summary(u, cancelled: { Task.isCancelled })
             var i = CareItem(url: u, group: group, why: "", size: s.bytes, modified: s.newest)
             switch r {
-            case .sure(let w): i.why = w; i.preselected = !system
+            case .sure(let w): i.why = w; i.preselected = !system && preselectSure
             case .maybe(let w): i.why = w; i.warning = w
             }
             if system { i.warning = "For all users. macOS may refuse; then remove it in Finder with your password." }
             i.note(s); out.append(i)
         }
-        for (root, folders, isSystem) in [(lib, Self.byID, false), (system, Self.systemFolders, true)] {
+        for (root, folders, isSystem) in [(lib, Self.byID, false), (system, Self.systemFolders, true)] where includeSystem || !isSystem {
             for f in folders {
                 let dir = root.appendingPathComponent(f)
                 if DiskScan.isBlocked(dir) { if !isSystem { notes.append("macOS did not allow reading ~/Library/\(f). Full Disk Access is needed for it.") }; continue }

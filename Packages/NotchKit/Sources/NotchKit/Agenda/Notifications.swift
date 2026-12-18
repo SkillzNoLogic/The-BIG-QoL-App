@@ -61,11 +61,18 @@ private struct AXNode: BannerNode {
 
 @MainActor
 final class NotchNotificationsFeature: Feature {
+    /// Reset to defaults keeps these. The ignore list.
+    override var keysKeptOnReset: Set<String> { ["notch-notifications.ignored"] }
     struct Entry: Identifiable { let id = UUID(); var content: BannerContent; var at: Date }
     @Published private(set) var recent: [Entry] = []
     @Setting("notch-notifications.dismiss") var dismissOriginal = false
     @Setting("notch-notifications.preview") var showText = true
     @Setting("notch-notifications.seconds") var seconds = 5.0
+    /// Names of apps whose banners are not repeated.
+    @Setting("notch-notifications.ignored") var ignored: [String] = []
+    @Setting("notch-notifications.limit") var limit = 30
+    @Setting("notch-notifications.icon") var showIcon = true
+    @Setting("notch-notifications.clock") var clock = ClockFormat.system
     private var observer: AXObserver?
     private var app: AXUIElement?
     private var launch: NSObjectProtocol?
@@ -131,20 +138,26 @@ final class NotchNotificationsFeature: Feature {
         }
     }
     func show(_ c: BannerContent) {
-        guard observer != nil || Settings.isTesting else { return }
+        guard observer != nil || Settings.isTesting, Self.allowed(c, ignoring: ignored) else { return }
         if let l = lastShown, l.0 == c, Date().timeIntervalSince(l.1) < 2 { return }
         lastShown = (c, .now)
-        recent.insert(Entry(content: c, at: .now), at: 0); if recent.count > 30 { recent.removeLast() }
-        LiveActivities.shared.post(Self.activity(c, showText: showText), for: seconds)
+        recent.insert(Entry(content: c, at: .now), at: 0); if recent.count > limit.clamped(5...200) { recent.removeLast(recent.count - limit.clamped(5...200)) }
+        LiveActivities.shared.post(Self.activity(c, showText: showText, icon: showIcon), for: seconds)
     }
     static func icon(for app: String) -> NSImage? {
         guard !app.isEmpty else { return nil }
         return NSWorkspace.shared.runningApplications.first { $0.localizedName == app }?.icon
     }
-    static func activity(_ c: BannerContent, showText: Bool) -> LiveActivity {
+    /// False for banners of apps on the ignore list. Names match without regard to case.
+    static func allowed(_ c: BannerContent, ignoring: [String]) -> Bool {
+        let app = c.app.trimmingCharacters(in: .whitespaces)
+        guard !app.isEmpty else { return true }
+        return !ignoring.contains { $0.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare(app) == .orderedSame }
+    }
+    static func activity(_ c: BannerContent, showText: Bool, icon: Bool = true) -> LiveActivity {
         let text = [c.subtitle, c.body].filter { !$0.isEmpty }.joined(separator: " – ")
         return LiveActivity(id: "notification", kind: .notification, title: c.app.isEmpty ? c.title : c.app, subtitle: showText ? [c.app.isEmpty ? "" : c.title, text].filter { !$0.isEmpty }.joined(separator: ": ") : "", leadingWidth: 22, trailingWidth: 22, tab: "notch-notifications.page", tint: Ink.blue) {
-            NotificationIcon(app: c.app, size: 19)
+            NotificationIcon(app: icon ? c.app : "", size: 19)
         } trailing: { Circle().fill(Ink.blue).frame(width: 7, height: 7) }
         .detail(CGSize(width: 330, height: showText ? 48 : 30)) {
             VStack(alignment: .leading, spacing: 1) {
@@ -154,18 +167,45 @@ final class NotchNotificationsFeature: Feature {
         }
     }
     func clear() { recent = [] }
+    /// Apps seen since the app started, for the ignore list.
+    var recentApps: [String] { Array(Set(recent.map(\.content.app).filter { !$0.isEmpty })).sorted() }
     override var notchWidgets: [NotchWidget] { [NotchWidget(id: "notch-notifications.page", title: "Notifications", icon: "bell.fill", size: .page) { NotificationsPage(f: self) }] }
     override var settingsView: AnyView? { AnyView(NotificationSettings(f: self)) }
 }
 
 private struct NotificationSettings: View {
     @ObservedObject var f: NotchNotificationsFeature
+    @State private var app = ""
     var body: some View {
-        SettingsGroup("Notifications") {
-            SettingsRow("Show sender and text") { Toggle("", isOn: $f.showText).toggleStyle(.switch) }
-            SettingsRow("Close the macOS banner", detail: "It also leaves Notification Center.") { Toggle("", isOn: $f.dismissOriginal).toggleStyle(.switch) }
-            SliderRow("Stay for", value: $f.seconds, in: 2...12) { String(format: "%.0f s", $0) }
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("In the notch") {
+                SwitchRow("Show sender and text", isOn: $f.showText)
+                SwitchRow("App icons", detail: "Off shows a bell for every app.", isOn: $f.showIcon)
+                SliderRow("Stay for", value: $f.seconds, in: 2...12) { String(format: "%.0f s", $0) }
+            }
+            SettingsGroup("Behaviour") {
+                SwitchRow("Close the macOS banner", detail: "It also leaves Notification Center.", isOn: $f.dismissOriginal)
+                StepperRow("Keep on the Notifications tab", value: $f.limit, in: 10...100, format: { "\($0) newest" })
+                ChoiceRow("Times", ClockFormat.allCases, selection: $f.clock) { $0.title }
+            }
+            SettingsGroup("Ignored apps", footer: "Banners of these apps are left alone: not repeated, not closed. Use the name the banner shows, such as Mail.") {
+                ForEach(f.ignored, id: \.self) { a in
+                    HStack { Text(a); Spacer(); Button { f.ignored.removeAll { $0 == a } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).accessibilityLabel("Stop ignoring \(a)") }
+                }
+                HStack {
+                    TextField("App name", text: $app).textFieldStyle(.roundedBorder).onSubmit(add)
+                    Button("Ignore", action: add).disabled(app.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if !f.recentApps.isEmpty {
+                        Menu("Recent") { ForEach(f.recentApps.filter { a in !f.ignored.contains(a) }, id: \.self) { a in Button(a) { f.ignored.append(a) } } }.fixedSize()
+                    }
+                }
+            }
         }
+    }
+    private func add() {
+        let a = app.trimmingCharacters(in: .whitespaces)
+        guard !a.isEmpty, !f.ignored.contains(where: { $0.caseInsensitiveCompare(a) == .orderedSame }) else { return }
+        f.ignored.append(a); app = ""
     }
 }
 
@@ -186,13 +226,13 @@ struct NotificationsPage: View {
                 LazyVStack(spacing: 6) {
                     ForEach(f.recent) { e in
                         HStack(spacing: 10) {
-                            NotificationIcon(app: e.content.app, size: 26).frame(width: 28)
+                            NotificationIcon(app: f.showIcon ? e.content.app : "", size: 26).frame(width: 28)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(e.content.title).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
                                 Text([e.content.subtitle, e.content.body].filter { !$0.isEmpty }.joined(separator: " – ")).notchCaption().lineLimit(1)
                             }
                             Spacer()
-                            Text(e.at, format: .dateTime.hour().minute()).notchCaption()
+                            Text(f.clock.time(e.at)).notchCaption()
                         }.padding(.horizontal, 10).frame(height: 42).notchCard(11)
                     }
                 }

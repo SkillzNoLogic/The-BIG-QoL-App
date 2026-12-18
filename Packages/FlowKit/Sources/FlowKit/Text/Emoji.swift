@@ -111,19 +111,32 @@ struct EmojiEntry: Identifiable, Equatable, Sendable { let symbol: String; let n
 }
 
 @MainActor final class EmojiFeature: Feature {
+    /// Usage history, not an option: kept when the options are reset.
+    override var keysKeptOnReset: Set<String> { ["emoji-picker.recent"] }
     @Setting("emoji-picker.tone") var tone = 0
     @Setting("emoji-picker.recent") var recent: [String] = []
+    @Setting("emoji-picker.recentLimit") var recentLimit = 32
+    @Setting("emoji-picker.showRecent") var showRecent = true
+    @Setting("emoji-picker.size") var size = 24.0
+    @Setting("emoji-picker.columns") var columns = 10
+    @Setting("emoji-picker.alwaysCopy") var alwaysCopy = false
+    @Setting("emoji-picker.keepOpen") var keepOpen = false
     private let panel = PanelHost()
     init() { super.init(FeatureInfo(id: "emoji-picker", title: "Emoji Picker", summary: "Find emoji by name and insert them into any app.", icon: "face.smiling", category: .productivity, keywords: ["emoji", "symbol", "smiley"], limitations: "Names come from the Unicode standard, in English. Inserting directly needs Accessibility access; otherwise the emoji is copied.")) }
     override func start() throws { EmojiData.shared.preload() }
     override func stop() { panel.close() }
-    func open() { panel.show(CGSize(width: 420, height: 420)) { EmojiPanel(f: self) } }
+    /// The window grows with the grid so that every column fits.
+    var panelSize: CGSize { let cols = Double(columns.clamped(to: 5...16)), cell = size.clamped(to: 16...40) + 12; return CGSize(width: max(320, cols * (cell + 2) + 60), height: 420) }
+    func open() { panel.show(panelSize) { EmojiPanel(f: self) } }
     func use(_ e: EmojiEntry) {
         let s = e.tones ? EmojiData.apply(tone: tone, to: e.symbol) : e.symbol
-        recent = [e.symbol] + recent.filter { $0 != e.symbol }.prefix(31)
-        panel.close()
-        if Permissions.shared.isGranted(.accessibility) { Task { await TextBridge.insert(s) } } else { LauncherSources.copy(s, "\(s) copied") }
+        recent = Self.remember(e.symbol, in: recent, limit: recentLimit)
+        let copyOnly = alwaysCopy || !Permissions.shared.isGranted(.accessibility)
+        // Inserting needs the other app in front again, so the window stays only while copying.
+        if !(copyOnly && keepOpen) { panel.close() }
+        if copyOnly { LauncherSources.copy(s, "\(s) copied") } else { Task { await TextBridge.insert(s) } }
     }
+    static func remember(_ s: String, in list: [String], limit: Int) -> [String] { limit <= 0 ? [] : Array(([s] + list.filter { $0 != s }).prefix(limit)) }
     override var commands: [QoLCommand] { [QoLCommand(id: "emoji-picker.open", title: "Emoji Picker", icon: "face.smiling") { [weak self] in self?.open() }] }
     override var settingsView: AnyView? { AnyView(EmojiSettings(f: self)) }
 }
@@ -133,7 +146,23 @@ struct TonePicker: View {
 }
 struct EmojiSettings: View {
     @ObservedObject var f: EmojiFeature
-    var body: some View { SettingsGroup { SettingsRow("Skin tone") { TonePicker(f: f).frame(width: 80) }; SettingsRow("Recently used", detail: f.recent.isEmpty ? "None" : f.recent.prefix(12).joined(separator: " ")) { Button("Clear") { f.recent = [] }.disabled(f.recent.isEmpty) } } }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Appearance") {
+                SettingsRow("Skin tone") { TonePicker(f: f).frame(width: 80) }
+                SliderRow("Emoji size", value: $f.size, in: 16...40) { "\(Int($0)) pt" }
+                SettingsRow("Columns") { Stepper("\(f.columns)", value: $f.columns, in: 5...16) }
+            }
+            SettingsGroup("Choosing", footer: "Without Accessibility access emoji are always copied.") {
+                SettingsRow("Copy instead of typing", detail: "Puts the emoji on the clipboard for you to paste.") { Toggle("", isOn: $f.alwaysCopy) }
+                SettingsRow("Keep the window open after copying", detail: "Pick several in a row.") { Toggle("", isOn: $f.keepOpen) }.disabled(!f.alwaysCopy)
+            }
+            SettingsGroup("Recently used") {
+                Toggle("Show recently used at the top", isOn: $f.showRecent)
+                SettingsRow("Remember", detail: f.recent.isEmpty ? "None yet" : f.recent.prefix(12).joined(separator: " ")) { HStack { Stepper("\(f.recentLimit)", value: $f.recentLimit, in: 0...64, step: 4); Button("Clear") { f.recent = [] }.disabled(f.recent.isEmpty) } }
+            }
+        }
+    }
 }
 struct EmojiPanel: View {
     @ObservedObject var f: EmojiFeature
@@ -149,7 +178,7 @@ struct EmojiPanel: View {
                 if q.isEmpty {
                     let byID = Dictionary(EmojiData.shared.all.map { ($0.symbol, $0) }, uniquingKeysWith: { a, _ in a })
                     let r = f.recent.compactMap { byID[$0] }
-                    if !r.isEmpty { section("Recent", r) }
+                    if f.showRecent, !r.isEmpty { section("Recent", r) }
                     ForEach(EmojiData.groups, id: \.self) { g in section(g, EmojiData.shared.all.filter { $0.group == g }) }
                 } else if found.isEmpty { EmptyState("No emoji named “\(q)”", "face.dashed") } else { grid(found).padding(10) }
             }
@@ -159,9 +188,9 @@ struct EmojiPanel: View {
     }
     private func section(_ t: String, _ e: [EmojiEntry]) -> some View { VStack(alignment: .leading, spacing: 4) { Text(t).font(.caption.weight(.semibold)).foregroundStyle(.secondary); grid(e) }.padding(.horizontal, 10).padding(.top, 8) }
     private func grid(_ e: [EmojiEntry]) -> some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 10), spacing: 2) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: f.columns.clamped(to: 5...16)), spacing: 2) {
             ForEach(e) { x in
-                Button { f.use(x) } label: { Text(x.tones ? EmojiData.apply(tone: f.tone, to: x.symbol) : x.symbol).font(.system(size: 24)).frame(width: 36, height: 34).background(hover == x ? Color.accentColor.opacity(0.25) : .clear, in: .rect(cornerRadius: 6)) }
+                Button { f.use(x) } label: { Text(x.tones ? EmojiData.apply(tone: f.tone, to: x.symbol) : x.symbol).font(.system(size: f.size)).frame(width: f.size + 12, height: f.size + 10).background(hover == x ? Color.accentColor.opacity(0.25) : .clear, in: .rect(cornerRadius: 6)) }
                     .buttonStyle(.plain).onHover { if $0 { hover = x } }.accessibilityLabel(x.name)
             }
         }

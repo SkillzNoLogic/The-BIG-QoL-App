@@ -7,6 +7,15 @@ import QoLCore
 final class CameraMirrorFeature: Feature {
     @Setting("camera-mirror.device") var deviceID = ""
     @Setting("camera-mirror.flip") var mirrored = true
+    @Setting("camera-mirror.zoom") var zoom = 1.0
+    @Setting("camera-mirror.shape") var shape = MirrorShape.rounded
+    /// A bright frame around the picture that lights your face in a dark room.
+    @Setting("camera-mirror.ringLight") var ringLight = false
+    @Setting("camera-mirror.ringWarmth") var ringWarmth = 0.0
+    /// Lines in thirds to help centre yourself.
+    @Setting("camera-mirror.grid") var grid = false
+    /// The Home widget starts the camera as soon as it is shown.
+    @Setting("camera-mirror.tileAuto") var tileAuto = false
     @Published private(set) var problem: String?
     let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "qol.notch.camera")
@@ -54,11 +63,36 @@ final class CameraMirrorFeature: Feature {
     override var notchWidgets: [NotchWidget] {
         [NotchWidget(id: "camera-mirror.tile", title: "Mirror", icon: "person.crop.square", size: .small) { MirrorTile(f: self) }, NotchWidget(id: "camera-mirror.page", title: "Mirror", icon: "person.crop.square.fill", size: .page) { MirrorView(f: self, large: true) }]
     }
-    override var settingsView: AnyView? {
-        AnyView(Observing(self) { f in SettingsGroup("Mirror") {
-            SettingsRow("Camera") { Picker("Camera", selection: Binding(get: { f.deviceID }, set: { f.select($0) })) { Text("Automatic").tag(""); ForEach(Self.cameras, id: \.uniqueID) { Text($0.localizedName).tag($0.uniqueID) } }.fixedSize() }
-            SettingsRow("Mirror image", detail: "Off shows what others see.") { Toggle("", isOn: bind(f, \.mirrored)).toggleStyle(.switch) }
-        } })
+    override var settingsView: AnyView? { AnyView(MirrorSettings(f: self)) }
+    /// Colour of the ring light: white, warmer towards 1.
+    static func ring(_ warmth: Double) -> Color { let w = warmth.clamped(0...1); return Color(red: 1, green: 1 - 0.12 * w, blue: 1 - 0.35 * w) }
+}
+
+enum MirrorShape: String, Codable, CaseIterable, Identifiable {
+    case rounded, square, circle
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+}
+
+private struct MirrorSettings: View {
+    @ObservedObject var f: CameraMirrorFeature
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Camera") {
+                SettingsRow("Camera") { Picker("Camera", selection: Binding(get: { f.deviceID }, set: { f.select($0) })) { Text("Automatic").tag(""); ForEach(CameraMirrorFeature.cameras, id: \.uniqueID) { Text($0.localizedName).tag($0.uniqueID) } }.fixedSize() }
+                SwitchRow("Mirror image", detail: "Off shows what others see.", isOn: $f.mirrored)
+                SliderRow("Zoom", value: $f.zoom, in: 1...2.5) { String(format: "%.1f×", $0) }
+            }
+            SettingsGroup("Appearance") {
+                ChoiceRow("Shape on the Mirror tab", MirrorShape.allCases, selection: $f.shape) { $0.title }
+                SwitchRow("Ring light", detail: "A bright frame around the picture on the Mirror tab lights your face.", isOn: $f.ringLight)
+                if f.ringLight { SliderRow("Warmth", value: $f.ringWarmth, in: 0...1) { $0 < 0.05 ? "White" : "\(Int($0 * 100))%" } }
+                SwitchRow("Thirds grid", detail: "Helps to keep your eyes on the upper line.", isOn: $f.grid)
+            }
+            SettingsGroup("Home widget", footer: "The camera light comes on whenever the camera runs.") {
+                SwitchRow("Start the camera without a click", isOn: $f.tileAuto)
+            }
+        }
     }
 }
 /// Opening Home must not switch the camera on by itself, so the tile starts with a button.
@@ -66,7 +100,7 @@ struct MirrorTile: View {
     @ObservedObject var f: CameraMirrorFeature
     @State private var on = false
     var body: some View {
-        if on { MirrorView(f: f, large: false).padding(-12).onTapGesture { on = false } }
+        if on || f.tileAuto { MirrorView(f: f, large: false).padding(-12).onTapGesture { on = false } }
         else { Button { on = true } label: { VStack(spacing: 8) { Image(systemName: "person.crop.square").font(.system(size: 28)).foregroundStyle(Ink.secondary); Text("Mirror").notchTitle() }.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(.rect) }.buttonStyle(PressStyle()).accessibilityLabel("Turn on mirror") }
     }
 }
@@ -74,18 +108,43 @@ struct MirrorView: View {
     @ObservedObject var f: CameraMirrorFeature
     let large: Bool
     var body: some View {
+        let ring = large && f.ringLight && f.problem == nil, radius: CGFloat = large ? (f.shape == .square ? 6 : 18) : 0
         ZStack {
-            if let p = f.problem { EmptyHint(icon: "video.slash", title: p) } else { CameraPreview(session: f.session, mirrored: f.mirrored).clipShape(.rect(cornerRadius: large ? 18 : 0, style: .continuous)) }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let p = f.problem { EmptyHint(icon: "video.slash", title: p) } else {
+                let preview = CameraPreview(session: f.session, mirrored: f.mirrored, zoom: f.zoom)
+                    .overlay { if f.grid { ThirdsGrid() } }
+                if large && f.shape == .circle { preview.aspectRatio(1, contentMode: .fit).clipShape(.circle) }
+                else { preview.clipShape(.rect(cornerRadius: radius, style: .continuous)) }
+            }
+        }
+        .padding(ring ? 12 : 0)
+        .background { if ring { if f.shape == .circle { Circle().fill(CameraMirrorFeature.ring(f.ringWarmth)).aspectRatio(1, contentMode: .fit) } else { RoundedRectangle(cornerRadius: radius + 12, style: .continuous).fill(CameraMirrorFeature.ring(f.ringWarmth)) } } }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .bottomTrailing) { if large { GlyphButton("arrow.left.and.right", f.mirrored ? "Show as others see you" : "Show as a mirror") { f.mirrored.toggle() }.background(.black.opacity(0.5), in: .circle).padding(8) } }
         .onAppear { f.appear() }.onDisappear { f.disappear() }.accessibilityLabel("Camera preview")
     }
 }
+/// Lines at a third of the width and the height.
+struct ThirdsGrid: View {
+    var body: some View {
+        Canvas { g, s in
+            var p = Path()
+            for i in 1...2 {
+                let x = s.width * CGFloat(i) / 3, y = s.height * CGFloat(i) / 3
+                p.move(to: CGPoint(x: x, y: 0)); p.addLine(to: CGPoint(x: x, y: s.height))
+                p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: s.width, y: y))
+            }
+            g.stroke(p, with: .color(.white.opacity(0.35)), lineWidth: 0.8)
+        }.allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
 struct CameraPreview: NSViewRepresentable {
     let session: AVCaptureSession; let mirrored: Bool
+    var zoom = 1.0
     final class V: NSView {
         let preview: AVCaptureVideoPreviewLayer
-        init(_ s: AVCaptureSession) { preview = AVCaptureVideoPreviewLayer(session: s); super.init(frame: .zero); wantsLayer = true; preview.videoGravity = .resizeAspectFill; layer?.addSublayer(preview) }
+        init(_ s: AVCaptureSession) { preview = AVCaptureVideoPreviewLayer(session: s); super.init(frame: .zero); wantsLayer = true; layer?.masksToBounds = true; preview.videoGravity = .resizeAspectFill; layer?.addSublayer(preview) }
         required init?(coder: NSCoder) { nil }
         override func layout() { super.layout(); CATransaction.begin(); CATransaction.setDisableActions(true); preview.frame = bounds; CATransaction.commit() }
     }
@@ -93,7 +152,8 @@ struct CameraPreview: NSViewRepresentable {
     func updateNSView(_ v: V, context: Context) {
         // Flipping the layer works before the connection exists; the connection's own mirroring would have to wait.
         v.preview.connection?.automaticallyAdjustsVideoMirroring = false
-        v.preview.setAffineTransform(CGAffineTransform(scaleX: mirrored ? -1 : 1, y: 1))
+        let z = CGFloat(zoom.clamped(1...3))
+        v.preview.setAffineTransform(CGAffineTransform(scaleX: (mirrored ? -1 : 1) * z, y: z))
     }
 }
 
@@ -117,12 +177,19 @@ struct ScrollClock: Equatable {
 
 @MainActor
 final class TeleprompterFeature: Feature {
+    /// Reset to defaults keeps these. The script.
+    override var keysKeptOnReset: Set<String> { ["teleprompter.text"] }
     @Setting("teleprompter.text") var text = ""
     @Setting("teleprompter.speed") var speed = 35.0
     @Setting("teleprompter.size") var size = 26.0
     @Setting("teleprompter.width") var width = 560.0
     @Setting("teleprompter.hidden") var hideFromSharing = true
     @Setting("teleprompter.hover") var pauseOnHover = true
+    @Setting("teleprompter.alignment") var alignment = LyricAlignment.center
+    @Setting("teleprompter.color") var color = Accent.automatic
+    @Setting("teleprompter.height") var height = 210.0
+    /// Flipped left to right, for prompters that reflect the screen in glass.
+    @Setting("teleprompter.mirror") var mirrorText = false
     @Published private(set) var clock = ScrollClock(speed: 35)
     @Published private(set) var showing = false
     private var panel: FloatingPanel?
@@ -138,13 +205,16 @@ final class TeleprompterFeature: Feature {
         hide()
         clock = ScrollClock(speed: speed); showing = true
         guard !Settings.isTesting, let s = NSScreen.screens.first(where: \.hasNotch) ?? NSScreen.underMouse else { return }
-        let p = FloatingPanel(size: CGSize(width: width, height: 210), level: .statusBar, keyable: false) { PrompterView(f: self) }
+        let h = height.clamped(120...420)
+        let p = FloatingPanel(size: CGSize(width: width, height: h), level: .statusBar, keyable: false) { PrompterView(f: self) }
         p.sharingType = hideFromSharing ? .none : .readOnly
-        p.setFrameOrigin(CGPoint(x: ScreenInfo(s).centerX - width / 2, y: s.frame.maxY - max(s.safeAreaInsets.top, s.frame.maxY - s.visibleFrame.maxY) - 210))
+        p.setFrameOrigin(CGPoint(x: ScreenInfo(s).centerX - width / 2, y: s.frame.maxY - max(s.safeAreaInsets.top, s.frame.maxY - s.visibleFrame.maxY) - h))
         p.orderFrontRegardless(); panel = p
         NotchFeature.current?.activeController?.send(.close)
     }
     func hide() { panel?.orderOut(nil); panel = nil; showing = false; clock.rewind(); hoverPaused = false }
+    /// The scroll clock keeps its own copy of the speed.
+    override func settingsDidReset() { clock.set(speed: speed, .now) }
     func toggle() { clock.running ? clock.pause(.now) : clock.play(.now) }
     func setSpeed(_ s: Double) { speed = min(200, max(5, s)); clock.set(speed: speed, .now) }
     func jump(_ d: Double) { clock.jump(d, .now) }
@@ -163,12 +233,18 @@ final class TeleprompterFeature: Feature {
 private struct PrompterSettings: View {
     @ObservedObject var f: TeleprompterFeature
     var body: some View {
-        SettingsGroup("Teleprompter") {
+        SettingsGroup("Behaviour") {
             SliderRow("Speed", value: Binding(get: { f.speed }, set: f.setSpeed), in: 5...150) { "\(Int($0))" }
-            SliderRow("Text size", value: $f.size, in: 16...60) { "\(Int($0)) pt" }
-            SliderRow("Width", value: $f.width, in: 320...1000) { "\(Int($0)) pt" }
             SettingsRow("Pause while the pointer is over it") { Toggle("", isOn: $f.pauseOnHover).toggleStyle(.switch) }
             SettingsRow("Ask macOS to hide it from screen sharing") { Toggle("", isOn: $f.hideFromSharing).toggleStyle(.switch) }
+        }
+        SettingsGroup("Appearance", footer: "Size changes apply the next time it is shown.") {
+            SliderRow("Text size", value: $f.size, in: 16...60) { "\(Int($0)) pt" }
+            ChoiceRow("Alignment", LyricAlignment.allCases, selection: $f.alignment) { $0.title }
+            AccentRow("Text colour", selection: $f.color, automatic: .white, automaticHelp: "White")
+            SliderRow("Width", value: $f.width, in: 320...1000) { "\(Int($0)) pt" }
+            SliderRow("Height", value: $f.height, in: 120...420) { "\(Int($0)) pt" }
+            SwitchRow("Mirror the text", detail: "For prompters that reflect the screen in glass.", isOn: $f.mirrorText)
         }
     }
 }
@@ -193,9 +269,10 @@ struct NotchTextEditor: View {
     @Binding var text: String
     var prompt: String
     var size: CGFloat = 13
+    var design: Font.Design = .default
     var body: some View {
-        TextEditor(text: $text).font(.system(size: size)).scrollContentBackground(.hidden).scrollIndicators(.never).padding(.horizontal, 6).padding(.vertical, 9)
-            .overlay(alignment: .topLeading) { if text.isEmpty { Text(prompt).font(.system(size: size)).foregroundStyle(Ink.tertiary).padding(.horizontal, 11).padding(.vertical, 9).allowsHitTesting(false) } }
+        TextEditor(text: $text).font(.system(size: size, design: design)).scrollContentBackground(.hidden).scrollIndicators(.never).padding(.horizontal, 6).padding(.vertical, 9)
+            .overlay(alignment: .topLeading) { if text.isEmpty { Text(prompt).font(.system(size: size, design: design)).foregroundStyle(Ink.tertiary).padding(.horizontal, 11).padding(.vertical, 9).allowsHitTesting(false) } }
             .notchCard(12)
     }
 }
@@ -206,12 +283,13 @@ struct PrompterView: View {
     var body: some View {
         TimelineView(.animation(paused: !f.clock.running)) { t in
             GeometryReader { g in
-                Text(f.text).font(.system(size: f.size, weight: .semibold)).lineSpacing(f.size * 0.3).multilineTextAlignment(.center).foregroundStyle(.white)
-                    .fixedSize(horizontal: false, vertical: true).frame(width: g.size.width)
+                Text(f.text).font(.system(size: f.size, weight: .semibold)).lineSpacing(f.size * 0.3).multilineTextAlignment(f.alignment.text).foregroundStyle(f.color.color(.white))
+                    .fixedSize(horizontal: false, vertical: true).frame(width: g.size.width, alignment: f.alignment.frame)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
                     .offset(y: 46 - min(f.clock.offset(t.date), max(0, height - 40)))
             }
         }
+        .scaleEffect(x: f.mirrorText ? -1 : 1, y: 1)
         .padding(.horizontal, 24).clipped()
         .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.16), .init(color: .black, location: 0.72), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
         .background(.black, in: UnevenRoundedRectangle(bottomLeadingRadius: 24, bottomTrailingRadius: 24, style: .continuous))

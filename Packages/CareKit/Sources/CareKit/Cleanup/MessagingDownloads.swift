@@ -156,7 +156,8 @@ enum MessagingScan {
     }
 
     /// `quiet` leaves out other apps' storage, where macOS may ask the user for permission (for checks nobody clicked).
-    static func scan(home: URL, apps: Set<MessagingApp> = Set(MessagingApp.allCases), quiet: Bool = false, cancelled: () -> Bool = { false }) -> Result {
+    /// `marked`: also look in Downloads and on the Desktop for files carrying a messaging app's download mark.
+    static func scan(home: URL, apps: Set<MessagingApp> = Set(MessagingApp.allCases), quiet: Bool = false, marked: Bool = true, cancelled: () -> Bool = { false }) -> Result {
         var r = Result(), seen = Set<String>(), roots: [String] = []
         for loc in MessagingLocation.all where apps.contains(loc.app) && !(quiet && loc.pattern.hasPrefix("Library/")) {
             for dir in expand(loc.pattern, home: home) {
@@ -185,7 +186,7 @@ enum MessagingScan {
             }
         }
         // Files saved from these apps into Downloads or onto the Desktop, by their quarantine mark.
-        for folder in MessagingLocation.markedFolders {
+        for folder in marked ? MessagingLocation.markedFolders : [] {
             let dir = home.appendingPathComponent(folder)
             guard DiskScan.isDirectory(dir) else { continue }
             if DiskScan.isBlocked(dir) { continue }
@@ -217,6 +218,21 @@ struct MessagingFilter: Codable, Equatable, Sendable {
         apps.contains(f.app) && kinds.contains(f.kind) && f.size >= minBytes && (olderThanDays <= 0 || now.timeIntervalSince(f.date) >= Double(olderThanDays) * 86_400)
     }
     func apply(_ files: [MessagingFile], now: Date = Date()) -> [MessagingFile] { files.filter { matches($0, now: now) } }
+    enum Sort: String, Codable, CaseIterable, Identifiable, Sendable { case size = "Size", date = "Date", name = "Name"; var id: String { rawValue } }
+    /// Biggest first, newest first, or by name.
+    static func sorted(_ files: [MessagingFile], by s: Sort) -> [MessagingFile] {
+        switch s {
+        case .size: files.sorted { $0.size == $1.size ? $0.id < $1.id : $0.size > $1.size }
+        case .date: files.sorted { $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date }
+        case .name: files.sorted { $0.url.lastPathComponent.localizedStandardCompare($1.url.lastPathComponent) == .orderedAscending }
+        }
+    }
+    /// What the reminder reports: files of the rule at least `days` old, outside the keep-list, when together they reach `minTotal`.
+    static func reminder(_ files: [MessagingFile], filter: MessagingFilter, days: Int, excluded: [String], minTotal: Int64, now: Date) -> [MessagingFile]? {
+        var rule = filter; rule.olderThanDays = max(rule.olderThanDays, days)
+        let old = rule.apply(files, now: now).filter { !PathRules.matches($0.url.path, excluded) }
+        return old.isEmpty || old.reduce(Int64(0), { $0 + $1.size }) < minTotal ? nil : old
+    }
     static func totals(_ files: [MessagingFile]) -> [MessagingApp: (count: Int, bytes: Int64)] {
         files.reduce(into: [:]) { t, f in let o = t[f.app] ?? (0, 0); t[f.app] = (o.count + 1, o.bytes + f.size) }
     }
@@ -249,11 +265,17 @@ enum MessagingSchedule: String, Codable, CaseIterable, Identifiable, Sendable {
 }
 
 @MainActor final class MessagingDownloads: Feature {
+    /// State and data, not options: "Reset to defaults" leaves these alone.
+    override var keysKeptOnReset: Set<String> { ["messaging-downloads.last-check", "messaging-downloads.last-moves"] }
     @Setting("messaging-downloads.filter") var filter = MessagingFilter()
     @Setting("messaging-downloads.retention-days") var retentionDays = 30
     @Setting("messaging-downloads.schedule") var schedule = MessagingSchedule.off
     @Setting("messaging-downloads.last-check") var lastCheck = Date.distantPast
     @Setting("messaging-downloads.last-moves") var lastMoves: [TidyMove] = []
+    @Setting("messaging-downloads.sort") var sort = MessagingFilter.Sort.size
+    @Setting("messaging-downloads.excluded") var excluded: [String] = []
+    @Setting("messaging-downloads.marked") var lookMarked = true
+    @Setting("messaging-downloads.remind-mb") var remindMB = 0.0
     @Published private(set) var files: [MessagingFile] = []
     @Published private(set) var folders: [MessagingFolder] = []
     @Published var message: String?
@@ -279,7 +301,7 @@ enum MessagingSchedule: String, Codable, CaseIterable, Identifiable, Sendable {
         ticker.start(every: 3600) { [weak self] in self?.scheduledCheck() }
     }
 
-    var shown: [MessagingFile] { filter.apply(files) }
+    var shown: [MessagingFile] { MessagingFilter.sorted(filter.apply(files).filter { !PathRules.matches($0.url.path, excluded) }, by: sort) }
     /// Files inside an app's own storage are only changed while that app is closed.
     static func busyMessage(_ apps: Set<MessagingApp>) -> String? {
         let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
@@ -290,9 +312,9 @@ enum MessagingSchedule: String, Codable, CaseIterable, Identifiable, Sendable {
 
     func scan() {
         scanTask?.cancel(); message = nil; scanning = true
-        let h = home, apps = filter.apps
+        let h = home, apps = filter.apps, marked = lookMarked
         scanTask = Task { [weak self] in
-            let job = Task.detached(priority: .utility) { MessagingScan.scan(home: h, apps: apps, cancelled: { Task.isCancelled }) }
+            let job = Task.detached(priority: .utility) { MessagingScan.scan(home: h, apps: apps, marked: marked, cancelled: { Task.isCancelled }) }
             let r = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
             guard !Task.isCancelled, let self else { return }
             self.scanning = false; self.scanTask = nil
@@ -311,7 +333,7 @@ enum MessagingSchedule: String, Codable, CaseIterable, Identifiable, Sendable {
     /// Selects what the retention rule picks: matching files at least `retentionDays` old.
     func selectRetention() {
         var f = filter; f.olderThanDays = max(f.olderThanDays, retentionDays)
-        let ids = Set(f.apply(files).map(\.id)); review.selected = Set(review.items.map(\.id)).intersection(ids)
+        let ids = Set(f.apply(files).filter { !PathRules.matches($0.url.path, excluded) }.map(\.id)); review.selected = Set(review.items.map(\.id)).intersection(ids)
     }
 
     func organise() {
@@ -346,12 +368,10 @@ enum MessagingSchedule: String, Codable, CaseIterable, Identifiable, Sendable {
     func scheduledCheck(now: Date = Date()) {
         guard isRunning, !scanning, schedule.due(last: lastCheck, now: now) else { return }
         lastCheck = now
-        let h = home, days = retentionDays, f = filter, quiet = !hasFullDiskAccess
+        let h = home, days = retentionDays, f = filter, quiet = !hasFullDiskAccess, marked = lookMarked, ex = excluded, minTotal = Int64(remindMB * 1_000_000)
         Task { [weak self] in
-            let r = await Task.detached(priority: .background) { MessagingScan.scan(home: h, apps: f.apps, quiet: quiet) }.value
-            var rule = f; rule.olderThanDays = max(rule.olderThanDays, days)
-            let old = rule.apply(r.files, now: now)
-            guard let self, self.isRunning, !old.isEmpty else { return }
+            let r = await Task.detached(priority: .background) { MessagingScan.scan(home: h, apps: f.apps, quiet: quiet, marked: marked) }.value
+            guard let old = MessagingFilter.reminder(r.files, filter: f, days: days, excluded: ex, minTotal: minTotal, now: now), let self, self.isRunning else { return }
             Toast.show("\(old.count) messaging files older than \(days) days take \(old.reduce(Int64(0)) { $0 + $1.size }.fileSize). Review them in Messaging Downloads.", icon: "bubble.left.and.text.bubble.right")
         }
     }
@@ -392,6 +412,8 @@ struct MessagingView: View {
                 ForEach(FileKind.allCases) { k in Toggle(k.title, isOn: Binding(get: { f.filter.kinds.contains(k) }, set: { on in var x = f.filter; if on { x.kinds.insert(k) } else { x.kinds.remove(k) }; f.filter = x; f.applyFilter() })).toggleStyle(.checkbox) }
             }
             SettingsRow("Older than") { Picker("Older than", selection: Binding(get: { f.filter.olderThanDays }, set: { var x = f.filter; x.olderThanDays = $0; f.filter = x; f.applyFilter() })) { ForEach([0, 7, 30, 90, 180, 365], id: \.self) { Text($0 == 0 ? "Any age" : "\($0) days").tag($0) } }.fixedSize() }
+            SettingsRow("At least") { Picker("At least", selection: Binding(get: { f.filter.minBytes }, set: { var x = f.filter; x.minBytes = $0; f.filter = x; f.applyFilter() })) { ForEach([0, 1, 10, 50, 100, 500].map { Int64($0) * 1_000_000 }, id: \.self) { Text($0 == 0 ? "Any size" : "\($0 / 1_000_000) MB").tag($0) } }.fixedSize() }
+            SettingsRow("Sort by") { Picker("Sort by", selection: Binding(get: { f.sort }, set: { f.sort = $0; f.applyFilter() })) { ForEach(MessagingFilter.Sort.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).fixedSize() }
         }
         SettingsGroup("Files", footer: "Move to Trash can be undone from the Trash. Move to Folder keeps the files and can be undone here.") {
             HStack {
@@ -410,6 +432,11 @@ struct MessagingView: View {
             SettingsRow("Remind me", detail: f.lastCheck == .distantPast ? nil : "Last looked \(f.lastCheck.formatted(.relative(presentation: .named))).") {
                 Picker("Remind me", selection: Binding(get: { f.schedule }, set: f.setSchedule)) { ForEach(MessagingSchedule.allCases) { Text($0.title).tag($0) } }.fixedSize()
             }
+            SliderRow("Only when they take more than", value: Binding(get: { f.remindMB }, set: { f.remindMB = $0 < 50 ? 0 : ($0 / 50).rounded() * 50 }), in: 0...5000) { $0 < 1 ? "any size" : $0 < 1000 ? "\(Int($0)) MB" : String(format: "%.1f GB", $0 / 1000) }.disabled(f.schedule == .off)
+        }
+        SettingsGroup("What to scan", footer: "Keep-list: names or patterns such as *.pdf, or full paths. Matching files are never listed, selected or moved. Changes apply at the next scan.") {
+            SettingsRow("Look in Downloads and on the Desktop", detail: "For files saved from these apps, recognised by the mark macOS puts on downloads. Slack and Discord are found only this way.") { Toggle("Look in Downloads and on the Desktop", isOn: $f.lookMarked).toggleStyle(.switch) }
+            ListEditor(items: Binding(get: { f.excluded }, set: { f.excluded = $0; f.applyFilter() }), placeholder: "Keep, e.g. ~/Downloads/Contracts", folders: true)
         }
     }
 }

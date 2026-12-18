@@ -68,6 +68,15 @@ struct AppArrivals {
     @Setting("dmg-cleaner.archives") var archives = false
     @Setting("dmg-cleaner.offer-install") var offerInstall = true
     @Setting("dmg-cleaner.install-trash") var installTrash = true
+    static let defaultFolders = [FileManager.SearchPathDirectory.downloadsDirectory, .desktopDirectory].flatMap { FileManager.default.urls(for: $0, in: .userDomainMask) }.map(\.path)
+    /// Only images inside these folders are ever moved to the Trash.
+    @Setting("dmg-cleaner.folders") var folders: [String] = DmgCleaner.defaultFolders
+    /// Off: images are only ejected, never moved to the Trash.
+    @Setting("dmg-cleaner.trash") var trashImages = true
+    /// Bundle ids whose images and installers are left alone.
+    @Setting("dmg-cleaner.ignored") var ignored: [String] = []
+    @Setting("dmg-cleaner.notify") var notify = true
+    @Setting("dmg-cleaner.log-length") var logLength = 20.0
     @Published private(set) var log: [String] = []
     private var watcher: FolderWatcher?, arrivals: AppArrivals?, task: Task<Void, Never>?, mountObserver: NSObjectProtocol?
     /// Contents of images seen while running, so that an image ejected before we look is still recognised.
@@ -77,12 +86,13 @@ struct AppArrivals {
     /// Apps this feature is copying into Applications: the arrival watcher leaves them alone.
     private var installing = Set<String>()
     private let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first ?? URL(fileURLWithPath: NSHomeDirectory() + "/Downloads")
-    private let folders = [FileManager.SearchPathDirectory.downloadsDirectory, .desktopDirectory].flatMap { FileManager.default.urls(for: $0, in: .userDomainMask) }
+    private var folderURLs: [URL] { folders.map { URL(fileURLWithPath: PathRules.expand($0)) } }
+    static func isIgnored(_ id: String, _ list: [String]) -> Bool { list.contains { $0.caseInsensitiveCompare(id) == .orderedSame } }
 
     init() {
         super.init(FeatureInfo(id: "dmg-cleaner", title: "Installer Cleanup", summary: "Offers to install the app from a disk image you open. After an app is in Applications, ejects the image it came from and moves the .dmg to the Trash.",
             icon: "opticaldiscdrive", category: .cleanup, risk: .caution, keywords: ["dmg", "disk image", "installer", "eject"],
-            limitations: "Only images in Downloads and on the Desktop are removed automatically, and only when they hold the same app in the same version. An image that is still in use is left mounted. The install offer skips images that software mounted out of sight or from temporary folders, images with more than one app, and folders holding a file named \(InstallOffer.marker). Installing needs write access to /Applications; this app does not ask for an administrator password."))
+            limitations: "Only images in the folders you choose (Downloads and the Desktop unless you change them) are moved to the Trash, and only when they hold the same app in the same version. An image that is still in use is left mounted. The install offer skips images that software mounted out of sight or from temporary folders, images with more than one app, and folders holding a file named \(InstallOffer.marker). Installing needs write access to /Applications; this app does not ask for an administrator password."))
     }
     override func start() throws {
         guard !Settings.isTesting else { return }
@@ -113,13 +123,14 @@ struct AppArrivals {
     }
     /// Asks to install the app from a newly mounted image, then ejects it and, if ticked, moves the image to the Trash.
     private func offer(_ image: DiskImage, _ apps: [AppIdentity]) async {
-        guard let app = InstallOffer.single(apps) else { return }
+        guard let app = InstallOffer.single(apps), !Self.isIgnored(app.bundleID, ignored) else { return }
+        let allowTrash = trashImages
         let dest = URL(fileURLWithPath: "/Applications").appendingPathComponent(app.url.lastPathComponent)
         let (ok, existing, canTrash) = await Task.detached(priority: .utility) { () -> (Bool, AppIdentity??, Bool) in
             let ok = InstallOffer.shouldOffer(image, browsable: InstallOffer.browsable(image.mounts))
             let e: AppIdentity?? = FileManager.default.fileExists(atPath: dest.path) ? .some(AppInventory.basics(dest)) : .none
             let u = URL(fileURLWithPath: image.path)
-            return (ok, e, ["dmg", "iso", "img", "sparseimage"].contains(u.pathExtension.lowercased()) && DiskScan.exists(u) && SafeFiles.refusal(for: u) == nil)
+            return (ok, e, allowTrash && ["dmg", "iso", "img", "sparseimage"].contains(u.pathExtension.lowercased()) && DiskScan.exists(u) && SafeFiles.refusal(for: u) == nil)
         }.value
         guard ok, isRunning, offerInstall else { return }
         // Same app, same version already installed: nothing to offer. The normal clean-up still applies.
@@ -169,31 +180,31 @@ struct AppArrivals {
         }
     }
     private func handle(_ app: AppIdentity) async {
-        guard !installing.contains(app.path) else { return }
+        guard !installing.contains(app.path), !Self.isIgnored(app.bundleID, ignored) else { return }
         let now = await Task.detached { DiskImages.mounted().map { ($0, DiskImages.contents($0)) } }.value
         var all = seen; for i in now { all[i.0.path] = i }
         if let m = DiskImages.source(of: app, images: Array(all.values)) {
-            let name = (m.image.path as NSString).lastPathComponent, trash = DiskImages.mayTrash(m.image.path, folders: folders)
+            let name = (m.image.path as NSString).lastPathComponent, trash = trashImages && DiskImages.mayTrash(m.image.path, folders: folderURLs)
             let mounted = now.contains { $0.0.path == m.image.path }
             guard trash || mounted else { return }
             // An image with several apps may still be needed: ask even in automatic mode.
             if !(automatic && m.onlyApp) {
-                guard confirm("\(app.name) is installed. Clean up its disk image?", "“\(name)” will be ejected" + (trash ? " and moved to the Trash." : ". The file is not in Downloads or on the Desktop, so it stays where it is.")
+                guard confirm("\(app.name) is installed. Clean up its disk image?", "“\(name)” will be ejected" + (trash ? " and moved to the Trash." : trashImages ? ". The file is not in a folder you chose for clean-up, so it stays where it is." : ". The file stays where it is.")
                     + (m.onlyApp ? "" : "\n\nThe image also contains other apps."), button: trash ? "Eject and Move to Trash" : "Eject", destructive: false) else { return }
             }
             if mounted { guard await eject(m.image) else { return } }
             seen[m.image.path] = nil
             guard trash else { note("Ejected “\(name)”.", "eject"); return }
             await trashImage(URL(fileURLWithPath: m.image.path))
-        } else if archives {
-            let f = folders, url = app.url
+        } else if archives, trashImages {
+            let f = folderURLs, url = app.url
             let l = await Task.detached(priority: .utility) { DiskImages.archives(for: url, folders: f) }.value
             guard !l.isEmpty, confirm("\(app.name) is installed. Remove its installer?", l.map(\.path).joined(separator: "\n") + "\n\nMoved to the Trash, where you can get it back.", button: "Move to Trash") else { return }
             let o = await Task.detached { SafeFiles.trash(l) }.value
             note(o.failed.isEmpty ? "Moved \(o.removed.count) installer file(s) to the Trash." : "Could not remove \(o.failed[0].0.lastPathComponent): \(o.failed[0].1)", "trash")
         }
     }
-    private func note(_ s: String, _ icon: String) { Toast.show(s, icon: icon); log.insert(s, at: 0); if log.count > 20 { log.removeLast() } }
+    private func note(_ s: String, _ icon: String) { if notify { Toast.show(s, icon: icon) }; log.insert(s, at: 0); if log.count > Int(logLength) { log.removeLast(log.count - Int(logLength)) } }
     override var settingsView: AnyView? { AnyView(DmgView(f: self)) }
 }
 
@@ -208,7 +219,19 @@ struct DmgView: View {
             SettingsRow("When the disk image is found", detail: "Automatic still asks when an image holds more than one app.") {
                 Picker("When the disk image is found", selection: $f.automatic) { Text("Ask me").tag(false); Text("Clean up automatically").tag(true) }.fixedSize()
             }
-            SettingsRow("Also look for .zip and .pkg installers", detail: "Checks their contents for the app. Always asks.") { Toggle("Also look for .zip and .pkg installers", isOn: $f.archives).toggleStyle(.switch) }
+            SettingsRow("Also look for .zip and .pkg installers", detail: "Checks their contents for the app. Always asks.") { Toggle("Also look for .zip and .pkg installers", isOn: $f.archives).toggleStyle(.switch) }.disabled(!f.trashImages)
+            SettingsRow("Move the disk image to the Trash", detail: "Off: images are only ejected and stay where they are.") { Toggle("Move the disk image to the Trash", isOn: $f.trashImages).toggleStyle(.switch) }
+        }
+        SettingsGroup("Folders to clean up", footer: "Only images and installers inside these folders are ever moved to the Trash. Images elsewhere are only ejected.") {
+            ListEditor(items: $f.folders, placeholder: "Folder path", folders: true)
+            HStack { Spacer(); Button("Downloads and Desktop") { f.folders = DmgCleaner.defaultFolders }.disabled(f.folders == DmgCleaner.defaultFolders) }
+        }
+        SettingsGroup("Leave alone", footer: "Disk images and installers of these apps are never offered for install, ejected or moved.") {
+            ListEditor(items: $f.ignored, placeholder: "Bundle id, e.g. com.vendor.app", apps: true)
+        }
+        SettingsGroup("Display") {
+            SettingsRow("Show a message for each clean-up") { Toggle("Show a message for each clean-up", isOn: $f.notify).toggleStyle(.switch) }
+            SliderRow("Keep in Recent", value: $f.logLength, in: 5...100) { "\(Int($0))" }
         }
         SettingsGroup("Recent") {
             if f.log.isEmpty { Text("Nothing cleaned up yet.").foregroundStyle(.secondary) }

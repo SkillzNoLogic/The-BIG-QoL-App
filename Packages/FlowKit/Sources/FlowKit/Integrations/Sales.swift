@@ -82,22 +82,33 @@ struct SalesSummary: Equatable {
 @MainActor final class SalesFeature: Feature {
     static let sources: [(name: String, key: String, hint: String)] = [("Stripe", "sales.stripe", "Restricted key with read access to balance transactions"), ("Gumroad", "sales.gumroad", "Access token with view_sales"), ("Lemon Squeezy", "sales.lemon", "API key")]
     @Published private(set) var summary = SalesSummary()
+    @Setting("sales.interval") var interval = 900.0
+    @Setting("sales.paused") var paused: [String] = []
+    @Setting("sales.notifyOrders") var notifyOrders = false
+    @Setting("sales.hideAmounts") var hideAmounts = false
+    private var lastOrders: (day: String, count: Int)?
     @Published private(set) var errors: [String] = []
     @Published private(set) var updated: Date?
     @Published private(set) var connected = false
     private var task: Task<Void, Never>?
     init() { super.init(FeatureInfo(id: "sales", title: "Sales", summary: "Revenue of today, 7 and 30 days from Stripe, Gumroad and Lemon Squeezy. Contacts only the services you add a key for.", icon: "chart.bar", category: .integrations, keywords: ["revenue", "stripe", "gumroad", "lemon squeezy", "money"], limitations: "Amounts are before the provider's fees. Currencies are listed separately, not converted; Gumroad and Lemon Squeezy report in US dollars.")) }
-    override func start() throws { if !Settings.isTesting { task = poll(every: 900) { [weak self] in await self?.refresh() } } }
-    override func stop() { task?.cancel(); task = nil; summary = SalesSummary(); updated = nil }
+    override func start() throws { if !Settings.isTesting { task = poll(every: interval.clamped(to: 300...86400)) { [weak self] in await self?.refresh() } } }
+    override func stop() { task?.cancel(); task = nil; summary = SalesSummary(); updated = nil; lastOrders = nil }
+    /// New orders since the last check today; 0 on the first check of a day.
+    static func newOrders(_ count: Int, day: String, last: (day: String, count: Int)?) -> Int { guard let last, last.day == day else { return 0 }; return max(0, count - last.count) }
+    func amount(_ s: String) -> String { hideAmounts ? "•••" : s }
     func refresh() async {
         let since = Calendar.current.date(byAdding: .day, value: -29, to: Calendar.current.startOfDay(for: Date()))!
         var all: [Sale] = [], errs: [String] = [], any = false
-        for s in Self.sources {
+        for s in Self.sources where !paused.contains(s.name) {
             guard let k = Keychain.get(s.key) else { continue }; any = true
             do { all += try await (s.name == "Stripe" ? SalesAPI.fetchStripe(k, since: since) : s.name == "Gumroad" ? SalesAPI.fetchGumroad(k, since: since) : SalesAPI.fetchLemon(k, since: since)) } catch { errs.append(error.localizedDescription) }
         }
         guard !Task.isCancelled else { return }
         connected = any; summary = SalesSummary(all); errors = errs; updated = Date()
+        let day = Dates.dayKey(Date()), n = Self.newOrders(summary.orders, day: day, last: lastOrders)
+        if notifyOrders, n > 0 { Toast.show("\(n) new order\(n == 1 ? "" : "s") today", icon: "chart.bar") }
+        lastOrders = (day, summary.orders)
     }
     override var notchWidgets: [NotchWidget] { [NotchWidget(id: "sales.revenue", title: "Sales", icon: "chart.bar", size: .medium) { SalesWidget(f: self) }] }
     override var commands: [QoLCommand] { [QoLCommand(id: "sales.refresh", title: "Refresh Sales", icon: "arrow.clockwise") { [weak self] in Task { await self?.refresh() } }] }
@@ -111,13 +122,26 @@ struct SalesWidget: View {
         if !f.connected, f.errors.isEmpty { EmptyState(f.updated == nil ? "Loading…" : "Add a key in the Sales settings", "chart.bar") }
         else {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline) { Text(SalesSummary.text(f.summary.today)).font(.title3.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.6); Text("today, \(f.summary.orders) orders").font(.caption).foregroundStyle(.secondary) }
+                HStack(alignment: .firstTextBaseline) { Text(f.amount(SalesSummary.text(f.summary.today))).font(.title3.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.6); Text("today, \(f.summary.orders) orders").font(.caption).foregroundStyle(.secondary) }
                 Bars(values: f.summary.days).frame(height: 30)
-                HStack { Text("7 days \(SalesSummary.text(f.summary.week))"); Spacer(); Text("30 days \(SalesSummary.text(f.summary.month))") }.font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+                HStack { Text("7 days \(f.amount(SalesSummary.text(f.summary.week)))"); Spacer(); Text("30 days \(f.amount(SalesSummary.text(f.summary.month)))") }.font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
                 if let e = f.errors.first { ErrorLine(e) }
             }.padding(8)
         }
     }
 }
 struct SalesSettings: View { @ObservedObject var f: SalesFeature
-    var body: some View { SettingsGroup("Accounts", footer: "Keys are kept in your Keychain and sent only to the service they belong to.") { ForEach(SalesFeature.sources, id: \.key) { s in KeyField(title: s.name, key: s.key, detail: s.hint) { Task { await f.refresh() } } }; ForEach(f.errors, id: \.self) { ErrorLine($0) } } } }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Accounts", footer: "Keys are kept in your Keychain and sent only to the service they belong to.") { ForEach(SalesFeature.sources, id: \.key) { s in KeyField(title: s.name, key: s.key, detail: s.hint) { Task { await f.refresh() } } }; ForEach(f.errors, id: \.self) { ErrorLine($0) } }
+            SettingsGroup("Sources", footer: "A paused service keeps its key but is not contacted.") {
+                ForEach(SalesFeature.sources, id: \.key) { s in Toggle("Include \(s.name)", isOn: Binding(get: { !f.paused.contains(s.name) }, set: { on in f.paused.removeAll { $0 == s.name }; if !on { f.paused.append(s.name) }; Task { await f.refresh() } })) }
+            }
+            SettingsGroup("Display and alerts") {
+                Toggle("Hide amounts in the notch", isOn: $f.hideAmounts)
+                Toggle("Show a message for new orders", isOn: $f.notifyOrders)
+                SettingsRow("Check every", detail: "Applies the next time the feature starts.") { Picker("", selection: $f.interval) { Text("5 minutes").tag(300.0); Text("15 minutes").tag(900.0); Text("1 hour").tag(3600.0); Text("6 hours").tag(21600.0) }.frame(width: 120) }
+            }
+        }
+    }
+}

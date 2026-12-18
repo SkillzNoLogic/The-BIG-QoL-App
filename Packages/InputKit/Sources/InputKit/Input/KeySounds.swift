@@ -61,10 +61,10 @@ struct SwitchSound: Hashable {
     private let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
     private let observers = Observers()
 
-    func play(_ p: SwitchSound.Profile, key: SwitchSound.Key, down: Bool, volume: Float) {
+    func play(_ p: SwitchSound.Profile, key: SwitchSound.Key, down: Bool, volume: Float, vary: Bool = true) {
         guard !Settings.isTesting else { return }
         if profile != p { load(p) }
-        guard ready(), let b = buffers[SwitchSound(profile: p, key: key, isDown: down, variant: Int.random(in: 0..<Self.variants))] else { return }
+        guard ready(), let b = buffers[SwitchSound(profile: p, key: key, isDown: down, variant: vary ? Int.random(in: 0..<Self.variants) : 0)] else { return }
         let n = players[next]; next = (next + 1) % players.count
         n.volume = volume
         n.scheduleBuffer(b, at: nil, options: .interrupts)
@@ -106,6 +106,13 @@ final class KeySounds: Feature {
     @Setting("key-sounds.profile") var profile = SwitchSound.Profile.brown
     @Setting("key-sounds.volume") var volume = 0.4
     @Setting("key-sounds.release") var releaseSound = true
+    /// Space, Return, Delete and Tab sound deeper, like wide keycaps.
+    @Setting("key-sounds.wide-keys") var wideKeys = true
+    /// Small random differences between presses; off plays the identical sound every time.
+    @Setting("key-sounds.variation") var variation = true
+    @Setting("key-sounds.modifiers") var modifierKeys = false { didSet { if isRunning { do { try register() } catch { fail(error.localizedDescription) } } } }
+    @Setting("key-sounds.clicks") var mouseClicks = false { didSet { if isRunning { do { try register() } catch { fail(error.localizedDescription) } } } }
+    @Setting("key-sounds.apps") var apps = AppFilter()
     private var token: UUID?
     private let player = KeySoundPlayer()
     private var down = Set<Int64>()
@@ -115,24 +122,48 @@ final class KeySounds: Feature {
             icon: "speaker.wave.2.bubble", category: .input, permissions: [.accessibility], keywords: ["mechvibes", "mechanical", "click", "typing"],
             limitations: "Silent while a password field is active, because macOS hides those keys. The first key after a break can sound slightly late."))
     }
-    override func start() throws {
-        token = try EventHub.shared.add([.keyDown, .keyUp], priority: -20) { [weak self] t, e in self?.handle(t, e); return .pass }
+    override func start() throws { try register() }
+    private func register() throws {
+        EventHub.shared.remove(token); token = nil
+        let types: [CGEventType] = [.keyDown, .keyUp] + (modifierKeys ? [.flagsChanged] : []) + (mouseClicks ? [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp] : [])
+        token = try EventHub.shared.add(types, priority: -20) { [weak self] t, e in self?.handle(t, e); return .pass }
     }
     override func stop() { EventHub.shared.remove(token); token = nil; down = []; player.stop() }
-    private func handle(_ t: CGEventType, _ e: CGEvent) {
-        let k = e.getIntegerValueField(.keyboardEventKeycode)
-        if t == .keyDown { guard e.getIntegerValueField(.keyboardEventAutorepeat) == 0, !IsSecureEventInputEnabled() else { return }; down.insert(k) }
-        else { guard down.remove(k) != nil, releaseSound else { return } }
-        let wide = [kVK_Space, kVK_Return, kVK_Delete, kVK_Tab].contains(Int(k))
-        player.play(profile, key: wide ? .wide : .normal, down: t == .keyDown, volume: Float(volume))
+    private static let wideCodes: Set<Int64> = [Int64(kVK_Space), Int64(kVK_Return), Int64(kVK_Delete), Int64(kVK_Tab)]
+    /// Mouse buttons are kept apart from key codes in `down`.
+    private static let mouseBase: Int64 = 1000
+    /// Pure: whether this event makes a sound, and which. nil: silent.
+    static func sound(_ t: CGEventType, key k: Int64, isRepeat: Bool, down: inout Set<Int64>, release: Bool, wideKeys: Bool) -> (key: SwitchSound.Key, down: Bool)? {
+        let wide: SwitchSound.Key = wideKeys && wideCodes.contains(k) ? .wide : .normal
+        switch t {
+        case .keyDown, .leftMouseDown, .rightMouseDown:
+            guard !isRepeat else { return nil }
+            down.insert(k); return (wide, true)
+        case .flagsChanged:
+            // A modifier toggles: pressed if it was up.
+            if down.remove(k) != nil { return release ? (.normal, false) : nil }
+            down.insert(k); return (.normal, true)
+        default:
+            guard down.remove(k) != nil, release else { return nil }
+            return (wide, false)
+        }
     }
-    func preview() { player.play(profile, key: .normal, down: true, volume: Float(volume)) }
+    private func handle(_ t: CGEventType, _ e: CGEvent) {
+        let mouse = t != .keyDown && t != .keyUp && t != .flagsChanged
+        let k = mouse ? Self.mouseBase + Int64(t == .rightMouseDown || t == .rightMouseUp ? 1 : 0) : e.getIntegerValueField(.keyboardEventKeycode)
+        if t == .keyDown || t == .leftMouseDown || t == .rightMouseDown || t == .flagsChanged {
+            guard !IsSecureEventInputEnabled(), down.contains(k) || apps.allowsFrontmost() else { return }
+        }
+        guard let s = Self.sound(t, key: k, isRepeat: t == .keyDown && e.getIntegerValueField(.keyboardEventAutorepeat) != 0, down: &down, release: releaseSound, wideKeys: wideKeys) else { return }
+        player.play(profile, key: s.key, down: s.down, volume: Float(volume), vary: variation)
+    }
+    func preview() { player.play(profile, key: .normal, down: true, volume: Float(volume), vary: variation) }
     override var settingsView: AnyView? { AnyView(KeySoundsView(f: self)) }
 }
 private struct KeySoundsView: View {
     @ObservedObject var f: KeySounds
     var body: some View {
-        SettingsGroup {
+        SettingsGroup("Sound") {
             SettingsRow("Switch") {
                 HStack {
                     Picker("Switch", selection: $f.profile) { ForEach(SwitchSound.Profile.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 140)
@@ -141,6 +172,13 @@ private struct KeySoundsView: View {
             }
             SliderRow("Volume", value: $f.volume, in: 0...1) { "\(Int($0 * 100))%" }
             SettingsRow("Sound on release") { Toggle("Sound on release", isOn: $f.releaseSound).toggleStyle(.switch) }
+            ToggleRow(title: "Deeper wide keys", detail: "Space, Return, Delete and Tab.", isOn: $f.wideKeys)
+            ToggleRow(title: "Vary each press", detail: "Off plays exactly the same sound every time.", isOn: $f.variation)
         }
+        SettingsGroup("Also sound for") {
+            ToggleRow(title: "Modifier keys", detail: "⇧, ⌃, ⌥, ⌘ and Fn.", isOn: $f.modifierKeys)
+            ToggleRow(title: "Mouse and trackpad clicks", isOn: $f.mouseClicks)
+        }
+        AppFilterSection(footer: "For example, stay quiet in video calls. The frontmost app counts.", filter: $f.apps)
     }
 }

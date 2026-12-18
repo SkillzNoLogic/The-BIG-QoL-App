@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import QoLCore
 
 /// Everything drawn on one display. Fills the fixed canvas; only the shape is visible.
@@ -15,14 +16,23 @@ struct NotchRootView: View {
         let hidden = size.height < 1
         ZStack(alignment: .top) {
             if let c = glow.color, !hidden {
-                shape.stroke(c, lineWidth: 5).blur(radius: 7).opacity(glow.strength * 0.9)
-                shape.stroke(c, lineWidth: 2).blur(radius: 1.2).opacity(glow.strength)
+                shape.stroke(c, lineWidth: 5 * glow.width).blur(radius: 7 * glow.width).opacity(glow.strength * 0.9)
+                shape.stroke(c, lineWidth: 2 * min(glow.width, 1.5)).blur(radius: 1.2).opacity(glow.strength)
             }
-            shape.fill(.black)
-                .shadow(color: .black.opacity(phase == .closed ? 0 : 0.45), radius: phase == .expanded ? 18 : 8, y: phase == .expanded ? 8 : 3)
+            let fill = feature.background.resolved(phase: phase, hardwareNotch: display.layout.hasHardwareNotch)
+            if fill == .solid {
+                shape.fill(.black)
+                    .shadow(color: .black.opacity(phase == .closed ? 0 : feature.shadow), radius: phase == .expanded ? 18 : 8, y: phase == .expanded ? 8 : 3)
+            } else {
+                // The shadow is cut out of the shape so that it does not darken the see-through fill.
+                shape.fill(.black)
+                    .shadow(color: .black.opacity(phase == .closed ? 0 : feature.shadow), radius: phase == .expanded ? 18 : 8, y: phase == .expanded ? 8 : 3)
+                    .mask { Rectangle().padding(-NotchLayout.margin).overlay(shape.blendMode(.destinationOut)).compositingGroup() }
+                NotchFill(style: fill, tint: feature.tint.color(Ink.blue), tintStrength: feature.tintStrength, darkness: feature.glassDarkness).clipShape(shape)
+            }
             content.frame(width: size.width, height: size.height, alignment: .top).clipShape(shape.inset(shoulder: display.shoulder))
             // Keeps the edge readable on dark wallpapers and over dark windows.
-            if phase == .expanded || (!display.layout.hasHardwareNotch && !hidden && size.height > 10) {
+            if feature.edgeHighlight, phase == .expanded || (!display.layout.hasHardwareNotch && !hidden && size.height > 10) {
                 shape.stroke(LinearGradient(colors: [.white.opacity(0), .white.opacity(0.13)], startPoint: .top, endPoint: .bottom), lineWidth: 1)
             }
         }
@@ -96,7 +106,7 @@ struct ClosedContent: View {
             HStack {
                 Text(.now, format: .dateTime.weekday(.abbreviated).day().month(.abbreviated)).foregroundStyle(Ink.secondary)
                 Spacer(minLength: display.layout.housingWidth)
-                TimelineView(.everyMinute) { Text($0.date, format: .dateTime.hour().minute()).monospacedDigit() }
+                TimelineView(.everyMinute) { Text(display.feature.clockFormat.time($0.date)).monospacedDigit() }
             }.font(.system(size: 12, weight: .medium)).padding(.horizontal, 16).frame(height: display.layout.stripHeight)
         } else { Color.clear }
     }
@@ -126,7 +136,7 @@ struct PeekContent: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(.now, format: .dateTime.weekday(.wide).day().month(.wide)).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Ink.secondary)
                     Spacer()
-                    Text(.now, format: .dateTime.hour().minute()).notchNumber(17)
+                    Text(display.feature.clockFormat.time(.now)).notchNumber(17)
                 }.padding(.horizontal, 20).frame(maxHeight: .infinity)
             }
         }
@@ -189,8 +199,10 @@ struct NotchHeader: View {
             if l.hasHardwareNotch { Color.clear.frame(width: l.housingWidth + 12) }
             HStack(spacing: 8) {
                 if l.hasHardwareNotch { Spacer(minLength: 0) }
-                TimelineView(.everyMinute) { t in
-                    Text(t.date, format: .dateTime.hour().minute()).font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(Ink.secondary)
+                if display.feature.headerClock {
+                    TimelineView(.everyMinute) { t in
+                        Text(display.feature.clockFormat.time(t.date)).font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(Ink.secondary)
+                    }
                 }
                 if display.selectedPage == nil {
                     GlyphButton(display.editing ? "checkmark" : "slider.horizontal.3", display.editing ? "Done" : "Edit widgets", size: 24,
@@ -221,4 +233,30 @@ struct NotchHeader: View {
         }
         .id(id).buttonStyle(PressStyle()).help(title).accessibilityLabel(title).accessibilityAddTraits(on ? .isSelected : [])
     }
+}
+
+/// See-through fills of the shape. Solid black is drawn by the shape itself.
+struct NotchFill: View {
+    let style: NotchBackground
+    var tint: Color
+    var tintStrength: Double
+    var darkness: Double
+    var body: some View {
+        switch style {
+        case .solid: Color.black
+        case .tinted: ZStack { Color.black; tint.opacity(tintStrength.clamped(0...1)) }
+        case .glass: ZStack { BlurView(material: .hudWindow); Color.black.opacity(darkness.clamped(0...1)) }
+        }
+    }
+}
+
+/// Blurs what is behind the window.
+struct BlurView: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .hudWindow
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.material = material; v.blendingMode = .behindWindow; v.state = .active
+        return v
+    }
+    func updateNSView(_ v: NSVisualEffectView, context: Context) { v.material = material }
 }

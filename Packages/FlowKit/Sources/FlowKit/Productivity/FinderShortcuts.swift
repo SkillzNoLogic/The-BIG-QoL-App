@@ -56,12 +56,15 @@ enum FinderKeys {
 struct FinderCut: Equatable {
     /// Pasteboard change count of the copied selection.
     private(set) var armed: Int?
-    mutating func copied(changeCount: Int, holdsFiles: Bool) { armed = holdsFiles ? changeCount : nil }
+    private(set) var armedAt: Date?
+    mutating func copied(changeCount: Int, holdsFiles: Bool, at now: Date = Date()) { armed = holdsFiles ? changeCount : nil; armedAt = holdsFiles ? now : nil }
+    /// A cut older than `limit` seconds is forgotten; 0 keeps it until something else is copied.
+    mutating func expire(after limit: TimeInterval, now: Date = Date()) { if limit > 0, let t = armedAt, now.timeIntervalSince(t) > limit { cancel() } }
     func shouldMove(changeCount: Int) -> Bool { armed != nil && armed == changeCount }
-    mutating func moved() { armed = nil }
+    mutating func moved() { armed = nil; armedAt = nil }
     /// Something else on the clipboard ends the cut.
-    mutating func observe(changeCount: Int) { if let a = armed, a != changeCount { armed = nil } }
-    mutating func cancel() { armed = nil }
+    mutating func observe(changeCount: Int) { if let a = armed, a != changeCount { armed = nil; armedAt = nil } }
+    mutating func cancel() { armed = nil; armedAt = nil }
 
     static func holdsFiles(_ types: [String]) -> Bool { types.contains(NSPasteboard.PasteboardType.fileURL.rawValue) || types.contains("NSFilenamesPboardType") }
 }
@@ -69,6 +72,9 @@ struct FinderCut: Equatable {
 @MainActor final class FinderShortcutsFeature: Feature {
     @Setting("finder-shortcuts.cutPaste") var cutPaste = true
     @Setting("finder-shortcuts.renameF2") var renameF2 = true
+    @Setting("finder-shortcuts.notify") var notify = true
+    @Setting("finder-shortcuts.cutTimeout") var cutTimeout = 0.0
+    @Setting("finder-shortcuts.sound") var sound = false
     @Published private(set) var cut = FinderCut()
     private let pasteboard: NSPasteboard
     private var tap: UUID?
@@ -93,7 +99,7 @@ struct FinderCut: Equatable {
         guard k != .other else { return .pass }
         let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == Self.finder
         let count = pasteboard.changeCount
-        cut.observe(changeCount: count)
+        cut.observe(changeCount: count); cut.expire(after: cutTimeout)
         guard FinderKeys.intercept(k, finderInFront: front, cutPaste: cutPaste, rename: renameF2, cut: cut, changeCount: count) else { return .pass }
         // Asking Finder what has the focus can take a moment, so it happens off the tap; the key is replayed if it was not ours.
         work = Task { [weak self] in
@@ -117,6 +123,7 @@ struct FinderCut: Equatable {
         case .move:
             cut.moved()
             Synth.key(CGKeyCode(kVK_ANSI_V), flags: [.maskCommand, .maskAlternate])
+            if sound { NSSound(named: "Pop")?.play() }
         case .copyForCut:
             let before = pasteboard.changeCount
             Synth.key(CGKeyCode(kVK_ANSI_C), flags: .maskCommand)
@@ -128,7 +135,7 @@ struct FinderCut: Equatable {
                 }
                 guard let self, !Task.isCancelled, self.pasteboard.changeCount != before else { return }
                 self.noteCopied()
-                if self.cut.armed != nil {
+                if self.cut.armed != nil, self.notify {
                     let n = self.pasteboard.pasteboardItems?.count ?? 0
                     Toast.show("Cut \(n) item\(n == 1 ? "" : "s"). Press ⌘V in the destination folder to move", icon: "scissors")
                 }
@@ -139,7 +146,7 @@ struct FinderCut: Equatable {
     func cancelCut() { cut.cancel() }
     /// Test hook: what the tap would do with a key, given the clipboard as it is now.
     func wouldIntercept(_ k: FinderKeys.Key, finderInFront: Bool) -> Bool {
-        cut.observe(changeCount: pasteboard.changeCount)
+        cut.observe(changeCount: pasteboard.changeCount); cut.expire(after: cutTimeout)
         return FinderKeys.intercept(k, finderInFront: finderInFront, cutPaste: cutPaste, rename: renameF2, cut: cut, changeCount: pasteboard.changeCount)
     }
     func noteCopied() { cut.copied(changeCount: pasteboard.changeCount, holdsFiles: FinderCut.holdsFiles((pasteboard.types ?? []).map(\.rawValue))) }
@@ -175,10 +182,17 @@ enum FinderFocus {
 struct FinderShortcutsSettings: View {
     @ObservedObject var f: FinderShortcutsFeature
     var body: some View {
-        SettingsGroup(footer: "Both work only while Finder is in front, and never while you are typing a name or a search.") {
-            Toggle("⌘X then ⌘V moves files", isOn: $f.cutPaste)
-            Toggle("F2 renames the selected item", isOn: $f.renameF2)
-            if f.cut.armed != nil { HStack { Label("Files are waiting to be moved", systemImage: "scissors").font(.caption); Button("Cancel") { f.cancelCut() }.controlSize(.small) } }
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Keys", footer: "Both work only while Finder is in front, and never while you are typing a name or a search.") {
+                Toggle("⌘X then ⌘V moves files", isOn: $f.cutPaste)
+                Toggle("F2 renames the selected item", isOn: $f.renameF2)
+                if f.cut.armed != nil { HStack { Label("Files are waiting to be moved", systemImage: "scissors").font(.caption); Button("Cancel") { f.cancelCut() }.controlSize(.small) } }
+            }
+            SettingsGroup("Cut and paste") {
+                SettingsRow("Forget a cut after", detail: "After this, ⌘V copies again instead of moving.") { Picker("", selection: $f.cutTimeout) { Text("Never").tag(0.0); Text("1 minute").tag(60.0); Text("5 minutes").tag(300.0); Text("15 minutes").tag(900.0); Text("1 hour").tag(3600.0) }.frame(width: 120) }
+                Toggle("Show a message after ⌘X", isOn: $f.notify)
+                Toggle("Play a sound when files are moved", isOn: $f.sound)
+            }.disabled(!f.cutPaste)
         }
     }
 }

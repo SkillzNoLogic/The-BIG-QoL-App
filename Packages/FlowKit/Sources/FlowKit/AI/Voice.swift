@@ -129,6 +129,14 @@ struct HoldKey: Equatable {
     @Setting("voice-transcribe.insert") var insert = true
     @Setting("voice-transcribe.clean") var clean = false
     @Setting("voice-transcribe.prompt") var cleanPrompt = "Clean up this dictated text: remove filler words and false starts, fix punctuation and obvious mishearings. Keep the wording and language. Reply with the text only."
+    @Setting("voice-transcribe.holdDelay") var holdDelay = 0.25
+    @Setting("voice-transcribe.atTop") var atTop = false
+    @Setting("voice-transcribe.sounds") var sounds = false
+    @Setting("voice-transcribe.trailingSpace") var trailingSpace = false
+    @Setting("voice-transcribe.showText") var showText = true
+    @Setting("voice-transcribe.copyFile") var copyFile = false
+    @Setting("voice-transcribe.temperature") var temperature = -1.0
+    @Setting("voice-transcribe.maxTokens") var maxTokens = 0
     @Published private(set) var phase = Phase.idle
     @Published private(set) var transcript = TranscriptText()
     @Published private(set) var levels = [Float](repeating: 0, count: 36)
@@ -147,7 +155,7 @@ struct HoldKey: Equatable {
     }
     private func held(_ t: CGEventType, _ e: CGEvent) {
         switch holdState.feed(t, code: Int(e.getIntegerValueField(.keyboardEventKeycode)), flags: e.flags, key: hold) {
-        case .arm: let w = DispatchWorkItem { [weak self] in self?.armed = nil; self?.begin() }; armed = w; DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: w)
+        case .arm: let w = DispatchWorkItem { [weak self] in self?.armed = nil; self?.begin() }; armed = w; DispatchQueue.main.asyncAfter(deadline: .now() + holdDelay.clamped(to: 0...1.5), execute: w)
         case .finish: if let a = armed { a.cancel(); armed = nil } else { end() }
         case .abort: armed?.cancel(); armed = nil; if phase != .idle { cancel() }
         case .none: break
@@ -158,7 +166,8 @@ struct HoldKey: Equatable {
     func begin() {
         guard phase == .idle, !Settings.isTesting else { return }
         phase = .preparing; transcript = .init(); levels = levels.map { _ in 0 }; status = "Getting ready…"; stopWhenReady = false
-        if let f = NSScreen.underMouse?.visibleFrame { panel.show(CGSize(width: 380, height: 110), at: CGPoint(x: f.midX - 190, y: f.minY + 80), key: false) { DictationPanel(f: self) } }
+        if sounds { NSSound(named: "Tink")?.play() }
+        if let f = NSScreen.underMouse?.visibleFrame { let h: CGFloat = showText ? 110 : 64; panel.show(CGSize(width: 380, height: h), at: CGPoint(x: f.midX - 190, y: atTop ? f.maxY - h - 40 : f.minY + 80), key: false) { DictationPanel(f: self) } }
         let l = locale
         let onLevel: @MainActor (Float) -> Void = { [weak self] in self?.levels.removeFirst(); self?.levels.append($0) }
         let onText: @MainActor (TranscriptText) -> Void = { [weak self] in self?.transcript = $0 }, onStatus: @MainActor (String) -> Void = { [weak self] in self?.status = $0 }
@@ -179,8 +188,10 @@ struct HoldKey: Equatable {
         work = Task {
             do {
                 var t = try await e.finish()
-                if clean, !t.isEmpty { status = "Cleaning up…"; do { t = try await AISettings.shared.client().ask(cleanPrompt + "\n\n<text>\n\(t)\n</text>").trimmed } catch { if !Task.isCancelled { Toast.show("Clean-up failed, the raw text is used", icon: "exclamationmark.triangle") } } }
+                if clean, !t.isEmpty { status = "Cleaning up…"; do { t = try await AISettings.shared.client(AIOptions(maxTokens: maxTokens, temperature: temperature)).ask(cleanPrompt + "\n\n<text>\n\(t)\n</text>").trimmed } catch { if !Task.isCancelled { Toast.show("Clean-up failed, the raw text is used", icon: "exclamationmark.triangle") } } }
                 guard !Task.isCancelled else { return }; finishUp()
+                if sounds { NSSound(named: "Pop")?.play() }
+                if trailingSpace, !t.isEmpty, !t.hasSuffix(" ") { t += " " }
                 if t.isEmpty { Toast.show("Nothing was heard", icon: "mic.slash") } else if insert, !TextBridge.isSecureInput { await TextBridge.insert(t) } else { LauncherSources.copy(t, "Dictation copied") }
             } catch { if !Task.isCancelled { let t = transcript.all; finishUp(); if t.isEmpty { Toast.show("Dictation: \(error.localizedDescription)", icon: "mic.slash") } else { LauncherSources.copy(t, "Dictation ended early; the text was copied") } } }
         }
@@ -202,6 +213,7 @@ struct HoldKey: Equatable {
                 if #available(macOS 26, *), SpeechTranscriber.isAvailable, await SpeechTranscriber.supportedLocale(equivalentTo: l) != nil { fileResult = try await AnalyzerEngine.transcribe(a, locale: l) { self.status = $0 } }
                 else { guard Permissions.shared.isGranted(.speech) else { Permissions.shared.request(.speech); throw FeatureError("Allow Speech Recognition and try again") }; fileResult = try await RecognizerEngine.transcribe(a, locale: l) }
                 status = fileResult?.isEmpty == false ? "Done" : "No speech found"
+                if copyFile, let r = fileResult, !r.isEmpty { NSPasteboard.general.copyText(r); status = "Done, copied" }
             } catch { status = Task.isCancelled ? "Stopped" : error.localizedDescription }
         }
     }
@@ -217,7 +229,7 @@ struct DictationPanel: View {
     var body: some View {
         VStack(spacing: 6) {
             HStack { Image(systemName: "mic.fill").foregroundStyle(f.phase == .listening ? .red : .secondary); if f.phase == .listening { Waveform(levels: f.levels) } else { Text(f.status).font(.callout); ProgressView().controlSize(.small) }; Spacer(); Button { f.end() } label: { Image(systemName: "checkmark.circle.fill") }.accessibilityLabel("Finish"); Button { f.cancel() } label: { Image(systemName: "xmark.circle.fill") }.accessibilityLabel("Cancel") }.buttonStyle(.plain).font(.title3)
-            Text(f.transcript.all.isEmpty ? (f.phase == .listening ? "Speak now" : " ") : String(f.transcript.all.suffix(140))).font(.callout).foregroundStyle(f.transcript.all.isEmpty ? .secondary : .primary).lineLimit(2, reservesSpace: true).truncationMode(.head).frame(maxWidth: .infinity, alignment: .leading)
+            if f.showText { Text(f.transcript.all.isEmpty ? (f.phase == .listening ? "Speak now" : " ") : String(f.transcript.all.suffix(140))).font(.callout).foregroundStyle(f.transcript.all.isEmpty ? .secondary : .primary).lineLimit(2, reservesSpace: true).truncationMode(.head).frame(maxWidth: .infinity, alignment: .leading) }
         }.padding(14)
     }
 }
@@ -243,9 +255,17 @@ struct VoiceSettings: View {
                 SettingsRow("Language") { Picker("Language", selection: $f.localeID) { if !locales.contains(where: { $0.identifier == f.localeID }) { Text(Locale.current.localizedString(forIdentifier: f.localeID) ?? f.localeID).tag(f.localeID) }; ForEach(locales, id: \.identifier) { Text(Locale.current.localizedString(forIdentifier: $0.identifier) ?? $0.identifier).tag($0.identifier) } }.frame(width: 220) }
                 SettingsRow("Hold to speak") { Picker("Hold", selection: $f.hold) { ForEach(HoldKey.Key.allCases, id: \.self) { Text($0.rawValue) } }.frame(width: 130).onChange(of: f.hold) { if f.isRunning { do { try f.listenForHold() } catch { f.fail(error.localizedDescription) } } } }
                 Toggle("Type the text into the app in front", isOn: $f.insert)
+                Toggle("Add a space after the text", isOn: $f.trailingSpace)
+                SliderRow("Hold before listening", value: $f.holdDelay, in: 0...1) { "\(Int($0 * 1000)) ms" }
+            }
+            SettingsGroup("While listening") {
+                SettingsRow("Window position") { Picker("", selection: $f.atTop) { Text("Bottom of the screen").tag(false); Text("Top of the screen").tag(true) }.frame(width: 180) }
+                Toggle("Show the words as they are recognised", isOn: $f.showText)
+                Toggle("Play a sound when listening starts and ends", isOn: $f.sounds)
             }
             SettingsGroup("Clean up with AI", footer: "Sends the dictated text to the provider chosen in AI Chat.") { Toggle("Remove filler words and fix punctuation", isOn: $f.clean); if f.clean { TextEditor(text: $f.cleanPrompt).font(.callout).frame(height: 60).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator)) } }
-            SettingsGroup("Files") { Button("Transcribe a File…") { f.showFile() }.disabled(!f.isRunning) }
+            if f.clean { AIRequestSettings(temperature: $f.temperature, maxTokens: $f.maxTokens, provider: AISettings.shared.provider) }
+            SettingsGroup("Files") { Toggle("Copy each file's transcript", isOn: $f.copyFile); Button("Transcribe a File…") { f.showFile() }.disabled(!f.isRunning) }
         }.task { if #available(macOS 26, *) { locales = await SpeechTranscriber.supportedLocales } else { locales = SFSpeechRecognizer.supportedLocales().map { $0 } }; locales.sort { (Locale.current.localizedString(forIdentifier: $0.identifier) ?? "") < (Locale.current.localizedString(forIdentifier: $1.identifier) ?? "") } }
     }
 }

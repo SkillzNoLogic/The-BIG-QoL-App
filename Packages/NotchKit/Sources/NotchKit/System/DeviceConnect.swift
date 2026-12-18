@@ -74,6 +74,13 @@ enum DeviceBatteryParser {
     }
 
     /// Devices that just appeared. The first list is a baseline and reports nothing.
+    /// Devices that were there at the last look and are gone now.
+    static func disconnected(before: [BluetoothAudioDevice]?, now: [BluetoothAudioDevice]) -> [BluetoothAudioDevice] {
+        guard let before else { return [] }
+        let here = Set(now.map(\.address))
+        var seen = Set<String>()
+        return before.filter { !here.contains($0.address) && seen.insert($0.address).inserted }
+    }
     static func newlyConnected(known: Set<String>?, now: [BluetoothAudioDevice]) -> [BluetoothAudioDevice] {
         guard let known else { return [] }
         var seen = Set<String>()
@@ -124,6 +131,12 @@ enum BluetoothAudio {
 final class DeviceConnectFeature: Feature {
     @Setting("device-connect.battery") var showBattery = true
     @Setting("device-connect.seconds") var seconds = 4.0
+    /// Levels at or below this show in red.
+    @Setting("device-connect.low") var lowLevel = 20
+    @Setting("device-connect.disconnect") var onDisconnect = false
+    @Setting("device-connect.color") var color = Accent.automatic
+    /// Devices at the last look, for noticing which went away.
+    private var lastDevices: [BluetoothAudioDevice]?
     private let watcher = AudioWatcher()
     /// Addresses connected at the last look; nil until the first look finished.
     private var known: Set<String>?
@@ -144,7 +157,7 @@ final class DeviceConnectFeature: Feature {
         look()
     }
     override func stop() {
-        watcher.stop(); known = nil; generation += 1
+        watcher.stop(); known = nil; lastDevices = nil; generation += 1
         pending.forEach { $0.cancel() }; pending = []
         LiveActivities.shared.end(Self.activityID)
     }
@@ -157,15 +170,16 @@ final class DeviceConnectFeature: Feature {
             DispatchQueue.main.async {
                 guard let self, g == self.generation else { return }
                 let new = DeviceBatteryParser.newlyConnected(known: self.known, now: now)
-                self.known = Set(now.map(\.address))
-                if let d = new.last { self.connected(d) }
+                let gone = DeviceBatteryParser.disconnected(before: self.lastDevices, now: now)
+                self.known = Set(now.map(\.address)); self.lastDevices = now
+                if let d = new.last { self.connected(d) } else if self.onDisconnect, let d = gone.last { self.disconnected(d) }
             }
         }
     }
 
     func connected(_ d: BluetoothAudioDevice) {
         shownUntil = Date().addingTimeInterval(seconds)
-        LiveActivities.shared.post(Self.activity(d, nil), for: seconds)
+        LiveActivities.shared.post(Self.activity(d, nil, low: lowLevel, tint: tint), for: seconds)
         guard showBattery, !Settings.isTesting else { return }
         pending.forEach { $0.cancel() }; pending = []
         // Headphones report their levels a moment after the link comes up; look twice.
@@ -179,7 +193,7 @@ final class DeviceConnectFeature: Feature {
                 DispatchQueue.main.async {
                     guard let self, g == self.generation, let b, LiveActivities.shared.contains(Self.activityID) else { return }
                     self.pending.forEach { $0.cancel() }; self.pending = []
-                    LiveActivities.shared.post(Self.activity(d, b), for: max(1.5, self.shownUntil.timeIntervalSinceNow))
+                    LiveActivities.shared.post(Self.activity(d, b, low: self.lowLevel, tint: self.tint), for: max(1.5, self.shownUntil.timeIntervalSinceNow))
                 }
             }
         }
@@ -195,24 +209,29 @@ final class DeviceConnectFeature: Feature {
         if n.contains("beats") { return "beats.headphones" }
         return "headphones"
     }
-    static func activity(_ d: BluetoothAudioDevice, _ b: DeviceBattery?) -> LiveActivity {
+    var tint: Color { color.color(Ink.blue) }
+    func disconnected(_ d: BluetoothAudioDevice) {
+        pending.forEach { $0.cancel() }; pending = []
+        LiveActivities.shared.post(Self.activity(d, nil, tint: tint, gone: true), for: min(seconds, 3))
+    }
+    static func activity(_ d: BluetoothAudioDevice, _ b: DeviceBattery?, low: Int = 20, tint: Color = Ink.blue, gone: Bool = false) -> LiveActivity {
         let parts = b?.parts ?? []
         let spoken = parts.map { "\($0.1) \($0.2) percent" }.joined(separator: ", ")
         let nameWidth = (d.name as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12.5, weight: .semibold)]).width
         let width = min(max(nameWidth + CGFloat(max(1, parts.count)) * 62 + 70, 180), 420)
         let row = HStack(spacing: 8) {
-            Image(systemName: icon(d.name)).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.blue)
+            Image(systemName: icon(d.name)).font(.system(size: 13, weight: .semibold)).foregroundStyle(gone ? Ink.secondary : tint)
             Text(d.name).font(.system(size: 12.5, weight: .semibold)).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 4)
-            if parts.isEmpty { Text("Connected").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Ink.secondary).fixedSize() }
+            if parts.isEmpty { Text(gone ? "Disconnected" : "Connected").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Ink.secondary).fixedSize() }
             ForEach(Array(parts.enumerated()), id: \.offset) { _, p in
                 HStack(spacing: 3) {
                     if !p.0.isEmpty { Text(p.0).foregroundStyle(Ink.secondary) }
-                    Text("\(p.2)%").monospacedDigit().foregroundStyle(p.2 <= 20 ? Ink.red : Ink.primary)
+                    Text("\(p.2)%").monospacedDigit().foregroundStyle(p.2 <= low ? Ink.red : Ink.primary)
                 }.font(.system(size: 11.5, weight: .medium)).fixedSize()
             }
-        }.accessibilityElement(children: .ignore).accessibilityLabel(spoken.isEmpty ? "\(d.name) connected" : "\(d.name) connected, \(spoken)")
-        var a = LiveActivity(id: activityID, kind: .device, title: "\(d.name) connected", subtitle: spoken, leadingWidth: 0, trailingWidth: 0, tint: Ink.blue) { EmptyView() } trailing: { EmptyView() }
+        }.accessibilityElement(children: .ignore).accessibilityLabel(gone ? "\(d.name) disconnected" : spoken.isEmpty ? "\(d.name) connected" : "\(d.name) connected, \(spoken)")
+        var a = LiveActivity(id: activityID, kind: .device, title: "\(d.name) \(gone ? "disconnected" : "connected")", subtitle: spoken, leadingWidth: 0, trailingWidth: 0, tint: tint) { EmptyView() } trailing: { EmptyView() }
             .detail(CGSize(width: width, height: 32)) { row.padding(.horizontal, 4).padding(.bottom, 4) }
         a.inline = (width, { AnyView(row.padding(.horizontal, 14)) })
         return a
@@ -220,9 +239,16 @@ final class DeviceConnectFeature: Feature {
 
     override var settingsView: AnyView? {
         AnyView(Observing(self) { f in
-            SettingsGroup("When headphones connect", footer: "Battery levels are read from macOS once or twice right after connecting, never on a timer.") {
-                SettingsRow("Show battery levels") { Toggle("", isOn: bind(f, \.showBattery)).toggleStyle(.switch) }
-                SliderRow("Stay for", value: bind(f, \.seconds), in: 2...8) { String(format: "%.0f s", $0) }
+            VStack(alignment: .leading, spacing: 18) {
+                SettingsGroup("When headphones connect", footer: "Battery levels are read from macOS once or twice right after connecting, never on a timer.") {
+                    SwitchRow("Show battery levels", isOn: bind(f, \.showBattery))
+                    if f.showBattery { StepperRow("Red at or below", value: bind(f, \.lowLevel), in: 5...50, format: { "\($0)%" }) }
+                    SliderRow("Stay for", value: bind(f, \.seconds), in: 2...8) { String(format: "%.0f s", $0) }
+                }
+                SettingsGroup("More") {
+                    SwitchRow("Also show when they disconnect", isOn: bind(f, \.onDisconnect))
+                    AccentRow("Colour", selection: bind(f, \.color), automatic: Ink.blue, automaticHelp: "Blue")
+                }
             }
         })
     }

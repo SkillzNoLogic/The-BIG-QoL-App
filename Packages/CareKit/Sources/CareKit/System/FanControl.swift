@@ -22,6 +22,12 @@ import FanHelperCore
     @Setting("fan-control.hysteresis") var hysteresis = 3.0
     @Setting("fan-control.ramp-down") var rampDown = 300.0
     @Setting("fan-control.safety-limit") var safetyLimit = 95.0
+    @Setting("fan-control.ramp-up") var rampUp = 900.0
+    /// Seconds between readings while macOS controls the fans. Control itself always runs every second.
+    @Setting("fan-control.read-interval") var readInterval = 3.0
+    @Setting("fan-control.resume-curve") var resumeCurve = true
+    @Setting("fan-control.show-temperatures") var showTemperatures = true
+    @Setting("fan-control.rpm-step") var rpmStep = 50.0
 
     @Published private(set) var fans: [SMC.Fan] = []
     @Published private(set) var temperatures: [(String, Double)] = []
@@ -45,6 +51,11 @@ import FanHelperCore
         limitations: "Reading needs nothing. Control needs a helper that runs with administrator rights, installed only when you click Install. It uses undocumented SMC keys (F0Md, F0Tg); Apple does not support this, macOS may take the fans back, and an update can stop it working. Fans always return to automatic when you choose Automatic, turn this off, quit, the app hangs or crashes, the Mac sleeps, or a chip gets too hot.")) }
 
     var isControlMode: Bool { mode != .automatic }
+    /// The mode on start: only a curve may resume, only with the helper, and only if the user allows it.
+    static func startMode(stored: Mode, helperInstalled: Bool, resumeCurve: Bool) -> Mode { stored == .curve && helperInstalled && resumeCurve ? .curve : .automatic }
+    static func interval(control: Bool, reading: Double) -> TimeInterval { control ? 1 : min(30, max(1, reading)) }
+    static func snap(_ rpm: Double, step: Double) -> Double { let s = max(1, step); return (rpm / s).rounded() * s }
+    func setReadInterval(_ v: Double) { readInterval = v; schedule() }
     static func now() -> Double { ProcessInfo.processInfo.systemUptime }
 
     override func start() throws {
@@ -52,7 +63,7 @@ import FanHelperCore
         guard (s.value("FNum") ?? 0) > 0 else { throw FeatureError("This Mac has no fans, or does not report them.") }
         smc = s; refreshHelper()
         // A fixed speed is never resumed by itself; a curve follows temperature, so it is.
-        mode = storedMode == .curve && helper == .installed ? .curve : .automatic
+        mode = Self.startMode(stored: storedMode, helperInstalled: helper == .installed, resumeCurve: resumeCurve)
         tick(); schedule()
         if !Settings.isTesting {
             let c = NSWorkspace.shared.notificationCenter
@@ -71,7 +82,7 @@ import FanHelperCore
     }
     override var settingsView: AnyView? { AnyView(FanView(f: self)) }
 
-    private func schedule() { if smc != nil, !Settings.isTesting { ticker.start(every: isControlMode ? 1 : 3) { [weak self] in self?.tick() } } }
+    private func schedule() { if smc != nil, !Settings.isTesting { ticker.start(every: Self.interval(control: isControlMode, reading: readInterval)) { [weak self] in self?.tick() } } }
     private func resetControl() { controllers = [:]; sent = [:]; targets = [:]; lastStep = nil }
 
     // MARK: Reading
@@ -136,7 +147,7 @@ import FanHelperCore
             case .manual: target = l.clamp(manualRPM.indices.contains(f.id) ? manualRPM[f.id] : l.min)
             case .curve:
                 guard let t = sensorTemp else { giveBack("the curve's sensor cannot be read"); return }
-                var c = controllers[f.id] ?? CurveController(); c.hysteresis = hysteresis; c.rampDown = rampDown
+                var c = controllers[f.id] ?? CurveController(); c.hysteresis = hysteresis; c.rampDown = rampDown; c.rampUp = rampUp
                 target = c.update(temp: t, curve: curve, limits: l, dt: dt, current: f.rpm); controllers[f.id] = c
             }
             let rpm = target.rounded(); targets[f.id] = rpm
@@ -253,13 +264,17 @@ struct FanView: View {
                 }
             }
         }
-        if !f.temperatures.isEmpty {
+        if f.showTemperatures, !f.temperatures.isEmpty {
             SettingsGroup("Temperatures", footer: "Averages of several undocumented sensors. “Hottest chip” is the highest single processor or graphics sensor; fan control and its safety limit use it.") {
                 ForEach(f.temperatures, id: \.0) { t in SettingsRow(t.0) { Text("\(Int(t.1.rounded())) °C").monospacedDigit() } }
                 if let h = f.hottest { SettingsRow("Hottest chip") { Text("\(Int(h.rounded())) °C").monospacedDigit() } }
             }
         }
         if f.isRunning { FanControlView(f: f) }
+        SettingsGroup("Display", footer: "Reading less often costs a little less energy. While BIG QoL controls the fans it reads every second regardless.") {
+            SettingsRow("Show temperatures") { Toggle("Show temperatures", isOn: $f.showTemperatures).toggleStyle(.switch) }
+            SliderRow("Read sensors every", value: Binding(get: { f.readInterval }, set: { f.setReadInterval($0.rounded()) }), in: 1...30) { "\(Int($0)) s" }
+        }
     }
 }
 
@@ -283,6 +298,7 @@ struct FanControlView: View {
         if f.mode == .curve || f.mode == .automatic && f.helper != .notBundled { curveEditor }
         SettingsGroup("Safety", footer: "Above this the fans go back to automatic and stay there until you choose a mode again. The helper also does this by itself at \(Int(FanHelper.hardLimit)) °C, and when it hears nothing from the app for \(Int(FanHelper.watchdog)) seconds.") {
             SliderRow("Give back to macOS at", value: bind(f, \.safetyLimit), in: 70...98, format: { "\(Int($0)) °C" })
+            SettingsRow("Resume a curve when the app starts", detail: "Off: the fans always start in Automatic, and you choose Curve again yourself. A fixed speed is never resumed.") { Toggle("Resume a curve when the app starts", isOn: bind(f, \.resumeCurve)).toggleStyle(.switch) }
         }
     }
     @ViewBuilder var helperRow: some View {
@@ -295,8 +311,9 @@ struct FanControlView: View {
     }
     var manual: some View {
         SettingsGroup("Fixed speed", footer: "Each fan stays between its own minimum and maximum, as the hardware reports them. A fixed speed is not resumed after a restart of the app.") {
+            SettingsRow("Slider steps") { Picker("Slider steps", selection: bind(f, \.rpmStep)) { ForEach([10.0, 50, 100, 250, 500], id: \.self) { Text("\(Int($0)) rpm").tag($0) } }.fixedSize() }
             ForEach(f.fans) { n in
-                SliderRow("Fan \(n.id + 1)", value: Binding(get: { f.manualRPM.indices.contains(n.id) ? max(n.min, min(n.max, f.manualRPM[n.id])) : n.min }, set: { f.setManual(n.id, ($0 / 50).rounded() * 50) }), in: n.min...max(n.min + 1, n.max), format: { "\(Int($0))" })
+                SliderRow("Fan \(n.id + 1)", value: Binding(get: { f.manualRPM.indices.contains(n.id) ? max(n.min, min(n.max, f.manualRPM[n.id])) : n.min }, set: { f.setManual(n.id, FanMonitor.snap($0, step: f.rpmStep)) }), in: n.min...max(n.min + 1, n.max), format: { "\(Int($0))" })
             }
         }
     }
@@ -318,6 +335,7 @@ struct FanControlView: View {
             }
             SliderRow("Hysteresis", value: bind(f, \.hysteresis), in: 0...10, format: { "\(Int($0)) °C" })
             SliderRow("Slow down by at most", value: bind(f, \.rampDown), in: 50...1000, format: { "\(Int($0))/s" })
+            SliderRow("Speed up by at most", value: Binding(get: { f.rampUp }, set: { f.rampUp = ($0 / 50).rounded() * 50 }), in: 100...3000, format: { "\(Int($0))/s" })
         }
     }
 }

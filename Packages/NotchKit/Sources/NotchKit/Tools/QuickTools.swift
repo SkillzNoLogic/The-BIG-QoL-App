@@ -6,10 +6,16 @@ import QoLCore
 
 @MainActor
 final class QuickNoteFeature: Feature {
+    /// Reset to defaults keeps these. Which note is open.
+    override var keysKeptOnReset: Set<String> { ["quick-note.current"] }
     static let count = 3
     @Published var notes: [String] { didSet { if notes != oldValue { scheduleSave() } } }
     @Setting("quick-note.current") var current = 0
     @Setting("quick-note.size") var size = 13.0
+    @Setting("quick-note.font") var font = FontDesign.standard
+    @Setting("quick-note.tileLines") var tileLines = 5
+    @Setting("quick-note.wordCount") var wordCount = true
+    @Setting("quick-note.tileClick") var tileClick = NoteClick.open
     private(set) var cleared: (Int, String)?
     let folder: URL
     private var pending: DispatchWorkItem?
@@ -38,31 +44,58 @@ final class QuickNoteFeature: Feature {
     func copy() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(notes[index], forType: .string); Toast.show("Note copied", icon: "doc.on.doc") }
     override var commands: [QoLCommand] { [QoLCommand(id: "quick-note.show", title: "Open Quick Note", icon: "note.text", keywords: ["scratchpad"]) { NotchFeature.show(tab: "quick-note.page") }] }
     override var notchWidgets: [NotchWidget] { [NotchWidget(id: "quick-note.tile", title: "Note", icon: "note.text", size: .small) { NoteTile(f: self) }, NotchWidget(id: "quick-note.page", title: "Note", icon: "note.text", size: .page) { NotePage(f: self) }] }
-    override var settingsView: AnyView? { AnyView(Observing(self) { f in SettingsGroup("Quick note") { SliderRow("Text size", value: bind(f, \.size), in: 10...22) { "\(Int($0)) pt" }; SettingsRow("Files") { Button("Show in Finder") { f.save(); NSWorkspace.shared.open(f.folder) } } } }) }
+    override var settingsView: AnyView? { AnyView(NoteSettings(f: self)) }
+    func tileClicked() { tileClick == .copy && !notes[index].isEmpty ? copy() : NotchFeature.show(tab: "quick-note.page") }
     static let colors = [Ink.yellow, Ink.pink, Ink.teal]
 }
+enum NoteClick: String, Codable, CaseIterable, Identifiable {
+    case open, copy
+    var id: String { rawValue }
+    var title: String { self == .open ? "Opens the note" : "Copies the note" }
+}
+
+private struct NoteSettings: View {
+    @ObservedObject var f: QuickNoteFeature
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Appearance") {
+                SliderRow("Text size", value: $f.size, in: 10...22) { "\(Int($0)) pt" }
+                ChoiceRow("Font", FontDesign.allCases, selection: $f.font) { $0.title }
+                StepperRow("Lines on the Home widget", value: $f.tileLines, in: 2...7)
+                SwitchRow("Word count", isOn: $f.wordCount)
+            }
+            SettingsGroup("Behaviour") {
+                ChoiceRow("Clicking the Home widget", NoteClick.allCases, selection: $f.tileClick) { $0.title }
+            }
+            SettingsGroup("Files", footer: "Each note is a plain text file you can open in any editor.") {
+                SettingsRow("Files") { Button("Show in Finder") { f.save(); NSWorkspace.shared.open(f.folder) } }
+            }
+        }
+    }
+}
+
 struct NoteTile: View {
     @ObservedObject var f: QuickNoteFeature
     var body: some View {
-        Button { NotchFeature.show(tab: "quick-note.page") } label: {
+        Button { f.tileClicked() } label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 5) { Image(systemName: "note.text").font(.system(size: 11, weight: .semibold)).foregroundStyle(QuickNoteFeature.colors[f.index]); Text("Note").notchTitle() }
-                Text(f.notes[f.index].isEmpty ? "Click to write" : f.notes[f.index]).font(.system(size: 11.5)).foregroundStyle(f.notes[f.index].isEmpty ? Ink.tertiary : Color.white.opacity(0.8)).lineLimit(5).multilineTextAlignment(.leading).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                Text(f.notes[f.index].isEmpty ? "Click to write" : f.notes[f.index]).font(.system(size: 11.5, design: f.font.design)).foregroundStyle(f.notes[f.index].isEmpty ? Ink.tertiary : Color.white.opacity(0.8)).lineLimit(f.tileLines.clamped(2...7)).multilineTextAlignment(.leading).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }.contentShape(.rect)
-        }.buttonStyle(.plain).accessibilityLabel("Open note")
+        }.buttonStyle(.plain).accessibilityLabel(f.tileClick == .copy ? "Copy note" : "Open note")
     }
 }
 struct NotePage: View {
     @ObservedObject var f: QuickNoteFeature
     var body: some View {
         VStack(spacing: 8) {
-            NotchTextEditor(text: $f.notes[f.index], prompt: "Write something down", size: f.size).id(f.index)
+            NotchTextEditor(text: $f.notes[f.index], prompt: "Write something down", size: f.size, design: f.font.design).id(f.index)
             HStack(spacing: 8) {
                 ForEach(0..<QuickNoteFeature.count, id: \.self) { i in
                     Button { f.current = i } label: { Circle().fill(QuickNoteFeature.colors[i].opacity(f.index == i ? 1 : 0.35)).frame(width: 13, height: 13).overlay(Circle().strokeBorder(.white, lineWidth: f.index == i ? 1.5 : 0).padding(-3)).frame(width: 22, height: 22).contentShape(.rect) }.buttonStyle(PressStyle()).accessibilityLabel("Note \(i + 1)").accessibilityAddTraits(f.index == i ? .isSelected : [])
                 }
                 Spacer()
-                Text("\(f.notes[f.index].split(whereSeparator: \.isWhitespace).count) words").notchCaption()
+                if f.wordCount { Text("\(f.notes[f.index].split(whereSeparator: \.isWhitespace).count) words").notchCaption() }
                 if f.cleared != nil { Button("Undo clear") { f.undo() }.buttonStyle(PillButtonStyle(tint: Ink.yellow)) }
                 GlyphButton("doc.on.doc", "Copy note") { f.copy() }
                 GlyphButton("trash", "Clear note", tint: Ink.red) { f.clear() }
@@ -86,14 +119,23 @@ struct LaunchItem: Codable, Equatable, Identifiable { var id = UUID(); var targe
 }
 @MainActor
 final class QuickLaunchFeature: Feature {
+    /// Reset to defaults keeps these. The tiles and folders.
+    override var keysKeptOnReset: Set<String> { ["quick-launch.items", "quick-launch.folders"] }
     @Setting("quick-launch.items") var items: [LaunchItem] = []
     /// Items stacked into folders, by `LaunchItem.id`.
     @Setting("quick-launch.folders") var folders = Folders()
+    @Setting("quick-launch.columns") var columns = 6
+    @Setting("quick-launch.iconSize") var iconSize = LaunchIconSize.medium
+    @Setting("quick-launch.titles") var titles = false
+    @Setting("quick-launch.closeAfter") var closeAfter = true
+    /// Tiles that fit on the widget: two rows, or one with names under the icons.
+    static func capacity(columns: Int, titles: Bool) -> Int { columns.clamped(3...8) * (titles ? 1 : 2) }
     init() { super.init(FeatureInfo(id: "quick-launch", title: "Quick Launch", summary: "Your favourite apps, files and links as tiles in the notch.", icon: "square.grid.3x2", category: .notch, keywords: ["apps", "shortcuts", "launcher"])) }
     func open(_ i: LaunchItem) {
         guard let u = i.url else { return }
         if u.isFileURL, !FileManager.default.fileExists(atPath: u.path) { Toast.show("\(i.title) is no longer there", icon: "questionmark.folder"); return }
-        NSWorkspace.shared.open(u); NotchFeature.current?.activeController?.send(.close)
+        NSWorkspace.shared.open(u)
+        if closeAfter { NotchFeature.current?.activeController?.send(.close) }
     }
     func pick() {
         let p = NSOpenPanel(); p.allowsMultipleSelection = true; p.canChooseDirectories = true; p.directoryURL = URL(fileURLWithPath: "/Applications"); p.prompt = "Add"; NSApp.activate()
@@ -111,11 +153,26 @@ final class QuickLaunchFeature: Feature {
     override var notchWidgets: [NotchWidget] { [NotchWidget(id: "quick-launch.tile", title: "Quick Launch", icon: "square.grid.3x2", size: .medium) { LaunchTile(f: self) }] }
     override var settingsView: AnyView? { AnyView(LaunchSettings(f: self)) }
 }
+enum LaunchIconSize: String, Codable, CaseIterable, Identifiable {
+    case small, medium, large
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+    var side: CGFloat { switch self { case .small: 30; case .medium: 38; case .large: 44 } }
+}
+
 private struct LaunchSettings: View {
     @ObservedObject var f: QuickLaunchFeature
     @State private var link = ""
     var body: some View {
-        SettingsGroup("Tiles", footer: "The notch shows the first twelve; a folder counts as one and opens on click.") {
+        SettingsGroup("Appearance") {
+            ChoiceRow("Icons", LaunchIconSize.allCases, selection: $f.iconSize) { $0.title }
+            StepperRow("Icons in a row", value: $f.columns, in: 4...8)
+            SwitchRow("Names under the icons", detail: "Shows one row instead of two.", isOn: $f.titles)
+        }
+        SettingsGroup("Behaviour") {
+            SwitchRow("Close the notch after opening something", isOn: $f.closeAfter)
+        }
+        SettingsGroup("Tiles", footer: "The notch shows the first \(QuickLaunchFeature.capacity(columns: f.columns, titles: f.titles)); a folder counts as one and opens on click.") {
             ForEach($f.items) { $i in
                 HStack {
                     LaunchIcon(item: i, size: 20); TextField("Title", text: $i.title).textFieldStyle(.plain)
@@ -170,14 +227,17 @@ struct LaunchTile: View {
                         .buttonStyle(PressStyle()).accessibilityLabel("Close folder")
                     Text(folder.title).font(.system(size: 11.5, weight: .semibold)).lineLimit(1); Spacer()
                 }
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 6), spacing: 8) {
-                    ForEach(m.prefix(12)) { i in icon(i, 32) }
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: f.columns.clamped(4...8)), spacing: 8) {
+                    ForEach(m.prefix(QuickLaunchFeature.capacity(columns: f.columns, titles: false))) { i in icon(i, f.iconSize.side - 6) }
                 }
             }.frame(maxHeight: .infinity)
         } else {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 6), spacing: 10) {
-                ForEach(f.entries.prefix(12), id: \.self) { id in
-                    if Folders.isFolder(id), let folder = f.folders.folder(id) { folderIcon(folder) } else if let i = f.item(id) { icon(i, 38) }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: f.columns.clamped(4...8)), spacing: 10) {
+                ForEach(f.entries.prefix(QuickLaunchFeature.capacity(columns: f.columns, titles: f.titles)), id: \.self) { id in
+                    VStack(spacing: 3) {
+                        if Folders.isFolder(id), let folder = f.folders.folder(id) { folderIcon(folder) } else if let i = f.item(id) { icon(i, f.iconSize.side) }
+                        if f.titles { Text(Folders.isFolder(id) ? f.folders.folder(id)?.title ?? "" : f.item(id)?.title ?? "").font(.system(size: 9.5, weight: .medium)).foregroundStyle(Ink.secondary).lineLimit(1) }
+                    }
                 }
             }.frame(maxHeight: .infinity)
         }
@@ -188,9 +248,9 @@ struct LaunchTile: View {
     private func folderIcon(_ folder: Folder) -> some View {
         let m = f.members(folder.id)
         return Button { withAnimation(Motion.content) { open = folder.id } } label: {
-            LazyVGrid(columns: [GridItem(.fixed(15), spacing: 2), GridItem(.fixed(15), spacing: 2)], spacing: 2) {
-                ForEach(m.prefix(4)) { LaunchIcon(item: $0, size: 15) }
-            }.frame(width: 38, height: 38).background(.white.opacity(0.14), in: .rect(cornerRadius: 9, style: .continuous))
+            LazyVGrid(columns: [GridItem(.fixed((f.iconSize.side - 8) / 2), spacing: 2), GridItem(.fixed((f.iconSize.side - 8) / 2), spacing: 2)], spacing: 2) {
+                ForEach(m.prefix(4)) { LaunchIcon(item: $0, size: (f.iconSize.side - 8) / 2) }
+            }.frame(width: f.iconSize.side, height: f.iconSize.side).background(.white.opacity(0.14), in: .rect(cornerRadius: 9, style: .continuous))
         }.buttonStyle(PressStyle()).help(folder.title).accessibilityLabel("Folder \(folder.title), \(m.count) items")
     }
 }
@@ -199,6 +259,8 @@ struct LaunchTile: View {
 
 @MainActor
 final class QuickTogglesFeature: Feature {
+    /// Reset to defaults keeps these. The record of Finder settings for Revert must survive, and the chosen commands are a list of the user's own.
+    override var keysKeptOnReset: Set<String> { ["quick-toggles.original", "quick-toggles.commands"] }
     enum Toggle: String, CaseIterable, Identifiable, Codable {
         case dark, desktop, hiddenFiles, focus
         var id: String { rawValue }
@@ -211,6 +273,12 @@ final class QuickTogglesFeature: Feature {
     @Setting("quick-toggles.shortcut") var focusShortcut = ""
     /// Commands of other features shown as extra tiles.
     @Setting("quick-toggles.commands") var extra = ["stay-awake.toggle"]
+    @Setting("quick-toggles.labels") var labels = true
+    @Setting("quick-toggles.columns") var columns = 4
+    @Setting("quick-toggles.onColor") var onColor = Accent.automatic
+    /// Buttons in the order the user put them, those not shown left out.
+    var orderedButtons: [Toggle] { shown.filter(available) }
+    func moveUp(_ t: Toggle) { if let i = shown.firstIndex(of: t), i > 0 { shown.swapAt(i, i - 1) } }
     @Published private(set) var on: [Toggle: Bool] = [:]
     @Published private(set) var shortcuts: [String] = []
     /// Finder settings as they were before the first change, for Revert. nil value = was not set.
@@ -285,9 +353,19 @@ private struct TogglesSettings: View {
     @ObservedObject var f: QuickTogglesFeature
     @ObservedObject private var reg = FeatureRegistry.shared
     var body: some View {
-        SettingsGroup("Buttons") {
-            ForEach(QuickTogglesFeature.Toggle.allCases) { t in
-                SettingsRow(t.title) { Toggle("", isOn: Binding(get: { f.shown.contains(t) }, set: { v in if v { f.shown = QuickTogglesFeature.Toggle.allCases.filter { f.shown.contains($0) || $0 == t } } else { f.shown.removeAll { $0 == t } } })).toggleStyle(.switch) }
+        SettingsGroup("Appearance") {
+            SwitchRow("Names under the buttons", isOn: $f.labels)
+            StepperRow("Buttons in a row", value: $f.columns, in: 3...6)
+            AccentRow("Colour when on", selection: $f.onColor, automatic: .white, automaticHelp: "White")
+        }
+        SettingsGroup("Buttons", footer: "The arrow moves a button earlier on the widget.") {
+            ForEach(f.shown + QuickTogglesFeature.Toggle.allCases.filter { !f.shown.contains($0) }) { t in
+                SettingsRow(t.title) {
+                    HStack {
+                        if f.shown.first != t, f.shown.contains(t) { Button { f.moveUp(t) } label: { Image(systemName: "chevron.up") }.buttonStyle(.borderless).accessibilityLabel("Move \(t.title) earlier") }
+                        Toggle("", isOn: Binding(get: { f.shown.contains(t) }, set: { v in if v { f.shown.append(t) } else { f.shown.removeAll { $0 == t } } })).toggleStyle(.switch)
+                    }
+                }
             }
             SettingsRow("Shortcut for Do Not Disturb", detail: "Make one in Shortcuts with the action “Set Focus”.") {
                 Picker("Shortcut", selection: $f.focusShortcut) { Text("None").tag(""); ForEach(Array(Set(f.shortcuts + (f.focusShortcut.isEmpty ? [] : [f.focusShortcut]))).sorted(), id: \.self) { Text($0).tag($0) } }.fixedSize()
@@ -305,20 +383,20 @@ private struct TogglesSettings: View {
 struct TogglesTile: View {
     @ObservedObject var f: QuickTogglesFeature
     var body: some View {
-        let t = QuickTogglesFeature.Toggle.allCases.filter(f.available), c = f.extraCommands
+        let t = f.orderedButtons, c = f.extraCommands, cols = f.columns.clamped(3...6)
         if t.isEmpty && c.isEmpty { EmptyHint(icon: "switch.2", title: "Choose buttons in Settings") }
         else {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: cols), spacing: 6) {
                 ForEach(t) { x in cell(x.icon, x.title, x != .focus && f.on[x] == true) { f.flip(x) }.accessibilityAddTraits(f.on[x] == true ? .isSelected : []) }
-                ForEach(c.prefix(8 - t.count)) { x in cell(x.icon, x.title, false) { x.run() } }
+                ForEach(c.prefix(max(0, 2 * cols - t.count))) { x in cell(x.icon, x.title, false) { x.run() } }
             }.frame(maxHeight: .infinity).onAppear { f.refresh() }
         }
     }
     private func cell(_ icon: String, _ title: String, _ on: Bool, _ a: @escaping () -> Void) -> some View {
         Button(action: a) {
             VStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(on ? .black : .white).frame(width: 30, height: 30).background(on ? Color.white : .white.opacity(0.13), in: .circle)
-                Text(title).font(.system(size: 9.5, weight: .medium)).foregroundStyle(Ink.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(on ? .black : .white).frame(width: 30, height: 30).background(on ? f.onColor.color(.white) : .white.opacity(0.13), in: .circle)
+                if f.labels { Text(title).font(.system(size: 9.5, weight: .medium)).foregroundStyle(Ink.secondary).lineLimit(1).minimumScaleFactor(0.8) }
             }.frame(maxWidth: .infinity).contentShape(.rect)
         }.buttonStyle(PressStyle()).help(title).accessibilityLabel(title)
     }

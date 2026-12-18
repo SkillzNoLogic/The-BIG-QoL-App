@@ -80,11 +80,11 @@ enum NaturalDate {
 
 extension Date {
     /// "now", "in 5 min", "in 2 h", "Tue 14:00"
-    func relativeShort(from now: Date = .now) -> String {
+    func relativeShort(from now: Date = .now, clock: ClockFormat = .system) -> String {
         let s = timeIntervalSince(now)
         if s <= 30 { return "now" }
         if s < 3600 { return "in \(Int((s / 60).rounded(.up))) min" }
         if s < 6 * 3600 { let m = Int(s / 60); return m % 60 == 0 ? "in \(m / 60) h" : "in \(m / 60) h \(m % 60) m" }
-        return Calendar.current.isDate(self, inSameDayAs: now) ? formatted(.dateTime.hour().minute()) : formatted(.dateTime.weekday(.abbreviated).hour().minute())
+        return clock.time(self, weekday: !Calendar.current.isDate(self, inSameDayAs: now))
     }
 }

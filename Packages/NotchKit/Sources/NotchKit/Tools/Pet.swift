@@ -5,21 +5,27 @@ import QoLCore
 /// "Pip", a small original pixel creature. Pure state: needs fall over time, mood follows what the Mac is doing.
 struct PetState: Codable, Equatable {
     enum Mood: String { case sleeping, dancing, typing, hot, hungry, sad, happy, idle }
-    struct Signals: Equatable { var idle = 0.0, keysPerMinute = 0.0, cpu = 0.0, music = false }
+    struct Signals: Equatable {
+        var idle = 0.0, keysPerMinute = 0.0, cpu = 0.0, music = false
+        /// Drops what the pet should not react to.
+        func only(music m: Bool, typing: Bool, cpu c: Bool) -> Signals {
+            Signals(idle: idle, keysPerMinute: typing ? keysPerMinute : 0, cpu: c ? cpu : 0, music: m && music)
+        }
+    }
     /// 0...1
     var food = 0.8, joy = 0.8
     var last = Date()
     var born = Date()
 
-    mutating func age(to now: Date) {
+    mutating func age(to now: Date, rate: Double = 1) {
         // At most half a day counts, so a holiday is not a tragedy.
-        let h = min(12, max(0, now.timeIntervalSince(last) / 3600))
+        let h = min(12, max(0, now.timeIntervalSince(last) / 3600)) * max(0, rate)
         food = max(0, food - h * 0.06); joy = max(0, joy - h * 0.05); last = now
     }
     mutating func feed() { food = min(1, food + 0.25); joy = min(1, joy + 0.05) }
     mutating func stroke() { joy = min(1, joy + 0.15) }
-    func mood(_ s: Signals) -> Mood {
-        if s.idle > 240 { return .sleeping }
+    func mood(_ s: Signals, sleepAfter: Double = 240) -> Mood {
+        if s.idle > sleepAfter { return .sleeping }
         if s.music { return .dancing }
         if s.cpu > 0.8 { return .hot }
         if s.keysPerMinute > 60 { return .typing }
@@ -90,10 +96,20 @@ enum CPULoad {
 
 @MainActor
 final class NotchPetFeature: Feature {
+    /// Reset to defaults keeps these. The pet itself and its name.
+    override var keysKeptOnReset: Set<String> { ["notch-pet.state", "notch-pet.name"] }
     @Setting("notch-pet.state") private(set) var pet = PetState()
     @Setting("notch-pet.name") var name = "Pip"
     @Setting("notch-pet.hue") var hue = 0.45
     @Setting("notch-pet.closed") var showClosed = true
+    @Setting("notch-pet.animate") var animate = true
+    @Setting("notch-pet.music") var reactMusic = true
+    @Setting("notch-pet.typing") var reactTyping = true
+    @Setting("notch-pet.cpu") var reactCPU = true
+    /// How fast food and joy run down.
+    @Setting("notch-pet.pace") var pace = PetPace.normal
+    /// Minutes without input before it falls asleep.
+    @Setting("notch-pet.sleepAfter") var sleepAfter = 4.0
     @Published private(set) var mood = PetState.Mood.idle
     @Published private(set) var hearts = 0
     private var timer: Timer?
@@ -106,40 +122,60 @@ final class NotchPetFeature: Feature {
                                limitations: "It counts key presses to notice typing. It never sees which keys."))
     }
     override func start() throws {
-        pet.age(to: .now); keys = Self.keyCount(); cpu = CPULoad.ticks()
+        pet.age(to: .now, rate: pace.rate); keys = Self.keyCount(); cpu = CPULoad.ticks()
         let t = Timer.scheduledTimer(withTimeInterval: step, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
         t.tolerance = 1; timer = t; publish()
     }
-    override func stop() { timer?.invalidate(); timer = nil; pet.age(to: .now); LiveActivities.shared.end("pet") }
+    override func stop() { timer?.invalidate(); timer = nil; pet.age(to: .now, rate: pace.rate); LiveActivities.shared.end("pet") }
+    override func settingsDidReset() { if isRunning { publish() } }
     private static func keyCount() -> UInt32 { CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown) }
     private func tick() {
         let k = Self.keyCount(), typed = k &- keys; keys = k
         var load = 0.0
         if let a = cpu, let b = CPULoad.ticks() { if b.total > a.total, b.busy >= a.busy { load = Double(b.busy - a.busy) / Double(b.total - a.total) }; cpu = b }
         let s = PetState.Signals(idle: CGEventType(rawValue: ~0).map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) } ?? 0, keysPerMinute: typed > 10_000 ? 0 : Double(typed) / step * 60, cpu: load, music: NowPlayingFeature.shared?.media.playing ?? false)
-        if Date().timeIntervalSince(pet.last) > 300 { pet.age(to: .now) }
-        let m = pet.mood(s)
+        if Date().timeIntervalSince(pet.last) > 300 { pet.age(to: .now, rate: pace.rate) }
+        let m = pet.mood(s.only(music: reactMusic, typing: reactTyping, cpu: reactCPU), sleepAfter: sleepAfter.clamped(1...60) * 60)
         if m != mood { mood = m; publish() }
     }
     func publish() {
         guard showClosed else { LiveActivities.shared.end("pet"); return }
-        let m = mood, h = hue
-        LiveActivities.shared.post(LiveActivity(id: "pet", kind: .pet, title: PetState.caption(m, name), leadingWidth: 24, trailingWidth: 24, tab: nil, tint: Color(hue: h, saturation: 0.5, brightness: 1)) { PetView(mood: m, hue: h).frame(width: 22, height: 20) } trailing: { EmptyView() })
+        let m = mood, h = hue, still = !animate
+        LiveActivities.shared.post(LiveActivity(id: "pet", kind: .pet, title: PetState.caption(m, name), leadingWidth: 24, trailingWidth: 24, tab: nil, tint: Color(hue: h, saturation: 0.5, brightness: 1)) { PetView(mood: m, hue: h, still: still).frame(width: 22, height: 20) } trailing: { EmptyView() })
     }
-    func feed() { pet.age(to: .now); pet.feed(); hearts += 1 }
-    func stroke() { pet.age(to: .now); pet.stroke(); hearts += 1 }
+    func feed() { pet.age(to: .now, rate: pace.rate); pet.feed(); hearts += 1 }
+    func stroke() { pet.age(to: .now, rate: pace.rate); pet.stroke(); hearts += 1 }
     func inject(_ m: PetState.Mood) { mood = m }
     override var commands: [QoLCommand] { [QoLCommand(id: "notch-pet.feed", title: "Feed Pet", icon: "carrot") { [weak self] in self?.feed(); Toast.show("\(self?.name ?? "Pet") says thanks", icon: "carrot.fill") }] }
     override var notchWidgets: [NotchWidget] { [NotchWidget(id: "notch-pet.tile", title: "Pet", icon: "pawprint.fill", size: .small) { PetTile(f: self) }] }
     override var settingsView: AnyView? { AnyView(PetSettings(f: self)) }
 }
+enum PetPace: String, Codable, CaseIterable, Identifiable {
+    case slow, normal, fast
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+    var rate: Double { switch self { case .slow: 0.5; case .normal: 1; case .fast: 2 } }
+}
+
 private struct PetSettings: View {
     @ObservedObject var f: NotchPetFeature
     var body: some View {
-        SettingsGroup("Pet", footer: "Together since \(f.pet.born.formatted(date: .long, time: .omitted))") {
-            SettingsRow("Name") { TextField("Name", text: $f.name).textFieldStyle(.roundedBorder).frame(width: 140) }
-            SettingsRow("Colour") { Slider(value: $f.hue, in: 0...1) { Text("Colour") }.frame(width: 180).tint(Color(hue: f.hue, saturation: 0.5, brightness: 1)) }
-            SettingsRow("Show next to the closed notch") { Toggle("", isOn: $f.showClosed).toggleStyle(.switch).onChange(of: f.showClosed) { if f.isRunning { f.publish() } } }
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Pet", footer: "Together since \(f.pet.born.formatted(date: .long, time: .omitted))") {
+                SettingsRow("Name") { TextField("Name", text: $f.name).textFieldStyle(.roundedBorder).frame(width: 140) }
+                SettingsRow("Colour") { Slider(value: $f.hue, in: 0...1) { Text("Colour") }.frame(width: 180).tint(Color(hue: f.hue, saturation: 0.5, brightness: 1)).onChange(of: f.hue) { if f.isRunning { f.publish() } } }
+                SettingsRow("Show next to the closed notch") { Toggle("", isOn: $f.showClosed).toggleStyle(.switch).onChange(of: f.showClosed) { if f.isRunning { f.publish() } } }
+                SwitchRow("Move", detail: "Off keeps it still, which also saves a little energy.", isOn: $f.animate).onChange(of: f.animate) { if f.isRunning { f.publish() } }
+            }
+            SettingsGroup("Reacts to", footer: "Key presses are only counted; the pet never sees which keys.") {
+                SwitchRow("Music playing", isOn: $f.reactMusic)
+                SwitchRow("Typing", isOn: $f.reactTyping)
+                SwitchRow("A busy processor", isOn: $f.reactCPU)
+                SliderRow("Falls asleep after", value: $f.sleepAfter, in: 1...30) { "\(Int($0)) min" }
+            }
+            SettingsGroup("Care") {
+                ChoiceRow("Gets hungry and lonely", PetPace.allCases, selection: $f.pace) { $0.title }
+            }
         }
     }
 }
@@ -148,7 +184,7 @@ struct PetTile: View {
     @State private var heart = false
     var body: some View {
         VStack(spacing: 4) {
-            Button { f.stroke() } label: { PetView(mood: f.mood, hue: f.hue).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(.rect) }.buttonStyle(PressStyle()).help("Stroke \(f.name)").accessibilityLabel("Stroke \(f.name)")
+            Button { f.stroke() } label: { PetView(mood: f.mood, hue: f.hue, still: !f.animate).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(.rect) }.buttonStyle(PressStyle()).help("Stroke \(f.name)").accessibilityLabel("Stroke \(f.name)")
                 .overlay(alignment: .top) { Image(systemName: "heart.fill").font(.system(size: 13)).foregroundStyle(Ink.pink).opacity(heart ? 1 : 0).offset(y: heart ? -6 : 10) }
             HStack(spacing: 7) {
                 VStack(spacing: 3) { need("carrot.fill", f.pet.food, Ink.orange, "Food"); need("heart.fill", f.pet.joy, Ink.pink, "Joy") }

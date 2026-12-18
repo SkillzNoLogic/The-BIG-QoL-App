@@ -32,6 +32,8 @@ enum BrowserTab {
 }
 
 @MainActor final class FocusFeature: Feature {
+    /// Focus history, not an option: kept when the options are reset.
+    override var keysKeptOnReset: Set<String> { ["focus-session.log"] }
     @Setting("focus-session.minutes") var minutes = 25.0
     @Setting("focus-session.rest") var restMinutes = 5.0
     @Setting("focus-session.rounds") var rounds = 1.0
@@ -39,6 +41,11 @@ enum BrowserTab {
     @Setting("focus-session.sites") var sites: [String] = []
     @Setting("focus-session.quit") var quit = false
     @Setting("focus-session.log") var log: [String: Double] = [:]
+    @Setting("focus-session.notify") var notify = true
+    @Setting("focus-session.sound") var sound = ""
+    @Setting("focus-session.dailyGoal") var dailyGoal = 0.0
+    @Setting("focus-session.confirmEnd") var confirmEnd = false
+    static let sounds = ["Glass", "Ping", "Hero", "Submarine", "Purr", "Tink"]
     @Published private(set) var plan: FocusPlan?
     @Published private(set) var now = Date()
     private var timer: Timer?, observer: NSObjectProtocol?, checking = false, siteError = false
@@ -66,13 +73,24 @@ enum BrowserTab {
         if s.phase != lastPhase {
             if lastPhase == .focus { log[Dates.dayKey(now), default: 0] += p.focus / 60 }
             lastPhase = s.phase
-            switch s.phase { case .rest: Toast.show("Time for a break", icon: "cup.and.saucer"); case .focus: Toast.show("Back to focus", icon: "timer"); case .done: Toast.show("Focus session finished", icon: "checkmark.circle"); end(); return }
+            if !sound.isEmpty { NSSound(named: sound)?.play() }
+            switch s.phase { case .rest: say("Time for a break", "cup.and.saucer"); case .focus: say("Back to focus", "timer"); case .done: say("Focus session finished", "checkmark.circle"); end(); return }
         }
         if Int(now.timeIntervalSince(p.start)) % 3 == 0, blocking, !sites.isEmpty, let a = NSWorkspace.shared.frontmostApplication { checkSite(a) }
     }
+    private func say(_ s: String, _ icon: String) { if notify { Toast.show(s, icon: icon) } }
+    /// Minutes focused today, against the goal (0 = no goal).
+    var todayMinutes: Double { log[Dates.dayKey(Date())] ?? 0 }
+    static func goalText(_ done: Double, goal: Double) -> String { goal > 0 ? "Today \(Int(done)) of \(Int(goal)) min" : "Today \(Int(done)) min" }
+    /// Ending early asks first when the user wants that.
+    func requestEnd() -> Bool {
+        guard isActive else { return true }
+        if confirmEnd, !confirm("End the focus session?", "The time so far is not counted.", button: "End", destructive: false) { return false }
+        end(); return true
+    }
     private func check(_ a: NSRunningApplication) {
         guard blocking, let id = a.bundleIdentifier else { return }
-        if apps.contains(id) { _ = quit ? a.terminate() : a.hide(); Toast.show("\(a.localizedName ?? "This app") is off during focus", icon: "timer") } else { checkSite(a) }
+        if apps.contains(id) { _ = quit ? a.terminate() : a.hide(); say("\(a.localizedName ?? "This app") is off during focus", "timer") } else { checkSite(a) }
     }
     private func checkSite(_ a: NSRunningApplication) {
         guard !checking, !siteError, !sites.isEmpty, let id = a.bundleIdentifier, let s = BrowserTab.script(id) else { return }
@@ -81,11 +99,11 @@ enum BrowserTab {
             defer { checking = false }
             let r = await Shell.appleScript(s, timeout: 60)
             if r.stderr.contains("-1743") { siteError = true; Toast.show("To block websites, allow control of the browser in Privacy & Security → Automation", icon: "exclamationmark.triangle"); return }
-            if r.ok, blocking, FocusPlan.blocked(r.stdout.trimmed, sites) { a.hide(); Toast.show("This website is off during focus", icon: "timer") }
+            if r.ok, blocking, FocusPlan.blocked(r.stdout.trimmed, sites) { a.hide(); say("This website is off during focus", "timer") }
         }
     }
     override var commands: [QoLCommand] {
-        [QoLCommand(id: "focus-session.toggle", title: "Start or End Focus Session", icon: "timer", keywords: ["pomodoro"]) { [weak self] in guard let self else { return }; if self.isActive { self.end(); Toast.show("Focus session ended", icon: "timer") } else { self.begin(); Toast.show("Focus for \(Int(self.minutes)) minutes", icon: "timer") } },
+        [QoLCommand(id: "focus-session.toggle", title: "Start or End Focus Session", icon: "timer", keywords: ["pomodoro"]) { [weak self] in guard let self else { return }; if self.isActive { if self.requestEnd() { self.say("Focus session ended", "timer") } } else { self.begin(); self.say("Focus for \(Int(self.minutes)) minutes", "timer") } },
          QoLCommand(id: "focus-session.pause", title: "Pause or Resume Focus Session", icon: "pause.circle") { [weak self] in self?.togglePause() }]
     }
     override var notchWidgets: [NotchWidget] { [NotchWidget(id: "focus-session.timer", title: "Focus", icon: "timer", size: .small) { FocusWidget(f: self) }] }
@@ -99,11 +117,11 @@ struct FocusWidget: View {
                 let s = p.state(f.now)
                 Text(FocusPlan.clock(s.left)).font(.title2.monospacedDigit().weight(.semibold))
                 Text(p.pausedAt != nil ? "Paused" : s.phase == .rest ? "Break" : p.rounds > 1 ? "Round \(s.round) of \(p.rounds)" : "Focus").font(.caption).foregroundStyle(.secondary)
-                HStack { Button { f.togglePause() } label: { Image(systemName: p.pausedAt == nil ? "pause.fill" : "play.fill") }.accessibilityLabel("Pause or resume"); Button { f.end() } label: { Image(systemName: "stop.fill") }.accessibilityLabel("End") }
+                HStack { Button { f.togglePause() } label: { Image(systemName: p.pausedAt == nil ? "pause.fill" : "play.fill") }.accessibilityLabel("Pause or resume"); Button { _ = f.requestEnd() } label: { Image(systemName: "stop.fill") }.accessibilityLabel("End") }
             } else {
                 Text("\(Int(f.minutes)) min").font(.title2.weight(.semibold))
                 Button("Start") { f.begin() }
-                Text("Today \(Int(f.log[Dates.dayKey(Date())] ?? 0)) min").font(.caption).foregroundStyle(.secondary)
+                Text(FocusFeature.goalText(f.todayMinutes, goal: f.dailyGoal)).font(.caption).foregroundStyle(f.dailyGoal > 0 && f.todayMinutes >= f.dailyGoal ? .green : .secondary)
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -126,7 +144,13 @@ struct FocusSettings: View {
         VStack(alignment: .leading, spacing: 18) {
             SettingsGroup("Session") {
                 SliderRow("Focus", value: $f.minutes, in: 5...120) { "\(Int($0)) min" }; SliderRow("Break", value: $f.restMinutes, in: 0...30) { "\(Int($0)) min" }; SliderRow("Rounds", value: $f.rounds, in: 1...8) { "\(Int($0))" }
-                HStack { Button(f.isActive ? "End Session" : "Start Session") { f.isActive ? f.end() : f.begin() }.disabled(!f.isRunning); if let p = f.plan { Text(FocusPlan.clock(p.state(f.now).left)).monospacedDigit() } }
+                HStack { Button(f.isActive ? "End Session" : "Start Session") { if f.isActive { _ = f.requestEnd() } else { f.begin() } }.disabled(!f.isRunning); if let p = f.plan { Text(FocusPlan.clock(p.state(f.now).left)).monospacedDigit() } }
+            }
+            SettingsGroup("Goal and alerts") {
+                SliderRow("Daily goal", value: $f.dailyGoal, in: 0...480) { $0 < 1 ? "None" : "\(Int($0)) min" }
+                Toggle("Show messages (breaks, blocked apps)", isOn: $f.notify)
+                SettingsRow("Sound when a phase changes") { Picker("", selection: $f.sound) { Text("None").tag(""); ForEach(FocusFeature.sounds, id: \.self) { Text($0).tag($0) } }.frame(width: 120).onChange(of: f.sound) { if !f.sound.isEmpty { NSSound(named: f.sound)?.play() } } }
+                Toggle("Ask before ending a session early", isOn: $f.confirmEnd)
             }
             SettingsGroup("Distracting apps") { AppListEditor(ids: $f.apps); Toggle("Quit these apps instead of hiding them", isOn: $f.quit) }
             SettingsGroup("Distracting websites") {
@@ -153,12 +177,43 @@ struct Habit: Codable, Identifiable, Equatable {
     }
 }
 @MainActor final class HabitsFeature: Feature {
+    @Setting("habit-tracker.widgetDays") var widgetDays = 7
+    @Setting("habit-tracker.historyDays") var historyDays = 14
+    @Setting("habit-tracker.showStreak") var showStreak = true
+    @Setting("habit-tracker.confirmDelete") var confirmDelete = true
+    @Setting("habit-tracker.remind") var remind = false { didSet { syncReminder(active: isRunning) } }
+    /// Minutes after midnight.
+    @Setting("habit-tracker.remindAt") var remindAt = 1200.0
     @Published var habits: [Habit] { didSet { store.save(habits) } }
     private let store = JSONStore<[Habit]>("habits.json")
+    private var timer: Timer?, reminded: String?
     init() { habits = store.load() ?? []; super.init(FeatureInfo(id: "habit-tracker", title: "Habits", summary: "Tick off daily habits and keep your streak.", icon: "flame", category: .productivity, keywords: ["streak", "daily", "goal"])) }
-    override func stop() { store.flush(habits) }
+    override func start() throws { syncReminder(active: true) }
+    override func stop() { timer?.invalidate(); timer = nil; store.flush(habits) }
+    private func syncReminder(active: Bool) {
+        timer?.invalidate(); timer = nil
+        guard remind, active, !Settings.isTesting else { return }
+        let t = Timer(timeInterval: 60, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.checkReminder() } }
+        t.tolerance = 10; RunLoop.main.add(t, forMode: .common); timer = t
+    }
+    /// Habits planned for today and not yet ticked.
+    func open(on d: Date = Date(), _ cal: Calendar = .current) -> [Habit] {
+        let k = Dates.dayKey(d, cal), wd = cal.component(.weekday, from: d)
+        return habits.filter { $0.weekdays.contains(wd) && !$0.days.contains(k) }
+    }
+    static func reminderDue(at now: Date, minutes: Double, lastDay: String?, _ cal: Calendar = .current) -> Bool {
+        let c = cal.dateComponents([.hour, .minute], from: now), m = Double((c.hour ?? 0) * 60 + (c.minute ?? 0))
+        return m >= minutes && lastDay != Dates.dayKey(now, cal)
+    }
+    private func checkReminder(now: Date = Date()) {
+        guard Self.reminderDue(at: now, minutes: remindAt, lastDay: reminded) else { return }
+        reminded = Dates.dayKey(now)
+        let o = open(on: now)
+        if !o.isEmpty { Toast.show("Still open today: \(o.map(\.name).joined(separator: ", "))", icon: "flame") }
+    }
+    func delete(_ h: Habit) { if !confirmDelete || confirm("Delete “\(h.name)”?", "Its history is deleted too.", button: "Delete") { habits.removeAll { $0.id == h.id } } }
     func toggle(_ h: Habit, _ day: String = Dates.dayKey(Date())) { if let i = habits.firstIndex(where: { $0.id == h.id }) { if habits[i].days.remove(day) == nil { habits[i].days.insert(day) } } }
-    override var notchWidgets: [NotchWidget] { [NotchWidget(id: "habit-tracker.today", title: "Habits", icon: "flame", size: .medium) { HabitsView(f: self, days: 7).padding(6) }] }
+    override var notchWidgets: [NotchWidget] { [NotchWidget(id: "habit-tracker.today", title: "Habits", icon: "flame", size: .medium) { HabitsView(f: self, days: self.widgetDays.clamped(to: 3...7)).padding(6) }] }
     override var settingsView: AnyView? { AnyView(HabitsSettings(f: self)) }
 }
 struct HabitsView: View {
@@ -171,7 +226,7 @@ struct HabitsView: View {
                 Text(h.name).lineLimit(1); Spacer(minLength: 4)
                 ForEach(keys, id: \.self) { d in let k = Dates.dayKey(d), on = h.days.contains(k), due = h.weekdays.contains(Calendar.current.component(.weekday, from: d))
                     Button { f.toggle(h, k) } label: { Image(systemName: on ? "checkmark.circle.fill" : due ? "circle" : "circle.dotted").foregroundStyle(on ? .green : .secondary.opacity(d == today ? 1 : 0.5)) }.buttonStyle(.plain).help(d.formatted(date: .abbreviated, time: .omitted)).accessibilityLabel("\(h.name), \(d.formatted(date: .abbreviated, time: .omitted)), \(on ? "done" : "open")") }
-                Text("\(h.streak())").font(.caption.monospacedDigit()).frame(width: 26, alignment: .trailing); Image(systemName: "flame.fill").font(.caption2).foregroundStyle(h.streak() > 0 ? .orange : .secondary).accessibilityHidden(true)
+                if f.showStreak { Text("\(h.streak())").font(.caption.monospacedDigit()).frame(width: 26, alignment: .trailing); Image(systemName: "flame.fill").font(.caption2).foregroundStyle(h.streak() > 0 ? .orange : .secondary).accessibilityHidden(true) }
             }.font(.caption) } } }
         }
     }
@@ -184,10 +239,20 @@ struct HabitsSettings: View {
             SettingsGroup("Habits") {
                 ForEach($f.habits) { $h in HStack { TextField("Name", text: $h.name).textFieldStyle(.roundedBorder)
                     ForEach(1...7, id: \.self) { d in let on = h.weekdays.contains(d); Button(Calendar.current.veryShortWeekdaySymbols[d - 1]) { if on { h.weekdays.remove(d) } else { h.weekdays.insert(d) } }.buttonStyle(.plain).frame(width: 20, height: 20).background(on ? Color.accentColor : .clear, in: .circle).foregroundStyle(on ? .white : .secondary).accessibilityLabel(Calendar.current.weekdaySymbols[d - 1]).accessibilityAddTraits(on ? .isSelected : []) }
-                    Button { let id = h.id; if confirm("Delete “\(h.name)”?", "Its history is deleted too.", button: "Delete") { f.habits.removeAll { $0.id == id } } } label: { Image(systemName: "trash") }.buttonStyle(.plain).accessibilityLabel("Delete \(h.name)") } }
+                    Button { f.delete(h) } label: { Image(systemName: "trash") }.buttonStyle(.plain).accessibilityLabel("Delete \(h.name)") } }
                 HStack { TextField("New habit", text: $name).textFieldStyle(.roundedBorder).onSubmit(add); Button("Add", action: add).disabled(name.trimmed.isEmpty) }
             }
-            if !f.habits.isEmpty { SettingsGroup("Last 14 days") { HabitsView(f: f, days: 14) } }
+            if !f.habits.isEmpty { SettingsGroup("Last \(f.historyDays) days") { HabitsView(f: f, days: f.historyDays.clamped(to: 7...21)) } }
+            SettingsGroup("Display") {
+                SettingsRow("Days in the notch") { Stepper("\(f.widgetDays)", value: $f.widgetDays, in: 3...7) }
+                SettingsRow("Days on this page") { Stepper("\(f.historyDays)", value: $f.historyDays, in: 7...21, step: 7) }
+                Toggle("Show streaks", isOn: $f.showStreak)
+                Toggle("Ask before deleting a habit", isOn: $f.confirmDelete)
+            }
+            SettingsGroup("Reminder", footer: "Once a day, a message lists the habits still open. Only while this feature is on.") {
+                Toggle("Remind me", isOn: $f.remind)
+                SettingsRow("At") { DatePicker("", selection: Binding(get: { Calendar.current.startOfDay(for: Date()).addingTimeInterval(f.remindAt * 60) }, set: { let c = Calendar.current.dateComponents([.hour, .minute], from: $0); f.remindAt = Double((c.hour ?? 0) * 60 + (c.minute ?? 0)) }), displayedComponents: .hourAndMinute).frame(width: 100) }.disabled(!f.remind)
+            }
         }
     }
     private func add() { let n = name.trimmed; if !n.isEmpty { f.habits.append(Habit(name: n)); name = "" } }
@@ -215,6 +280,11 @@ struct UsageLog: Codable, Equatable {
     @Setting("time-tracker.idle") var idleMinutes = 3.0
     @Setting("time-tracker.keep") var keepDays = 90.0
     @Setting("time-tracker.excluded") var excluded: [String] = []
+    @Setting("time-tracker.widgetCount") var widgetCount = 4
+    @Setting("time-tracker.period") var period = 1
+    @Setting("time-tracker.dailyLimit") var dailyLimit = 0.0
+    @Setting("time-tracker.showTotal") var showTotal = true
+    private var warned: String?
     @Published private(set) var log = UsageLog()
     private let store = JSONStore<UsageLog>("time-tracker.json")
     private var current: (id: String, name: String)?, since = Date(), observers: [NSObjectProtocol] = [], timer: Timer?, away = false
@@ -238,11 +308,14 @@ struct UsageLog: Codable, Equatable {
         // Up to the limit, quiet time is reading; beyond it, only the part before the pause counts.
         let end = idle > idleMinutes * 60 ? now.addingTimeInterval(-idle) : now
         log.add(c.id, name: c.name, from: since, to: end); store.save(log, delay: 10)
+        let today = Dates.dayKey(now)
+        if Self.overLimit(log, day: today, minutes: dailyLimit), warned != today { warned = today; Toast.show("You have used apps for over \(Dates.duration(dailyLimit * 60)) today", icon: "hourglass") }
     }
+    static func overLimit(_ l: UsageLog, day: String, minutes: Double) -> Bool { minutes > 0 && (l.days[day] ?? [:]).values.reduce(0, +) >= minutes * 60 }
     static func keys(_ n: Int) -> [String] { (0..<n).compactMap { Calendar.current.date(byAdding: .day, value: -$0, to: Date()) }.map { Dates.dayKey($0) } }
     func clear() { if confirm("Delete the usage record?", "All recorded app times are deleted.", button: "Delete") { log = UsageLog(); store.save(log, delay: 0) } }
     func export() { let p = NSSavePanel(); p.nameFieldStringValue = "App usage.csv"; NSApp.activate(); if p.runModal() == .OK, let u = p.url { do { try UsageLog.csv(log).write(to: u, atomically: true, encoding: .utf8) } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") } } }
-    override var notchWidgets: [NotchWidget] { [NotchWidget(id: "time-tracker.today", title: "App Time", icon: "chart.pie", size: .medium) { UsageView(f: self, days: 1, limit: 4).padding(6) }] }
+    override var notchWidgets: [NotchWidget] { [NotchWidget(id: "time-tracker.today", title: "App Time", icon: "chart.pie", size: .medium) { UsageView(f: self, days: 1, limit: self.widgetCount.clamped(to: 1...4)).padding(6) }] }
     override var settingsView: AnyView? { AnyView(TimeSettings(f: self)) }
 }
 struct UsageView: View {
@@ -251,7 +324,7 @@ struct UsageView: View {
         let t = f.log.top(TimeTrackerFeature.keys(days)), sum = t.reduce(0) { $0 + $1.seconds }, top = t.first?.seconds ?? 1
         if t.isEmpty { EmptyState("Nothing recorded yet", "chart.pie") }
         else { VStack(alignment: .leading, spacing: 5) {
-            Text("Total \(Dates.duration(sum))").font(.caption.weight(.semibold))
+            if f.showTotal { Text("Total \(Dates.duration(sum))").font(.caption.weight(.semibold)) }
             ForEach(t.prefix(limit), id: \.id) { r in HStack(spacing: 6) { Text(r.name).lineLimit(1).frame(width: 100, alignment: .leading); GeometryReader { g in RoundedRectangle(cornerRadius: 3).fill(Color.accentColor).frame(width: max(3, g.size.width * r.seconds / top)) }.frame(height: 7); Text(Dates.duration(r.seconds)).foregroundStyle(.secondary).frame(width: 52, alignment: .trailing) }.font(.caption) }
             Spacer(minLength: 0)
         } }
@@ -259,11 +332,15 @@ struct UsageView: View {
 }
 struct TimeSettings: View {
     @ObservedObject var f: TimeTrackerFeature
-    @State private var days = 1
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            SettingsGroup { Picker("Period", selection: $days) { Text("Today").tag(1); Text("7 Days").tag(7); Text("30 Days").tag(30) }.pickerStyle(.segmented).labelsHidden(); UsageView(f: f, days: days, limit: 15).frame(minHeight: 80); HStack { Button("Export…") { f.export() }; Button("Delete Record…") { f.clear() } } }
+            SettingsGroup(footer: "The period chosen here is remembered.") { Picker("Period", selection: $f.period) { Text("Today").tag(1); Text("7 Days").tag(7); Text("30 Days").tag(30) }.pickerStyle(.segmented).labelsHidden(); UsageView(f: f, days: f.period, limit: 15).frame(minHeight: 80); HStack { Button("Export…") { f.export() }; Button("Delete Record…") { f.clear() } } }
             SettingsGroup("Recording") { SliderRow("Stop counting after", value: $f.idleMinutes, in: 1...30) { "\(Int($0)) min" }; SliderRow("Keep", value: $f.keepDays, in: 7...365) { "\(Int($0)) days" } }
+            SettingsGroup("Display and alerts") {
+                SettingsRow("Apps in the notch") { Stepper("\(f.widgetCount)", value: $f.widgetCount, in: 1...4) }
+                Toggle("Show the total time", isOn: $f.showTotal)
+                SliderRow("Message after a day's use of", value: $f.dailyLimit, in: 0...720) { $0 < 1 ? "Off" : Dates.duration($0 * 60) }
+            }
             SettingsGroup("Never record") { AppListEditor(ids: $f.excluded) }
         }
     }

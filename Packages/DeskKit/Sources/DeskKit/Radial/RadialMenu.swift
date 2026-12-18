@@ -9,6 +9,17 @@ final class RadialMenuFeature: Feature {
     @Setting("radial-menu.modifier") var modifier = ModifierChoice.controlOption
     @Setting("radial-menu.mouseIgnored") var mouseIgnored: [String] = []
     @Setting("radial-menu.size") var size = 1.0
+    @Setting("radial-menu.highlight") var highlight = RGBA.accent
+    @Setting("radial-menu.labels") var labels = RadialLabels.automatic
+    @Setting("radial-menu.inner") var innerFraction = 0.3
+    @Setting("radial-menu.shadow") var shadow = true
+    @Setting("radial-menu.opacity") var opacity = 1.0
+    @Setting("radial-menu.centreText") var showCentre = true
+    @Setting("radial-menu.animate") var animate = true
+    @Setting("radial-menu.placement") var placement = RadialPlacement.pointer
+    @Setting("radial-menu.tapTime") var tapTime = RadialHold.tapTime
+    @Setting("radial-menu.scroll") var scrollSelects = true
+    @Setting("radial-menu.sound") var sound = SoundChoice.none
 
     /// The open wheel; nil when closed.
     @Published var nav: RadialNavigator?
@@ -32,7 +43,10 @@ final class RadialMenuFeature: Feature {
 
     static let showID = "radial-menu.show"
     var radius: CGFloat { 118 * CGFloat(size) }
-    var deadZone: CGFloat { radius * 0.3 }
+    var deadZone: CGFloat { radius * CGFloat(innerFraction) }
+    var style: RadialStyle {
+        RadialStyle(highlight: highlight, labels: labels, innerFraction: CGFloat(innerFraction), shadow: shadow, opacity: opacity, showCentre: showCentre)
+    }
 
     init() {
         super.init(FeatureInfo(
@@ -90,7 +104,8 @@ final class RadialMenuFeature: Feature {
                                                .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp,
                                                .scrollWheel], priority: 300) { [weak self] t, e in self?.event(t, e) ?? .pass }
         } catch { nav = nil; Toast.show(error.localizedDescription, icon: "exclamationmark.triangle"); return }
-        show(at: NSEvent.mouseLocation)
+        let at = placement == .screenCentre ? (NSScreen.underMouse?.frame.center ?? NSEvent.mouseLocation) : NSEvent.mouseLocation
+        show(at: at)
     }
 
     private func show(at point: CGPoint) {
@@ -157,6 +172,7 @@ final class RadialMenuFeature: Feature {
             if case .key(_, let flags) = source, !flags.isEmpty, e.flags.intersection(flags) != flags { release() }
             return .pass
         case .scrollWheel:
+            guard scrollSelects else { return .consume }
             let d = e.getIntegerValueField(.scrollWheelEventDeltaAxis1)
             if d != 0 { perform(nav?.handle(d < 0 ? .next : .previous) ?? .nothing) }
             return .consume
@@ -184,7 +200,7 @@ final class RadialMenuFeature: Feature {
     /// Let go of the shortcut or the mouse button that opened the wheel.
     private func release() {
         guard nav != nil, source != .sticky else { return }
-        let outcome = RadialHold.release(heldFor: Date().timeIntervalSince(openedAt), selected: nav?.selected, moved: moved)
+        let outcome = RadialHold.release(heldFor: Date().timeIntervalSince(openedAt), selected: nav?.selected, moved: moved, tapTime: tapTime)
         source = .sticky
         switch outcome {
         case .stayOpen: break
@@ -229,7 +245,7 @@ final class RadialMenuFeature: Feature {
         case .run(let s):
             close()
             // Out of the event tap first: a slow action or a confirmation must not stall input.
-            after(0) { [weak self] in self?.run(s.action, label: s.label) }
+            after(0) { [weak self] in self?.sound.play(); self?.run(s.action, label: s.label) }
         }
     }
 

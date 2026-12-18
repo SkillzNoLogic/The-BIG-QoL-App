@@ -28,6 +28,11 @@ enum ModelAssets {
             return ModelFolder(name: u.lastPathComponent, path: u.path, bytes: DiskScan.isBlocked(u) ? nil : DiskScan.summary(u).bytes, purpose: d.0, isSiriOrAI: d.1)
         }.sorted { ($0.bytes ?? .max, $1.name) > ($1.bytes ?? .max, $0.name) }
     }
+    /// The rows of the breakdown. Unreadable folders always pass the size limit: their size is unknown, not small.
+    static func shown(_ f: [ModelFolder], minBytes: Int64, others: Bool, byName: Bool) -> [ModelFolder] {
+        let l = f.filter { ($0.isSiriOrAI || others) && ($0.bytes ?? .max) > minBytes }
+        return byName ? l.sorted { $0.purpose == $1.purpose ? $0.name < $1.name : $0.purpose.localizedStandardCompare($1.purpose) == .orderedAscending } : l
+    }
     static func total(_ f: [ModelFolder]) -> (known: Int64, hidden: Int) {
         let a = f.filter(\.isSiriOrAI); return (a.reduce(0) { $0 + ($1.bytes ?? 0) }, a.filter { $0.bytes == nil }.count)
     }
@@ -51,11 +56,18 @@ enum RestrictionProfile {
 }
 
 @MainActor final class AppleIntelligence: Feature {
+    /// State and data, not options: "Reset to defaults" leaves these alone.
+    override var keysKeptOnReset: Set<String> { ["apple-intelligence.before"] }
     struct Snapshot: Codable { var date: Date; var bytes: Int64; var hidden: Int }
     @Published private(set) var folders: [ModelFolder] = []
     @Published private(set) var busy = false
     @Published private(set) var siriOn: Bool?
-    @Published var off = Set(RestrictionProfile.keys.map(\.key))
+    enum Sort: String, Codable, CaseIterable, Identifiable { case size = "Size", name = "Name"; var id: String { rawValue } }
+    @Setting("apple-intelligence.off") var off = Set(RestrictionProfile.keys.map(\.key))
+    @Setting("apple-intelligence.min-mb") var minMB = 1.0
+    @Setting("apple-intelligence.others") var showOthers = false
+    @Setting("apple-intelligence.auto-measure") var autoMeasure = false
+    @Setting("apple-intelligence.sort") var sort = Sort.size
     @Published var message: String?
     @Setting("apple-intelligence.before") var before: Snapshot? = nil
     private var task: Task<Void, Never>?
@@ -101,8 +113,8 @@ struct AppleIntelligenceView: View {
                 Spacer(); if f.busy { ProgressView().controlSize(.small) }
                 Button("Storage Settings") { openSettings(Pane.storage) }; Button("Measure") { f.measure() }.disabled(f.busy || !f.isRunning)
             }
-            ForEach(f.folders.filter { $0.isSiriOrAI && ($0.bytes ?? 1 << 30) > 1_000_000 }) { m in
-                HStack { Text(m.purpose).help(m.name); Spacer(); Text(m.bytes?.fileSize ?? "Not readable").monospacedDigit().foregroundStyle(.secondary) }.font(.callout)
+            ForEach(ModelAssets.shown(f.folders, minBytes: Int64(f.minMB * 1_000_000), others: f.showOthers, byName: f.sort == .name)) { m in
+                HStack { Text(m.purpose + (m.isSiriOrAI ? "" : " (not counted)")).help(m.name); Spacer(); Text(m.bytes?.fileSize ?? "Not readable").monospacedDigit().foregroundStyle(.secondary) }.font(.callout)
             }
             if let b = f.before, !f.folders.isEmpty {
                 let d = b.bytes - t.known
@@ -118,6 +130,13 @@ struct AppleIntelligenceView: View {
             step(3, "Check again", "Restart, wait a day, then measure. macOS also clears models when the disk runs low.") { Button("Measure") { f.measure() }.disabled(f.busy || !f.isRunning) }
             if let m = f.message { Label(m, systemImage: "info.circle") }
         }
+        SettingsGroup("Display") {
+            SettingsRow("Measure when this page opens", detail: "Reads the model folders in the background. Takes a few seconds.") { Toggle("Measure when this page opens", isOn: $f.autoMeasure).toggleStyle(.switch) }
+            SliderRow("Hide folders smaller than", value: $f.minMB, in: 0...1000) { $0 < 1 ? "show all" : "\(Int($0)) MB" }
+            SettingsRow("Also list dictation, translation and keyboard data", detail: "Shown for comparison; they are not part of the total.") { Toggle("Also list other language data", isOn: $f.showOthers).toggleStyle(.switch) }
+            SettingsRow("Sort by") { Picker("Sort by", selection: $f.sort) { ForEach(AppleIntelligence.Sort.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).fixedSize() }
+        }
+        .onAppear { if f.autoMeasure, f.isRunning, f.folders.isEmpty, !f.busy { f.measure() } }
     }
     private func step<C: View>(_ n: Int, _ t: String, _ d: String, @ViewBuilder _ c: () -> C) -> some View {
         HStack(alignment: .top) { Image(systemName: "\(n).circle.fill").foregroundStyle(.tint).accessibilityLabel("Step \(n)"); SettingsRow(t, detail: d, control: c) }

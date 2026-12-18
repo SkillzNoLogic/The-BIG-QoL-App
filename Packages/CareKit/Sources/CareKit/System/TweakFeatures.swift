@@ -47,52 +47,131 @@ enum TweakCatalog {
         .init(id: "shot-shadow", title: "Screenshots of windows without shadow", detail: "For captures taken with macOS itself.", domain: "com.apple.screencapture", key: "disable-shadow", on: .bool(true), effect: .login, group: "Screenshots"),
     ]
 }
-private let tweakLimits = "These are preferences macOS does not document, so an update may ignore them. Your old values are recorded before the first change. They stay changed when you turn this feature off: use “Restore my old values”."
+private let tweakLimits = "These are preferences macOS does not document, so an update may ignore them. Your old values are recorded before the first change. They stay changed when you turn this feature off, unless you choose to restore them then; “Restore my old values” works at any time."
 
 @MainActor final class FinderTweaks: Feature {
+    /// State and data, not options: "Reset to defaults" leaves these alone.
+    override var keysKeptOnReset: Set<String> { ["finder-tweaks.originals"] }
     let engine = TweakEngine(TweakCatalog.finder, key: "finder-tweaks.originals")
+    @Setting("finder-tweaks.restore-on-stop") var restoreOnStop = false
+    @Setting("finder-tweaks.compact") var compact = false
+    @Setting("finder-tweaks.filter") var filter = TweakFilter.all
+    @Setting("finder-tweaks.ask-restart") var askRestart = false
+    @Setting("finder-tweaks.command-restart") var commandRestart = true
     init() { super.init(FeatureInfo(id: "finder-tweaks", title: "Finder Tweaks", summary: "Switches for Finder that its settings do not show.", icon: "face.smiling", category: .system, risk: .caution, maturity: .beta, keywords: ["hidden files", "extensions", "path bar", "ds_store", "quit finder"], limitations: tweakLimits)) }
-    override var settingsView: AnyView? { AnyView(TweakPage(feature: self, engine: engine)) }
-    override var commands: [QoLCommand] { [QoLCommand(id: "finder-tweaks.hidden", title: "Show or Hide Hidden Files", subtitle: "Restarts Finder", icon: "eye") { [weak self] in
-        guard let e = self?.engine, let t = e.tweaks.first(where: { $0.id == "hidden" }) else { return }; if e.set(t, !e.isOn(t)) { e.restartPending() } else if let m = e.error { Toast.show(m, icon: "exclamationmark.triangle") } }] }
+    override func stop() { if restoreOnStop { engine.restoreAll() } }
+    /// After a switch changed: offer the restart it needs, if the user wants to be asked every time.
+    func changed(_ t: Tweak) { if askRestart, t.effect == .finder || t.effect == .dock { engine.restartPending() } }
+    func toggleHidden() {
+        guard let t = engine.tweaks.first(where: { $0.id == "hidden" }) else { return }
+        guard engine.set(t, !engine.isOn(t)) else { if let m = engine.error { Toast.show(m, icon: "exclamationmark.triangle") }; return }
+        if commandRestart { engine.restartPending() } else { Toast.show("Hidden files will be \(engine.isOn(t) ? "shown" : "hidden") after Finder restarts", icon: "eye") }
+    }
+    override var settingsView: AnyView? { AnyView(FinderTweaksView(f: self)) }
+    override var commands: [QoLCommand] { [QoLCommand(id: "finder-tweaks.hidden", title: "Show or Hide Hidden Files", subtitle: commandRestart ? "Restarts Finder" : "Applies when Finder restarts", icon: "eye") { [weak self] in self?.toggleHidden() }] }
+}
+struct FinderTweaksView: View {
+    @ObservedObject var f: FinderTweaks
+    var body: some View {
+        TweakPage(feature: f, engine: f.engine, compact: f.compact, filter: f.filter) { f.changed($0) }
+        TweakOptionsGroup(restoreOnStop: $f.restoreOnStop, compact: $f.compact, filter: $f.filter) {
+            SettingsRow("Ask to restart Finder after each change", detail: "Otherwise a Restart button appears below the switches. Restarting always asks first.") { Toggle("Ask to restart Finder after each change", isOn: $f.askRestart).toggleStyle(.switch) }
+            SettingsRow("“Show or Hide Hidden Files” restarts Finder", detail: "The command offers the restart at once. Off: the change waits until Finder restarts by itself.") { Toggle("“Show or Hide Hidden Files” restarts Finder", isOn: $f.commandRestart).toggleStyle(.switch) }
+        }
+    }
+}
+/// Options every tweak page offers.
+struct TweakOptionsGroup<Extra: View>: View {
+    @Binding var restoreOnStop: Bool
+    @Binding var compact: Bool
+    @Binding var filter: TweakFilter
+    @ViewBuilder var extra: () -> Extra
+    var body: some View {
+        SettingsGroup("Options", footer: "Your old values are recorded before the first change, so restoring is exact.") {
+            SettingsRow("Restore my old values when this is turned off", detail: "Also when the app quits. Off: changes stay until you restore them.") { Toggle("Restore my old values when this is turned off", isOn: $restoreOnStop).toggleStyle(.switch) }
+            SettingsRow("Show") { Picker("Show", selection: $filter) { ForEach(TweakFilter.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }
+            SettingsRow("Compact list", detail: "Hides the descriptions; hover a switch to read it.") { Toggle("Compact list", isOn: $compact).toggleStyle(.switch) }
+            extra()
+        }
+    }
+}
+extension TweakOptionsGroup where Extra == EmptyView {
+    init(restoreOnStop: Binding<Bool>, compact: Binding<Bool>, filter: Binding<TweakFilter>) { self.init(restoreOnStop: restoreOnStop, compact: compact, filter: filter) { EmptyView() } }
 }
 @MainActor final class SystemTweaks: Feature {
+    /// State and data, not options: "Reset to defaults" leaves these alone.
+    override var keysKeptOnReset: Set<String> { ["system-tweaks.originals"] }
     let engine = TweakEngine(TweakCatalog.system, key: "system-tweaks.originals")
+    @Setting("system-tweaks.restore-on-stop") var restoreOnStop = false
+    @Setting("system-tweaks.compact") var compact = false
+    @Setting("system-tweaks.filter") var filter = TweakFilter.all
     init() { super.init(FeatureInfo(id: "system-tweaks", title: "Hidden Settings", summary: "Small useful system switches: crash dialogs, save panels, typing and screenshots.", icon: "switch.2", category: .system, risk: .caution, maturity: .beta, keywords: ["defaults", "crash reporter", "save dialog"], limitations: tweakLimits)) }
-    override var settingsView: AnyView? { AnyView(TweakPage(feature: self, engine: engine)) }
+    override func stop() { if restoreOnStop { engine.restoreAll() } }
+    override var settingsView: AnyView? { AnyView(SystemTweaksView(f: self)) }
+}
+struct SystemTweaksView: View {
+    @ObservedObject var f: SystemTweaks
+    var body: some View {
+        TweakPage(feature: f, engine: f.engine, compact: f.compact, filter: f.filter)
+        TweakOptionsGroup(restoreOnStop: $f.restoreOnStop, compact: $f.compact, filter: $f.filter)
+    }
 }
 
 // MARK: - Smoother macOS
 
 struct Diagnosis: Identifiable, Equatable, Sendable { enum Level: Int, Sendable { case good, notice, problem }; let title: String, detail: String, level: Level; var id: String { title }
     struct Input: Sendable { var apps: [AppUsage] = [], memory = MemoryStatus(), thermal = 0, indexing = 0.0, free: Int64 = 0, total: Int64 = 0, uptime: TimeInterval = 0, cores = 8 }
-    static func make(_ i: Input) -> [Diagnosis] {
+    /// When something counts as a notice. Problems are the more severe end of each.
+    struct Limits: Equatable, Sendable {
+        /// An app above this (% of one core) is busy; above half of all cores it is a problem.
+        var busyCPU = 80.0
+        var uptimeDays = 14.0
+        /// Free space below this share of the disk is a notice, below half of it a problem.
+        var lowDiskPercent = 10.0
+    }
+    static func make(_ i: Input, limits l: Limits = Limits()) -> [Diagnosis] {
         var out: [Diagnosis] = []
-        let busy = i.apps.filter { $0.cpu > 80 }.sorted { $0.cpu > $1.cpu }.prefix(3)
+        let busy = i.apps.filter { $0.cpu > l.busyCPU }.sorted { $0.cpu > $1.cpu }.prefix(3)
         out.append(busy.isEmpty ? .init(title: "Processor", detail: "No app keeps the processor busy.", level: .good) : .init(title: "Processor", detail: busy.map { "\($0.name) uses \(Int($0.cpu))%" }.joined(separator: ", ") + " (100% is one core).", level: busy[0].cpu > Double(i.cores) * 50 ? .problem : .notice))
         let big = i.apps.max { $0.memory < $1.memory }
         out.append(.init(title: "Memory", detail: "Pressure is \(i.memory.pressureText.lowercased()), swap \(i.memory.swapUsed.fileSize)." + (i.memory.pressure > 1 ? big.map { " \($0.name) uses the most (\($0.memory.fileSize))." } ?? "" : ""), level: i.memory.pressure >= 4 ? .problem : i.memory.pressure >= 2 ? .notice : .good))
         out.append(.init(title: "Heat", detail: ["Not hot enough to slow down.", "Slightly warm.", "Hot: macOS is slowing the processor.", "Very hot: macOS is slowing everything."][max(0, min(3, i.thermal))], level: i.thermal >= 2 ? .problem : i.thermal == 1 ? .notice : .good))
         out.append(i.indexing > 30 ? .init(title: "Spotlight", detail: "Is building its index (\(Int(i.indexing))% processor). This ends by itself.", level: .notice) : .init(title: "Spotlight", detail: "Is not busy.", level: .good))
-        if i.total > 0 { let p = Double(i.free) / Double(i.total); out.append(.init(title: "Disk space", detail: "\(i.free.fileSize) free of \(i.total.fileSize)." + (p < 0.1 ? " Little space slows down swap and updates." : ""), level: p < 0.05 ? .problem : p < 0.1 ? .notice : .good)) }
-        let d = Int(i.uptime / 86_400); out.append(.init(title: "Last restart", detail: d == 0 ? "Less than a day ago." : "\(d) day\(d == 1 ? "" : "s") ago." + (d >= 14 ? " A restart clears swap and stuck processes." : ""), level: d >= 14 ? .notice : .good))
+        if i.total > 0 { let p = Double(i.free) / Double(i.total), low = l.lowDiskPercent / 100; out.append(.init(title: "Disk space", detail: "\(i.free.fileSize) free of \(i.total.fileSize)." + (p < low ? " Little space slows down swap and updates." : ""), level: p < low / 2 ? .problem : p < low ? .notice : .good)) }
+        let d = Int(i.uptime / 86_400), old = Double(d) >= l.uptimeDays
+        out.append(.init(title: "Last restart", detail: d == 0 ? "Less than a day ago." : "\(d) day\(d == 1 ? "" : "s") ago." + (old ? " A restart clears swap and stuck processes." : ""), level: old ? .notice : .good))
         return out
     }
+    /// What the page lists.
+    static func shown(_ d: [Diagnosis], problemsOnly: Bool) -> [Diagnosis] { problemsOnly ? d.filter { $0.level != .good } : d }
 }
 @MainActor final class SmoothMacOS: Feature {
+    /// State and data, not options: "Reset to defaults" leaves these alone.
+    override var keysKeptOnReset: Set<String> { ["smooth-macos.originals"] }
     let engine = TweakEngine(TweakCatalog.smooth, key: "smooth-macos.originals")
+    @Setting("smooth-macos.cpu-threshold") var cpuThreshold = 80.0
+    @Setting("smooth-macos.uptime-days") var uptimeDays = 14.0
+    @Setting("smooth-macos.disk-percent") var diskPercent = 10.0
+    @Setting("smooth-macos.check-on-open") var checkOnOpen = false
+    @Setting("smooth-macos.problems-only") var problemsOnly = false
+    @Setting("smooth-macos.restart-after-preset") var restartAfterPreset = false
+    @Setting("smooth-macos.restore-on-stop") var restoreOnStop = false
+    @Setting("smooth-macos.compact") var compact = false
+    @Setting("smooth-macos.filter") var filter = TweakFilter.all
     @Published private(set) var diagnosis: [Diagnosis] = []
     @Published private(set) var busy = false
     private lazy var window = CareWindow()
     init() { super.init(FeatureInfo(id: "smooth-macos", title: "Smoother macOS", summary: "Finds out what slows your Mac down, and shortens animations so that it feels faster.", icon: "hare", category: .system, risk: .caution, maturity: .beta, keywords: ["speed up", "animations", "faster", "lag", "slow", "reduce motion"], limitations: tweakLimits + " Shorter animations make the Mac feel faster; they do not make it compute faster. Reduce motion and transparency often have to be set in System Settings.")) }
-    override func stop() { diagnosis = []; window.close() }
+    override func stop() { diagnosis = []; window.close(); if restoreOnStop { engine.restoreAll() } }
+    override func settingsDidReset() { diagnosis = [] }
+    var limits: Diagnosis.Limits { .init(busyCPU: cpuThreshold, uptimeDays: uptimeDays, lowDiskPercent: diskPercent) }
     func diagnose() {
-        guard !busy else { return }; busy = true; let thermal = ProcessInfo.processInfo.thermalState.rawValue
+        guard !busy else { return }; busy = true; let thermal = ProcessInfo.processInfo.thermalState.rawValue, l = limits
         Task { [weak self] in
             let d = await Task.detached(priority: .userInitiated) { () -> [Diagnosis] in
                 let p = Procs.list(), s = DiskScan.freeSpace()
                 let index = p.filter { ["mds", "mds_stores", "mdworker_shared", "mdworker", "mdbulkimport"].contains($0.name) }.reduce(0) { $0 + $1.cpu }
-                return Diagnosis.make(.init(apps: Procs.byApp(p), memory: .read(), thermal: thermal, indexing: index, free: s?.free ?? 0, total: s?.total ?? 0, uptime: Uptime.seconds(), cores: ProcessInfo.processInfo.activeProcessorCount))
+                return Diagnosis.make(.init(apps: Procs.byApp(p), memory: .read(), thermal: thermal, indexing: index, free: s?.free ?? 0, total: s?.total ?? 0, uptime: Uptime.seconds(), cores: ProcessInfo.processInfo.activeProcessorCount), limits: l)
             }.value
             self?.diagnosis = d; self?.busy = false
         }
@@ -100,6 +179,7 @@ struct Diagnosis: Identifiable, Equatable, Sendable { enum Level: Int, Sendable 
     func apply(_ ids: Set<String>) {
         let failed = engine.tweaks.filter { ids.contains($0.id) && !engine.set($0, true) }.map(\.title)
         if !failed.isEmpty { engine.error = "Not accepted by macOS: \(failed.joined(separator: ", ")). Change these in System Settings." }
+        if restartAfterPreset { engine.restartPending() }
     }
     override var settingsView: AnyView? { AnyView(SmoothView(f: self)) }
     override var commands: [QoLCommand] { [QoLCommand(id: "smooth-macos.diagnose", title: "Why Is My Mac Slow?", icon: "hare") { [weak self] in guard let self else { return }; self.window.show("Smoother macOS") { SmoothView(f: self) }; self.diagnose() }] }
@@ -108,12 +188,24 @@ struct SmoothView: View {
     @ObservedObject var f: SmoothMacOS
     var body: some View {
         SettingsGroup("What slows this Mac down") {
+            let shown = Diagnosis.shown(f.diagnosis, problemsOnly: f.problemsOnly)
             if f.diagnosis.isEmpty { Text("Checks processor, memory, heat, Spotlight and disk space.").foregroundStyle(.secondary) }
-            ForEach(f.diagnosis) { d in HStack(alignment: .top) { Image(systemName: ["checkmark.circle.fill", "exclamationmark.circle.fill", "exclamationmark.triangle.fill"][d.level.rawValue]).foregroundStyle([Color.green, .orange, .red][d.level.rawValue]).accessibilityLabel(["Good", "Notice", "Problem"][d.level.rawValue]); Text(d.title).bold().frame(width: 100, alignment: .leading); Text(d.detail).fixedSize(horizontal: false, vertical: true) } }
+            else if shown.isEmpty { Label("Nothing slows this Mac down right now.", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
+            ForEach(shown) { d in HStack(alignment: .top) { Image(systemName: ["checkmark.circle.fill", "exclamationmark.circle.fill", "exclamationmark.triangle.fill"][d.level.rawValue]).foregroundStyle([Color.green, .orange, .red][d.level.rawValue]).accessibilityLabel(["Good", "Notice", "Problem"][d.level.rawValue]); Text(d.title).bold().frame(width: 100, alignment: .leading); Text(d.detail).fixedSize(horizontal: false, vertical: true) } }
             HStack { Spacer(); if f.busy { ProgressView().controlSize(.small) }; Button("Check Now") { f.diagnose() }.disabled(f.busy || !f.isRunning) }
-        }
+        }.onAppear { if f.checkOnOpen, f.isRunning, f.diagnosis.isEmpty { f.diagnose() } }
         SettingsGroup("Presets") { HStack { ForEach(TweakCatalog.presets, id: \.name) { p in Button(p.name) { f.apply(p.ids) } }; Spacer(); Button("Reduce Motion Settings") { openSettings(Pane.motion) } } }.disabled(!f.isRunning)
-        TweakList(engine: f.engine).disabled(!f.isRunning)
+        TweakList(engine: f.engine, compact: f.compact, filter: f.filter).disabled(!f.isRunning)
+        SettingsGroup("Check", footer: "Thresholds decide when a reading counts as a notice; a problem is the more severe end. Checks change nothing.") {
+            SettingsRow("Check when this page opens") { Toggle("Check when this page opens", isOn: $f.checkOnOpen).toggleStyle(.switch) }
+            SettingsRow("Show only what needs attention", detail: "Hides readings that are fine.") { Toggle("Show only what needs attention", isOn: $f.problemsOnly).toggleStyle(.switch) }
+            SliderRow("Busy app above", value: Binding(get: { f.cpuThreshold }, set: { f.cpuThreshold = ($0 / 10).rounded() * 10 }), in: 20...400) { "\(Int($0))%" }
+            SliderRow("Low disk space below", value: Binding(get: { f.diskPercent }, set: { f.diskPercent = $0.rounded() }), in: 2...30) { "\(Int($0))%" }
+            SliderRow("Suggest a restart after", value: Binding(get: { f.uptimeDays }, set: { f.uptimeDays = $0.rounded() }), in: 1...60) { "\(Int($0)) d" }
+        }
+        TweakOptionsGroup(restoreOnStop: $f.restoreOnStop, compact: $f.compact, filter: $f.filter) {
+            SettingsRow("Offer the restart right after a preset", detail: "Asks before restarting the Dock or Finder.") { Toggle("Offer the restart right after a preset", isOn: $f.restartAfterPreset).toggleStyle(.switch) }
+        }
     }
 }
 enum Uptime { static func seconds() -> TimeInterval { var b = timeval(), n = MemoryLayout<timeval>.size; return sysctlbyname("kern.boottime", &b, &n, nil, 0) == 0 && b.tv_sec > 0 ? Date().timeIntervalSince1970 - TimeInterval(b.tv_sec) : 0 } }

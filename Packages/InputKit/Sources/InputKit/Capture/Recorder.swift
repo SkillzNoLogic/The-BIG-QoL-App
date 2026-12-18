@@ -103,7 +103,7 @@ enum GIFExporter {
     }
 }
 
-struct RecordingOptions: Sendable { var fps = 60, hevc = true, systemAudio = true, microphone = false, cursor = true }
+struct RecordingOptions: Sendable { var fps = 60, hevc = true, systemAudio = true, microphone = false, cursor = true, clicks = false }
 
 /// One ScreenCaptureKit recording, written with AVAssetWriter so that the system sound and the microphone stay separate tracks.
 /// Pausing ends the current file; resuming starts the next one on the same stream.
@@ -124,7 +124,7 @@ struct RecordingOptions: Sendable { var fps = 60, hevc = true, systemAudio = tru
     init(filter: SCContentFilter, source: CGRect?, points: CGSize, scale: CGFloat, options o: RecordingOptions) throws {
         let c = SCStreamConfiguration(), z = VideoMath.size(points: points, scale: scale, hevc: o.hevc)
         c.width = z.width; c.height = z.height; if let source { c.sourceRect = source }
-        c.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(o.fps)); c.showsCursor = o.cursor; c.queueDepth = 6
+        c.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(o.fps)); c.showsCursor = o.cursor; c.showMouseClicks = o.cursor && o.clicks; c.queueDepth = 6
         c.pixelFormat = kCVPixelFormatType_32BGRA
         c.capturesAudio = o.systemAudio; c.excludesCurrentProcessAudio = true; c.sampleRate = 48_000; c.channelCount = 2
         c.captureMicrophone = o.microphone
@@ -187,10 +187,10 @@ struct RecordingOptions: Sendable { var fps = 60, hevc = true, systemAudio = tru
         func stream(_ s: SCStream, didStopWithError e: Error) { main { $0.failed(e) } }
     }
     /// Moves or joins the parts into `folder`.
-    func export(to folder: URL) async throws -> URL {
+    func export(to folder: URL, prefix: String = "Recording") async throws -> URL {
         let usable = parts.filter { ((try? FileManager.default.attributesOfItem(atPath: $0.path)[.size]) as? Int ?? 0) > 0 }
         guard !usable.isEmpty else { throw FeatureError("Nothing was recorded.") }
-        let out = FinderFiles.uniqueURL(in: folder, base: ImageFile.name("Recording", Date()), ext: "mp4") { FileManager.default.fileExists(atPath: $0.path) }
+        let out = FinderFiles.uniqueURL(in: folder, base: ImageFile.name(prefix.trimmingCharacters(in: .whitespaces).isEmpty ? "Recording" : prefix, Date()), ext: "mp4") { FileManager.default.fileExists(atPath: $0.path) }
         if usable.count == 1 { try FileManager.default.moveItem(at: usable[0], to: out); return out }
         try await SegmentJoiner.join(usable, to: out)
         _ = await Task.detached { SafeFiles.trash(usable) }.value

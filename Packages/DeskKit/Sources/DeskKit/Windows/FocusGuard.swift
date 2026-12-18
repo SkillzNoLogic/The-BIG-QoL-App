@@ -5,6 +5,8 @@ import QoLCore
 /// Tells whether the user asked for an app switch, from the timing of recent input.
 struct ActivationJudge {
     enum Input { case click, switcherKey, confirmKey, shortcut }
+    /// Stretches every grace period; 1 is the built-in timing.
+    var scale: Double = 1
     private(set) var click = -Double.infinity, switcher = -Double.infinity, confirm = -Double.infinity, shortcut = -Double.infinity
 
     mutating func note(_ i: Input, at t: TimeInterval) {
@@ -24,9 +26,10 @@ struct ActivationJudge {
         return m.isEmpty ? nil : .shortcut                                           // ⌘Space, custom hotkeys
     }
     func isSolicited(at t: TimeInterval) -> Bool {
-        if t - click < 1.0 || t - switcher < 2.5 || t - shortcut < 1.2 { return true }
+        let k = scale
+        if t - click < 1.0 * k || t - switcher < 2.5 * k || t - shortcut < 1.2 * k { return true }
         // Return only launches something when a launcher was opened shortly before.
-        return t - confirm < 2.5 && t - shortcut < 20
+        return t - confirm < 2.5 * k && t - shortcut < 20
     }
 }
 
@@ -36,6 +39,12 @@ final class FocusGuardFeature: Feature {
     @Setting("focus-guard.allowed") var allowed: [String] = ["com.apple.FaceTime"]
     @Setting("focus-guard.swoosh") var keepSpace = true
     @Setting("focus-guard.toast") var showToast = true
+    @Setting("focus-guard.protect") var protect = GuardMode.fullScreen
+    @Setting("focus-guard.grace") var grace = 1.0
+    @Setting("focus-guard.attempts") var attempts = 4
+    @Setting("focus-guard.sound") var sound = SoundChoice.none
+    @Setting("focus-guard.protectedScope") var protectedScope = AppScope.allExcept
+    @Setting("focus-guard.protected") var protectedApps: [String] = []
     @Published private(set) var blocked: [(name: String, date: Date)] = []
     /// Trackpad swipes between Spaces and Mission Control arrive as this undocumented event type.
     private static let dockSwipe = CGEventType(rawValue: 30)!
@@ -47,6 +56,8 @@ final class FocusGuardFeature: Feature {
     private var current: (pid: pid_t, window: CGWindowID?, fullScreen: Bool)?
     private var strikes: [pid_t: (count: Int, at: TimeInterval)] = [:]
     private let prefs = PrefRecorder("focus-guard.originals")
+    /// Internal state, not options: survives "Reset to defaults".
+    override var keysKeptOnReset: Set<String> { [prefs.storageKey] }
     private static let swoosh = PrefKey("com.apple.dock", "workspaces-auto-swoosh")
 
     init() {
@@ -90,11 +101,14 @@ final class FocusGuardFeature: Feature {
     private func activated(_ a: NSRunningApplication) {
         let now = ProcessInfo.processInfo.systemUptime, pid = a.processIdentifier
         guard let c = current, c.pid != pid else { return }
+        judge.scale = grace
+        let guarded = protect == .always || c.fullScreen
+        let frontIncluded = protectedScope.includes(NSRunningApplication.bundleID(c.pid), list: protectedApps)
         let id = a.bundleIdentifier ?? ""
         // With automatic Space switching off, only the user can have changed the Space.
         let leftBySelf = keepSpace && space != nil && WindowList.activeSpace != space
         let still = NSRunningApplication(processIdentifier: c.pid).map { !$0.isTerminated && !$0.isHidden } ?? false
-        guard c.fullScreen, still, pid != getpid(), !Self.systemApps.contains(id), !allowed.contains(id), !judge.isSolicited(at: now), !leftBySelf else {
+        guard guarded, frontIncluded, still, pid != getpid(), !Self.systemApps.contains(id), !allowed.contains(id), !judge.isSolicited(at: now), !leftBySelf else {
             // Let the Space animation finish before judging whether the new app is full screen.
             current = (pid, nil, false); after(0.8) { [weak self] in self?.refresh() }
             return
@@ -103,10 +117,11 @@ final class FocusGuardFeature: Feature {
         var s = strikes[pid] ?? (0, now)
         s = now - s.at > 10 ? (1, now) : (s.count + 1, s.at)
         strikes[pid] = s
-        guard s.count <= 4 else { current = (pid, nil, false); return }
+        guard s.count <= max(1, attempts) else { current = (pid, nil, false); return }
         Focus.window(pid: c.pid, id: c.window)
         blocked.insert((a.localizedName ?? id, Date()), at: 0)
         if blocked.count > 20 { blocked.removeLast() }
+        if s.count == 1 { sound.play() }
         if showToast, s.count == 1 { Toast.show("\(a.localizedName ?? "An app") tried to take over", icon: "shield.lefthalf.filled") }
     }
 
@@ -130,9 +145,16 @@ struct FocusGuardSettings: View {
                 SettingsRow("Keep the current Space", detail: "Stops macOS from switching Spaces when an app activates. Restarts the Dock.") {
                     Toggle("Keep the current Space", isOn: $f.keepSpace).toggleStyle(.switch).onChange(of: f.keepSpace) { if f.isRunning { f.applySpaceSetting() } }
                 }
-                SettingsRow("Tell me who tried") { Toggle("Tell me who tried", isOn: $f.showToast).toggleStyle(.switch) }
+                ChoiceRow("Protect", value: $f.protect, options: GuardMode.allCases, label: \.title)
+                SliderRow("Grace after your input", value: $f.grace, in: 0.5...3) { String(format: "%.1f×", $0) }
+                DetailSlider("Give up after", detail: "Attempts within 10 seconds before an insistent app is let through.", value: .double($f.attempts), in: 1...10, step: 1) { "\(Int($0))" }
             }
-            AppListEditor("Always allowed", apps: $f.allowed)
+            SettingsGroup("Feedback") {
+                ToggleRow("Tell me who tried", isOn: $f.showToast)
+                SoundRow(value: $f.sound)
+            }
+            AppListEditor("Always allowed", apps: $f.allowed, footer: "These apps may always come to the front.")
+            ScopedAppList("Protected apps", scope: $f.protectedScope, apps: $f.protectedApps, footer: "Focus is only guarded while one of these apps is in front.")
             SettingsGroup("Recently stopped") {
                 if f.blocked.isEmpty { Text("Nothing yet").foregroundStyle(.secondary) }
                 ForEach(Array(f.blocked.prefix(6).enumerated()), id: \.offset) { _, b in
@@ -141,4 +163,11 @@ struct FocusGuardSettings: View {
             }
         }
     }
+}
+
+/// When Focus Guard steps in.
+enum GuardMode: String, CaseIterable, Codable, Identifiable {
+    case fullScreen, always
+    var id: String { rawValue }
+    var title: String { self == .fullScreen ? "Full-screen apps" : "Any app in front" }
 }

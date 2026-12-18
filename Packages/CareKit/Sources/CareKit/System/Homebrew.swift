@@ -81,6 +81,13 @@ enum Brew {
         func rank(_ p: BrewPackage) -> Int { let n = p.name.lowercased(), short = n.split(separator: "/").last.map(String.init) ?? n; return short == q ? 0 : short.hasPrefix(q) ? 1 : short.contains(q) ? 2 : 3 }
         return out.sorted { a, b in (rank(a), a.name.count, a.name, a.cask ? 1 : 0) < (rank(b), b.name.count, b.name, b.cask ? 1 : 0) }
     }
+    enum Kinds: String, Codable, CaseIterable, Identifiable, Sendable { case both = "Formulae and apps", formulae = "Formulae only", casks = "Apps only"; var id: String { rawValue } }
+    /// What the Outdated list offers: ignored names (`wget` or `cask/firefox`-style ids) and unwanted kinds are left out.
+    static func offered(_ items: [BrewItem], ignored: [String], kinds: Kinds) -> [BrewItem] {
+        let ign = Set(ignored.map { $0.lowercased() })
+        return items.filter { i in (kinds == .both || (kinds == .casks) == i.cask) && !ign.contains(i.name.lowercased()) && !ign.contains(i.id.lowercased()) }
+    }
+    static func outdatedArgs(greedy: Bool) -> [String] { ["outdated", "--json=v2"] + (greedy ? ["--greedy"] : []) }
     static func install(_ p: BrewPackage) -> [String] { ["install", p.kindFlag, p.name] }
     static func uninstall(_ p: BrewPackage) -> [String] { ["uninstall", p.kindFlag, p.name] }
     /// How many of these bytes end on a whole UTF-8 character (only the last character can be cut).
@@ -163,7 +170,20 @@ final class LiveProcess: @unchecked Sendable {
 }
 
 @MainActor final class BrewUpdates: Feature {
-    @Published private(set) var items: [BrewItem] = []
+    /// State and data, not options: "Reset to defaults" leaves these alone.
+    override var keysKeptOnReset: Set<String> { ["brew-updates.last-check"] }
+    @Setting("brew-updates.greedy") var greedy = false
+    @Setting("brew-updates.skip-update") var skipUpdate = false
+    @Setting("brew-updates.ignored") var ignored: [String] = []
+    @Setting("brew-updates.kinds") var kinds: Brew.Kinds = .both
+    @Setting("brew-updates.search-limit") var searchLimit = 40.0
+    @Setting("brew-updates.schedule") var schedule: CareSchedule = .off
+    @Setting("brew-updates.notice") var notice: NoticeStyle = .toast
+    @Setting("brew-updates.last-check") var lastCheck = Date.distantPast
+    private let ticker = Ticker()
+    /// Everything `brew outdated` reported; `items` is what is offered.
+    @Published private(set) var all: [BrewItem] = []
+    var items: [BrewItem] { Brew.offered(all, ignored: ignored, kinds: kinds) }
     @Published var selected: Set<String> = []
     @Published private(set) var busy: String?
     @Published var message: String?
@@ -179,14 +199,36 @@ final class LiveProcess: @unchecked Sendable {
     private lazy var window = CareWindow()
     init() { super.init(FeatureInfo(id: "brew-updates", title: "Homebrew", summary: "Searches, installs and removes Homebrew packages and apps, and updates outdated ones. Homebrew contacts its own servers.", icon: "mug", category: .system, risk: .caution, keywords: ["homebrew", "brew", "outdated", "upgrade", "install", "uninstall", "cask", "formula"],
         limitations: "Needs Homebrew. Casks whose installer asks for a password cannot be installed, updated or removed from here: Homebrew says so in the log, and you can run the command in Terminal. Homebrew may also install or update packages that the chosen ones depend on. Uninstalling is done by Homebrew itself: the files do not go to the Trash, but the package can be installed again.")) }
-    override func start() throws { guard Brew.path != nil || Settings.isTesting else { throw FeatureError(Brew.missing) } }
+    override func start() throws { guard Brew.path != nil || Settings.isTesting else { throw FeatureError(Brew.missing) }; syncSchedule() }
     override func stop() {
-        task?.cancel(); task = nil; searchTask?.cancel(); searchTask = nil; job?.cancel(); job = nil
-        busy = nil; items = []; selected = []; loaded = false; results = []; searching = false; searched = nil; log = []; message = nil; window.close()
+        ticker.stop(); task?.cancel(); task = nil; searchTask?.cancel(); searchTask = nil; job?.cancel(); job = nil
+        busy = nil; all = []; selected = []; loaded = false; results = []; searching = false; searched = nil; log = []; message = nil; window.close()
     }
 
-    func check() { guard let b = Brew.path, busy == nil else { return }; busy = "Checking…"; message = nil
-        task = Task { [weak self] in _ = await Shell.run(b, ["update", "--quiet"], timeout: 180); let r = await Shell.run(b, ["outdated", "--json=v2"], timeout: 120); guard !Task.isCancelled, let self else { return }; self.busy = nil; if let l = Brew.parse(Data(r.stdout.utf8)) { self.items = l; self.loaded = true; self.selected = [] } else { self.message = "Homebrew did not answer as expected: \(CareText.firstLine(r.stderr))" } } }
+    func setSchedule(_ c: CareSchedule) { schedule = c; if isRunning { syncSchedule() } }
+    override func settingsDidReset() { if isRunning { syncSchedule() } }
+    private func syncSchedule() {
+        guard schedule != .off, !Settings.isTesting else { ticker.stop(); return }
+        ticker.start(every: 3600) { [weak self] in self?.scheduledCheck() }
+    }
+    /// Only tells you; never updates anything by itself.
+    func scheduledCheck(now: Date = Date()) {
+        guard isRunning, busy == nil, schedule.due(last: lastCheck, now: now) else { return }
+        check { [weak self] in
+            guard let self, self.isRunning else { return }
+            let n = self.items.filter { !$0.pinned }.count
+            if n > 0 { self.notice.post(id: "brew-updates.outdated", title: "\(n) Homebrew update\(n == 1 ? "" : "s") available", body: "Review them in Homebrew.", icon: "mug") }
+        }
+    }
+    func check(then: (@MainActor () -> Void)? = nil) { guard let b = Brew.path, busy == nil else { return }; busy = "Checking…"; message = nil
+        let update = !skipUpdate, args = Brew.outdatedArgs(greedy: greedy)
+        task = Task { [weak self] in
+            if update { _ = await Shell.run(b, ["update", "--quiet"], timeout: 180) }
+            let r = await Shell.run(b, args, timeout: 120)
+            guard !Task.isCancelled, let self else { return }
+            self.busy = nil; self.lastCheck = Date()
+            if let l = Brew.parse(Data(r.stdout.utf8)) { self.all = l; self.loaded = true; self.selected = []; then?() } else { self.message = "Homebrew did not answer as expected: \(CareText.firstLine(r.stderr))" }
+        } }
     func upgrade() { let c = items.filter { selected.contains($0.id) }; guard busy == nil, !c.isEmpty, confirm("Update \(c.count) Homebrew item\(c.count == 1 ? "" : "s")?", c.map { "\($0.name) \($0.installed) → \($0.current)" }.joined(separator: "\n") + "\n\nApps being updated may have to be reopened.", button: "Update", destructive: false) else { return }
         runBrew("Updating. This can take several minutes…", Brew.upgrade(c), done: "Updated.") { [weak self] in self?.check() } }
 
@@ -196,11 +238,12 @@ final class LiveProcess: @unchecked Sendable {
         guard let b = Brew.path else { message = Brew.missing; return }
         guard let q = Brew.query(query) else { message = "Type a name to search for."; return }
         searchTask?.cancel(); searching = true; message = nil
+        let limit = max(5, Int(searchLimit))
         searchTask = Task { [weak self] in
             async let fr = Shell.run(b, ["search", "--formula", q], timeout: 90)
             async let cr = Shell.run(b, ["search", "--cask", q], timeout: 90)
             let (f, c) = await (fr, cr)
-            let fn = Array(Brew.names(f.stdout).prefix(40)), cn = Array(Brew.names(c.stdout).prefix(40))
+            let fn = Array(Brew.names(f.stdout).prefix(limit)), cn = Array(Brew.names(c.stdout).prefix(limit))
             var info: [BrewPackage] = [], problems: [String] = []
             for (names, flag) in [(fn, "--formula"), (cn, "--cask")] where !names.isEmpty {
                 guard !Task.isCancelled else { return }
@@ -290,10 +333,24 @@ struct BrewView: View {
             }
             if f.busy == nil, f.message == nil, f.log.isEmpty { Text("Nothing running.").foregroundStyle(.secondary) }
         }
-        SettingsGroup("Outdated") {
+        SettingsGroup("Outdated", footer: f.all.count > f.items.count ? "\(f.all.count - f.items.count) more left out by your settings below." : nil) {
             if f.loaded, f.items.isEmpty { Text("Everything is up to date.").foregroundStyle(.secondary) }
             if !f.items.isEmpty { ScrollView { LazyVStack(spacing: 4) { ForEach(f.items) { i in HStack { Toggle("Select \(i.name)", isOn: Binding(get: { f.selected.contains(i.id) }, set: { if $0 { f.selected.insert(i.id) } else { f.selected.remove(i.id) } })).labelsHidden().disabled(i.pinned); Text(i.name); if i.cask { Text("app").font(.caption).foregroundStyle(.secondary) }; if i.pinned { Text("pinned").font(.caption).foregroundStyle(.secondary) }; Spacer(); Text("\(i.installed) → \(i.current)").font(.callout).foregroundStyle(.secondary).lineLimit(1) }.padding(.trailing, 8) } } }.frame(height: min(320, CGFloat(f.items.count) * 26)) }
-            HStack { Button("Check") { f.check() }; Spacer(); Button("Select All") { f.selected = Set(f.items.filter { !$0.pinned }.map(\.id)) }.disabled(f.items.isEmpty); Button("Update Selected…") { f.upgrade() }.buttonStyle(.borderedProminent).disabled(f.selected.isEmpty) }.disabled(f.busy != nil || !f.isRunning)
+            HStack { Button("Check") { f.check() }; if f.lastCheck != .distantPast { Text("Last checked \(f.lastCheck.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary) }; Spacer(); Button("Select All") { f.selected = Set(f.items.filter { !$0.pinned }.map(\.id)) }.disabled(f.items.isEmpty); Button("Update Selected…") { f.upgrade() }.buttonStyle(.borderedProminent).disabled(f.selected.isEmpty) }.disabled(f.busy != nil || !f.isRunning)
+        }
+        options
+    }
+    @ViewBuilder var options: some View {
+        SettingsGroup("Checking for updates", footer: "Homebrew contacts its own servers. The automatic check only tells you; nothing is updated until you choose.") {
+            SettingsRow("Check automatically") { Picker("Check automatically", selection: Binding(get: { f.schedule }, set: f.setSchedule)) { ForEach(CareSchedule.allCases) { Text($0.title).tag($0) } }.fixedSize() }
+            if f.schedule != .off { SettingsRow("Tell me with") { Picker("Tell me with", selection: $f.notice) { ForEach(NoticeStyle.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() } }
+            SettingsRow("Include apps that update themselves", detail: "brew outdated --greedy: also lists casks whose apps have their own updater.") { Toggle("Include apps that update themselves", isOn: $f.greedy).toggleStyle(.switch) }
+            SettingsRow("Skip “brew update” first", detail: "Faster, but only finds what Homebrew already knew about.") { Toggle("Skip brew update first", isOn: $f.skipUpdate).toggleStyle(.switch) }
+        }
+        SettingsGroup("What to list", footer: "Ignored packages are never offered for updating. Use a name such as wget, or cask/firefox for one kind only.") {
+            SettingsRow("Show") { Picker("Show", selection: $f.kinds) { ForEach(Brew.Kinds.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }
+            ListEditor(items: $f.ignored, placeholder: "Package to ignore", label: { $0 })
+            SliderRow("Search results per kind", value: Binding(get: { f.searchLimit }, set: { f.searchLimit = ($0 / 5).rounded() * 5 }), in: 5...100) { "\(Int($0))" }
         }
     }
     private func result(_ p: BrewPackage) -> some View {

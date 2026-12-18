@@ -81,15 +81,33 @@ actor MCPClient {
 }
 
 @MainActor final class MCPFeature: Feature {
+    /// Configured external servers: kept when the options are reset.
+    override var keysKeptOnReset: Set<String> { ["mcp.servers"] }
     @Setting("mcp.servers") var servers: [MCPServerConfig] = []
+    @Setting("mcp.serve") var serve = true
+    @Setting("mcp.blockedFeatures") var blockedFeatures: [String] = []
+    @Setting("mcp.confirm") var confirmRuns = false
+    @Setting("mcp.notify") var notify = false
     @Published private(set) var status: [UUID: String] = [:]
     private var server: MCPSocketServer?, clients: [UUID: (MCPServerConfig, MCPClient, [MCPClient.Tool])] = [:]
     private let path: String
     init(socketPath: String = MCPServer.socketPath) { path = socketPath; super.init(FeatureInfo(id: "mcp", title: "MCP", summary: "Lets AI apps such as Claude run your BigQoL commands, and gives the AI Agent tools from other MCP servers.", icon: "point.3.connected.trianglepath.dotted", category: .ai, risk: .caution, maturity: .beta, keywords: ["model context protocol", "claude", "automation"],
         limitations: "Connected AI apps can run every command of the features you have turned on, except destructive ones, without asking in BigQoL. Only programs running under your account can connect. External servers are programs you choose, and run with your permissions.")) }
     override func start() throws {
-        let h = MCPHandler(commands: { await MainActor.run { FeatureRegistry.shared.commands.filter { !$0.isDestructive }.map { .init(id: $0.id, title: $0.title, subtitle: $0.subtitle) } } }, run: { id in await MainActor.run { FeatureRegistry.shared.run(command: id, fromAutomation: true) } })
+        guard serve else { return }
+        // The server is dropped in stop(), which ends this reference too.
+        let h = MCPHandler(commands: { [self] in await MainActor.run { self.offered.map { .init(id: $0.id, title: $0.title, subtitle: $0.subtitle) } } }, run: { [self] id in await MainActor.run { self.runForClient(id) } })
         let s = MCPSocketServer(path: path, handler: h); try s.start(); server = s
+    }
+    /// Commands AI apps may see: not destructive, and not of a feature the user kept out.
+    var offered: [QoLCommand] { FeatureRegistry.shared.commands.filter { !$0.isDestructive && Self.allowed($0.id, blocked: blockedFeatures) } }
+    static func allowed(_ commandID: String, blocked: [String]) -> Bool { !blocked.contains { commandID.hasPrefix($0 + ".") } }
+    func runForClient(_ id: String) -> Bool {
+        guard let c = offered.first(where: { $0.id == id }) else { return false }
+        if confirmRuns, !confirm("Allow an AI app to run “\(c.title)”?", "A program connected through MCP asked for this command.", button: "Run", destructive: false) { return false }
+        guard FeatureRegistry.shared.run(command: id, fromAutomation: true) else { return false }
+        if notify { Toast.show("An AI app ran “\(c.title)”", icon: "point.3.connected.trianglepath.dotted") }
+        return true
     }
     override func stop() { server?.stop(); server = nil; let c = clients.values.map(\.1); clients = [:]; status = [:]; Task { for x in c { await x.close() } } }
 
@@ -118,6 +136,14 @@ struct MCPSettings: View {
         VStack(alignment: .leading, spacing: 18) {
             SettingsGroup("Use BigQoL from AI apps", footer: "Add this to the MCP settings of Claude, Cursor or another app. BigQoL must be open.") {
                 Text(f.clientConfig).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading); Button("Copy Configuration") { LauncherSources.copy(f.clientConfig) }
+            }
+            SettingsGroup("What AI apps may do", footer: "Turning sharing off takes effect when the feature restarts. Destructive commands are never shared.") {
+                SettingsRow("Share BigQoL commands", detail: "Off keeps only the agent's external tools below.") { Toggle("", isOn: $f.serve) }
+                Toggle("Ask me before each command an AI app runs", isOn: $f.confirmRuns)
+                Toggle("Show a message when an AI app runs a command", isOn: $f.notify)
+                let features = FeatureRegistry.shared.features.filter { x in !x.commands.isEmpty && x.id != f.id }
+                if !features.isEmpty { Text("Commands shared from").font(.callout) }
+                ForEach(features, id: \.id) { x in Toggle(x.info.title, isOn: Binding(get: { !f.blockedFeatures.contains(x.id) }, set: { on in f.blockedFeatures.removeAll { $0 == x.id }; if !on { f.blockedFeatures.append(x.id) } })) }
             }
             SettingsGroup("Tools for the AI Agent", footer: "The agent asks before each use of an external tool.") {
                 if f.servers.isEmpty { Text("No servers added.").foregroundStyle(.secondary) }

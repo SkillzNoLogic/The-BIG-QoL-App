@@ -125,6 +125,8 @@ final class NotchWindowController {
     private(set) var isHidden = false
     private var closedAt = Date.distantPast
     private var headerSwipe = CGPoint.zero
+    /// Set when whatever opens the notch picked a tab itself; the default tab then does not apply.
+    var tabChosen = false
 
     init(feature: NotchFeature, layout: NotchLayout) {
         self.feature = feature
@@ -188,7 +190,7 @@ final class NotchWindowController {
         guard display.phase != .expanded else { return }
         // Closing under the pointer makes AppKit report a fresh "entered"; that must not reopen it.
         if e == .hoverIn, Date().timeIntervalSince(closedAt) < 0.5 { return }
-        if e == .click || e == .swipeDown, let t = display.activity?.tab { display.tab = t }
+        if e == .click || e == .swipeDown, let t = display.activity?.tab { display.tab = t; tabChosen = true }
         send(e)
     }
     private func drag(_ e: NotchMachine.Event) {
@@ -231,6 +233,8 @@ final class NotchWindowController {
     }
 
     private func didExpand(_ e: NotchMachine.Event) {
+        if !tabChosen, e != .dragIn, let t = display.openingTab, t != display.tab { display.tab = t; display.openFolder = nil }
+        tabChosen = false
         sensor.ignoresMouseEvents = true
         canvas.allowsKey = true
         canvas.ignoresMouseEvents = false

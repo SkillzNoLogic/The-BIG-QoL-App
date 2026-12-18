@@ -18,6 +18,8 @@ enum AudioPlan {
         var apps: [AudioApp] = []
         var levels: [String: AppLevel] = [:]
         var dynamic: AudioParams?
+        /// Apps Dynamic Sound applies to.
+        var dynamicApps = AppFilter()
         var defaultOutput: String?
         /// Sample rate by device UID; devices missing here are disconnected.
         var rates: [String: Double] = [:]
@@ -28,16 +30,17 @@ enum AudioPlan {
     static func engines(_ i: Input) -> [EngineSpec] {
         guard i.allowed else { return [] } // without consent the tap delivers silence, which would mute every app
         return i.apps.compactMap { a in
-            let l = i.levels[a.id] ?? AppLevel()
-            guard !a.processes.isEmpty, a.isPlaying || i.lingering.contains(a.id), !l.isDefault || i.dynamic.map({ !$0.isNeutral }) == true else { return nil }
+            let l = i.levels[a.id] ?? AppLevel(), dynamic = i.dynamicApps.allows(a.id) ? i.dynamic : nil
+            guard !a.processes.isEmpty, a.isPlaying || i.lingering.contains(a.id), !l.isDefault || dynamic.map({ !$0.isNeutral }) == true else { return nil }
             guard let uid = [l.outputUID, i.defaultOutput].compactMap({ $0 }).first(where: { i.rates[$0] != nil }), let r = i.rates[uid] else { return nil }
             // Only a disconnected custom device is different from normal: nothing to do.
-            if l.volume == 1, !l.muted, i.dynamic?.isNeutral ?? true, uid == i.defaultOutput { return nil }
+            if l.volume == 1, !l.muted, dynamic?.isNeutral ?? true, uid == i.defaultOutput { return nil }
             return EngineSpec(app: a.id, processes: a.processes.sorted(), outputUID: uid, sampleRate: r)
         }
     }
-    static func params(_ app: String, _ levels: [String: AppLevel], _ dynamic: AudioParams?) -> AudioParams {
-        var p = dynamic ?? AudioParams(); p.gain = (levels[app] ?? AppLevel()).gain; return p
+    /// The dynamic chain's own gain (its preamp) multiplies the app's level.
+    static func params(_ app: String, _ levels: [String: AppLevel], _ dynamic: AudioParams?, apps: AppFilter = AppFilter()) -> AudioParams {
+        var p = (apps.allows(app) ? dynamic : nil) ?? AudioParams(); p.gain *= (levels[app] ?? AppLevel()).gain; return p
     }
 }
 
@@ -78,6 +81,7 @@ enum AudioPlan {
     /// nil while App Volume / Dynamic Sound is off.
     var levels: [String: AppLevel]? { didSet { if oldValue != levels { sync() } } }
     var dynamic: AudioParams? { didSet { if oldValue != dynamic { sync() } } }
+    var dynamicApps = AppFilter() { didSet { if oldValue != dynamicApps { sync() } } }
 
     private let queue = DispatchQueue(label: "qol.audio.engines", qos: .userInitiated)
     private final class Engines: @unchecked Sendable { var live: [String: TapEngine] = [:] } // only touched on `queue`
@@ -151,7 +155,7 @@ enum AudioPlan {
         if allow != allowed { allowed = allow }
         let sys = AudioSystem.shared
         var i = AudioPlan.Input()
-        i.apps = apps; i.levels = levels ?? [:]; i.dynamic = dynamic; i.defaultOutput = sys.defaultOutput; i.allowed = allow
+        i.apps = apps; i.levels = levels ?? [:]; i.dynamic = dynamic; i.dynamicApps = dynamicApps; i.defaultOutput = sys.defaultOutput; i.allowed = allow
         for d in sys.outputs { i.rates[d.uid] = HAL.get(d.object, HAL.address(kAudioDevicePropertyNominalSampleRate), Float64(0)) ?? 48_000 }
         let recent = lastPlayed.filter { Date().timeIntervalSince($0.value) < Self.linger }
         i.lingering = Set(recent.keys)
@@ -171,7 +175,7 @@ enum AudioPlan {
         let want = Dictionary(wanted.filter { !failed.contains($0) }.map { ($0.app, $0) }, uniquingKeysWith: { a, _ in a })
         let drop = specs.filter { want[$0.key] != $0.value }.map(\.key), make = want.values.filter { specs[$0.app] != $0 }
         specs = want
-        let params = want.keys.reduce(into: [String: AudioParams]()) { $0[$1] = AudioPlan.params($1, levels ?? [:], dynamic) }
+        let params = want.keys.reduce(into: [String: AudioParams]()) { $0[$1] = AudioPlan.params($1, levels ?? [:], dynamic, apps: dynamicApps) }
         let devices = AudioSystem.shared.devices.reduce(into: [String: AudioDeviceInfo]()) { $0[$1.uid] = $1 }
         for k in Array(errors.keys) where want[k] == nil && !failed.contains(where: { $0.app == k }) { errors[k] = nil }
         let box = engines

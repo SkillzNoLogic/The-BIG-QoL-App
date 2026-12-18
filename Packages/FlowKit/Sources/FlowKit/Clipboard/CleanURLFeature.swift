@@ -3,9 +3,16 @@ import SwiftUI
 import QoLCore
 
 @MainActor final class CleanURLFeature: Feature {
+    /// Edited rules have their own Restore button: kept when the options are reset.
+    override var keysKeptOnReset: Set<String> { ["clean-url.rules"] }
     @Setting("clean-url.rules") var rules = URLCleaner.defaultRules
     @Setting("clean-url.auto") var auto = false { didSet { syncTimer() } }
     @Setting("clean-url.notify") var notify = true
+    @Setting("clean-url.stripFragment") var stripFragment = false
+    @Setting("clean-url.upgradeHTTPS") var upgradeHTTPS = false
+    @Setting("clean-url.inLauncher") var inLauncher = true
+    @Setting("clean-url.ignoredApps") var ignoredApps: [String] = []
+    var options: URLCleaner.Options { .init(stripFragment: stripFragment, upgradeHTTPS: upgradeHTTPS) }
     private let pasteboard: NSPasteboard
     private var timer: Timer?, active = false
     private(set) var autoGuard = AutoCleanGuard()
@@ -34,7 +41,7 @@ import QoLCore
     @discardableResult func tick() -> AutoCleanGuard.Decision {
         let items = pasteboard.pasteboardItems ?? []
         let d = autoGuard.decide(changeCount: pasteboard.changeCount, itemCount: items.count, types: Self.declaredTypes(items),
-                                 text: pasteboard.string(forType: .string), rules: rules, busy: TextBridge.isBorrowing)
+                                 text: pasteboard.string(forType: .string), rules: rules, options: options, busy: TextBridge.isBorrowing || frontIsIgnored)
         if case .clean(let from, let to) = d {
             write(URLPasteboard.rewrite(snapshot(items), from: from, to: to))
             if notify { Toast.show("Link cleaned", icon: "link") }
@@ -42,18 +49,20 @@ import QoLCore
         return d
     }
 
+    private var frontIsIgnored: Bool { NSWorkspace.shared.frontmostApplication?.bundleIdentifier.map(ignoredApps.contains) ?? false }
+
     /// The manual command. Returns the message shown.
     @discardableResult func cleanClipboard() -> String {
         let items = pasteboard.pasteboardItems ?? []
         guard let text = pasteboard.string(forType: .string), !text.trimmed.isEmpty else { return report("The clipboard holds no link", "link") }
         let types = Set(Self.declaredTypes(items)).subtracting([URLPasteboard.marker])
         if let url = URLCleaner.singleURL(text) {
-            let c = URLCleaner.clean(url, rules: rules)
+            let c = URLCleaner.clean(url, rules: rules, options: options)
             guard c != url else { return report("The link is already clean", "checkmark.circle") }
             if items.count == 1, types.isSubset(of: URLPasteboard.linkTypes) { write(URLPasteboard.rewrite(snapshot(items), from: url, to: c)) } else { writePlain(c) }
             return report("Link cleaned", "link")
         }
-        let r = URLCleaner.cleanText(text, rules: rules)
+        let r = URLCleaner.cleanText(text, rules: rules, options: options)
         guard r.count > 0 else { return report("No link on the clipboard needed cleaning", "checkmark.circle") }
         writePlain(r.text)
         return report("Cleaned \(r.count) link\(r.count == 1 ? "" : "s"); the clipboard now holds plain text", "link")
@@ -74,8 +83,8 @@ import QoLCore
 
     /// What the launcher shows when a link with trackers is typed or pasted into it.
     func launcherAnswer(_ q: String) -> (clean: String, removed: Int)? {
-        guard let u = URLCleaner.singleURL(q) else { return nil }
-        let c = URLCleaner.clean(u, rules: rules)
+        guard inLauncher, let u = URLCleaner.singleURL(q) else { return nil }
+        let c = URLCleaner.clean(u, rules: rules, options: options)
         return c == u ? nil : (c, max(0, u.count - c.count))
     }
     func resetRules() { rules = URLCleaner.defaultRules.map { var r = $0; r.id = UUID(); return r } }
@@ -97,9 +106,20 @@ struct CleanURLSettings: View {
                 Toggle("Clean links automatically when they are copied", isOn: $f.auto)
                 Toggle("Show a message when a link was cleaned", isOn: $f.notify).disabled(!f.auto)
             }
+            SettingsGroup("Cleaning", footer: "These apply to every link, whatever the rules say.") {
+                SettingsRow("Remove the part after “#”", detail: "Some sites keep the page position or state there.") { Toggle("", isOn: $f.stripFragment) }
+                SettingsRow("Change http:// to https://", detail: "A few old sites do not offer https.") { Toggle("", isOn: $f.upgradeHTTPS) }
+                SettingsRow("Offer cleaned links in the launcher", detail: "Paste a link into the launcher to get its clean form.") { Toggle("", isOn: $f.inLauncher) }
+            }
+            SettingsGroup("Leave alone in", footer: "Links copied while one of these apps is in front are not cleaned automatically.") {
+                ForEach(f.ignoredApps, id: \.self) { id in
+                    SettingsRow(NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.deletingPathExtension().lastPathComponent ?? id) { Button { f.ignoredApps.removeAll { $0 == id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain).accessibilityLabel("Remove \(id)") }
+                }
+                Button("Add App…") { if let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier, !f.ignoredApps.contains(id) { f.ignoredApps.append(id) } }
+            }
             SettingsGroup("Try it") {
                 TextField("Link", text: $sample).textFieldStyle(.roundedBorder)
-                let c = URLCleaner.clean(sample.trimmed, rules: f.rules)
+                let c = URLCleaner.clean(sample.trimmed, rules: f.rules, options: f.options)
                 Text(c == sample.trimmed ? "Nothing to remove" : c).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(4)
             }
             SettingsGroup("Rules", footer: "Sites: empty means every site; “example.com” includes its subdomains; “amazon.*” covers amazon.de, amazon.co.uk and so on. Parameters are separated by commas; a trailing * matches the start of a name, as in utm_*.") {

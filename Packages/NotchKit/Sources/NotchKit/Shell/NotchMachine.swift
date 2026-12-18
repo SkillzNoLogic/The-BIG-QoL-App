@@ -12,6 +12,10 @@ struct NotchMachine: Equatable {
         var expandOnHover = true
         var hoverDelay = 0.35
         var closeDelay = 0.25
+        /// A click on the closed notch opens it.
+        var openOnClick = true
+        /// A two-finger swipe down on the closed notch opens it.
+        var openOnSwipe = true
     }
     enum Event: Equatable {
         case hoverIn, hoverOut
@@ -52,7 +56,7 @@ struct NotchMachine: Equatable {
             phase = .closed
             return []
         case .click, .swipeDown:
-            guard phase != .expanded else { return [] }
+            guard phase != .expanded, e == .click ? c.openOnClick : c.openOnSwipe else { return [] }
             phase = .expanded
             return [.cancelTimers, .haptic]
         case .open:

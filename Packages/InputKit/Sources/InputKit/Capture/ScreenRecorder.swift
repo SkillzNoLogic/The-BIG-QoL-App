@@ -15,6 +15,21 @@ final class ScreenRecorder: Feature {
     @Setting("screen-recorder.gif-width") var gifWidth = 800
     @Setting("screen-recorder.export-quality") var exportQuality = EditExport.Quality.original
     @Setting("screen-recorder.track-clicks") var trackClicks = true
+    /// Seconds of countdown before recording starts.
+    @Setting("screen-recorder.countdown") var countdown = 0
+    @Setting("screen-recorder.show-bar") var showBar = true
+    @Setting("screen-recorder.bar-spot") var barSpot = ScreenSpot.bottom
+    /// Circles around clicks, drawn by macOS into the video.
+    @Setting("screen-recorder.show-clicks") var showClicks = false
+    /// Stops by itself after this many minutes; 0 never.
+    @Setting("screen-recorder.max-minutes") var maxMinutes = 0
+    @Setting("screen-recorder.prefix") var prefix = "Recording"
+    enum After: String, Codable, CaseIterable {
+        case panel, nothing, play, reveal, edit
+        var title: String { switch self { case .panel: "Show the options"; case .nothing: "Nothing"; case .play: "Play it"; case .reveal: "Show in Finder"; case .edit: "Open the editor" } }
+    }
+    @Setting("screen-recorder.after") var after = After.panel
+    @Setting("screen-recorder.sound") var sound = FeedbackSound.none
     @Published private(set) var phase = Phase.idle
     @Published private(set) var elapsed = 0.0
     @Published private(set) var lastFile: URL?
@@ -85,10 +100,15 @@ final class ScreenRecorder: Feature {
         }
         guard isRunning else { throw CancellationError() }
         guard let s = screen else { throw FeatureError("No display is connected.") }
+        for n in stride(from: min(max(countdown, 0), 10), to: 0, by: -1) {
+            Toast.show("Recording in \(n)…", icon: "record.circle"); try await Task.sleep(for: .seconds(1))
+            guard isRunning else { throw CancellationError() }
+        }
+        if countdown > 0 { try await Task.sleep(for: .seconds(1.2)) } // the countdown message must not be in the video
         showBar(on: s)
         let mine = CGWindowID(bar?.windowNumber ?? 0)
         let c = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        let o = RecordingOptions(fps: fps, hevc: hevc, systemAudio: systemAudio, microphone: microphone, cursor: cursor)
+        let o = RecordingOptions(fps: fps, hevc: hevc, systemAudio: systemAudio, microphone: microphone, cursor: cursor, clicks: showClicks)
         let new: RecordingSession
         if let window {
             guard let w = c.windows.first(where: { $0.windowID == window }) else { throw FeatureError("The window has closed.") }
@@ -107,15 +127,23 @@ final class ScreenRecorder: Feature {
         try await new.start()
         guard isRunning else { await finish(); return }
         phase = .recording
+        Feedback.play(sound)
         if trackClicks {
             let t = ClickTracker(), region = area ?? (window == nil ? s.frame : nil)
             t.region = { region ?? window.flatMap(Self.frame(of:)) }
             t.clock = { [weak self] in guard let s = self?.session, !s.isPaused else { return nil }; return s.elapsed }
             t.start(); tracker = t
         }
-        let tick = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { if let s = self?.session { self?.elapsed = s.elapsed } } }
+        let limit = Self.limit(minutes: maxMinutes)
+        let tick = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated {
+            guard let self, let s = self.session else { return }
+            self.elapsed = s.elapsed
+            if let limit, s.elapsed >= limit, self.phase == .recording { Toast.show("Recording stopped after \(self.maxMinutes) min", icon: "stop.circle"); self.stopRecording() }
+        } }
         RunLoop.main.add(tick, forMode: .common); timer = tick
     }
+    /// Seconds after which a recording stops, or nil.
+    static func limit(minutes: Int) -> Double? { minutes > 0 ? Double(minutes) * 60 : nil }
     func togglePause() {
         enqueue { [self] in
             guard let s = session, phase == .recording || phase == .paused else { return }
@@ -131,12 +159,21 @@ final class ScreenRecorder: Feature {
         let clicks = tracker?.clicks ?? []; tracker?.stop()
         await s.stop()
         do {
-            let u = try await s.export(to: try ShotFolder.ensure(folder))
+            let u = try await s.export(to: try ShotFolder.ensure(folder), prefix: prefix)
             if !clicks.isEmpty {
                 do { try await Task.detached { try ClickLog.write(clicks, to: u) }.value }
                 catch { Toast.show("Automatic zoom will not be available: \(error.localizedDescription)", icon: "exclamationmark.triangle") }
             }
-            lastFile = u; cleanup(); if isRunning { showResult(u) }
+            lastFile = u; cleanup(); Feedback.play(sound)
+            if isRunning {
+                switch after {
+                case .panel: showResult(u)
+                case .nothing: Toast.show("Recording saved", icon: "checkmark.circle")
+                case .play: NSWorkspace.shared.open(u)
+                case .reveal: NSWorkspace.shared.activateFileViewerSelecting([u])
+                case .edit: edit(u)
+                }
+            }
         } catch { cleanup(); Toast.show("Not saved: \(error.localizedDescription)", icon: "exclamationmark.triangle") }
     }
     func exportGIF(_ u: URL) {
@@ -176,8 +213,11 @@ final class ScreenRecorder: Feature {
         Task { await m.load() }
     }
     private func showBar(on s: NSScreen) {
-        let p = FloatingPanel(size: CGSize(width: 190, height: 44), level: .statusBar) { RecordingBar(f: self) }
-        p.setFrameOrigin(CGPoint(x: s.visibleFrame.midX - 95, y: s.visibleFrame.minY + 24)); p.orderFrontRegardless(); bar = p
+        let size = CGSize(width: 190, height: 44)
+        let p = FloatingPanel(size: size, level: .statusBar) { RecordingBar(f: self) }
+        p.setFrameOrigin(barSpot.origin(size, in: s.visibleFrame, side: 24, top: 24, bottom: 24)); bar = p
+        // Kept out of the video either way; hidden, the recording is stopped with its command or shortcut.
+        if showBar { p.orderFrontRegardless() }
     }
     private func showResult(_ u: URL) {
         result?.orderOut(nil)
@@ -231,6 +271,14 @@ private struct ScreenRecorderView: View {
                 }
             }
         }
+        SettingsGroup("Recording", footer: "Without the control bar, stop with “Stop Recording” from the menu bar, the launcher or its shortcut.") {
+            SettingsRow("Countdown") { Picker("Countdown", selection: $f.countdown) { ForEach([0, 3, 5, 10], id: \.self) { Text($0 == 0 ? "None" : "\($0) s").tag($0) } }.frame(width: 90) }
+            SettingsRow("Stop after") { Picker("Stop after", selection: $f.maxMinutes) { ForEach([0, 1, 5, 10, 30, 60], id: \.self) { Text($0 == 0 ? "No limit" : "\($0) min").tag($0) } }.frame(width: 110) }
+            ToggleRow(title: "Show the control bar", isOn: $f.showBar)
+            if f.showBar { SpotRow(title: "Control bar", spot: $f.barSpot) }
+            SettingsRow("When it is saved") { Picker("When it is saved", selection: $f.after) { ForEach(ScreenRecorder.After.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 170) }
+            SoundRow(title: "Sound on start and save", sound: $f.sound)
+        }
         SettingsGroup("Sound") {
             SettingsRow("System sound") { Toggle("System sound", isOn: $f.systemAudio).toggleStyle(.switch) }
             SettingsRow("Microphone") { Toggle("Microphone", isOn: $f.microphone).toggleStyle(.switch) }
@@ -240,6 +288,8 @@ private struct ScreenRecorderView: View {
             SettingsRow("Frames per second") { Picker("Frames per second", selection: $f.fps) { Text("30").tag(30); Text("60").tag(60) }.pickerStyle(.segmented).frame(width: 110) }
             SettingsRow("Smaller files (HEVC)", detail: "Off uses H.264, which plays everywhere.") { Toggle("HEVC", isOn: $f.hevc).toggleStyle(.switch) }
             SettingsRow("Show the pointer") { Toggle("Show the pointer", isOn: $f.cursor).toggleStyle(.switch) }
+            if f.cursor { ToggleRow(title: "Highlight clicks", detail: "macOS draws a circle around each click in the video.", isOn: $f.showClicks) }
+            SettingsRow("File name", detail: "The date and time follow it.") { TextField("File name", text: $f.prefix, prompt: Text("Recording")).textFieldStyle(.roundedBorder).frame(width: 170) }
         }
         SettingsGroup("Editing", footer: "Trim, cut, blur, zoom towards clicks, and export as MP4 or GIF. Clicks are stored with the recording file.") {
             SettingsRow("Note clicks for automatic zoom") { Toggle("Note clicks", isOn: $f.trackClicks).toggleStyle(.switch) }

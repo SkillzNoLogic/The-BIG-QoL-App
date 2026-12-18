@@ -58,10 +58,19 @@ enum LocalSendClient {
 }
 
 @MainActor final class LocalSendFeature: Feature {
+    /// This Mac's identity towards paired devices: kept when the options are reset.
+    override var keysKeptOnReset: Set<String> { ["localsend.fingerprint"] }
     @Setting("localsend.alias") var alias = Host.current().localizedName ?? "Mac"
     @Setting("localsend.receive") var receive = true
     @Setting("localsend.folder") var folder = NSHomeDirectory() + "/Downloads"
     @Setting("localsend.fingerprint") var fingerprint = LocalSendReceiver.random()
+    @Setting("localsend.reveal") var reveal = false
+    @Setting("localsend.notify") var notify = true
+    @Setting("localsend.maxIncomingMB") var maxIncomingMB = 0.0
+    @Setting("localsend.encryptedOnly") var encryptedOnly = false
+    private var arrived: [URL] = []
+    /// Devices offered for sending.
+    var shownPeers: [LocalSend.Peer] { encryptedOnly ? peers.filter(\.isHTTPS) : peers }
     @Published private(set) var peers: [LocalSend.Peer] = []
     @Published private(set) var status: String?
     @Published private(set) var progress: Double?
@@ -85,9 +94,9 @@ enum LocalSendClient {
             accept: { [weak self] p, ip in await self?.ask(p, ip) ?? false },
             registered: { [weak self] x, ip in Task { @MainActor in self?.add(x, ip) } },
             progress: { [weak self] _, n, t in Task { @MainActor in self?.progress = t > 0 ? Double(n) / Double(t) : nil } },
-            received: { [weak self] u in Task { @MainActor in self?.status = "Received \(u.lastPathComponent)" } },
+            received: { [weak self] u in Task { @MainActor in self?.status = "Received \(u.lastPathComponent)"; self?.arrived.append(u) } },
             failed: { [weak self] m in Task { @MainActor in self?.status = m; self?.progress = nil } },
-            ended: { [weak self] ok in Task { @MainActor in self?.progress = nil; Toast.show(ok ? "Files received in \((self?.folder as NSString?)?.lastPathComponent ?? "Downloads")" : "The sender cancelled", icon: "wifi") } }))
+            ended: { [weak self] ok in Task { @MainActor in self?.finished(ok) } }))
         s.receiver.enabled = receive; s.receiver.pin = Keychain.get(Self.pinKey) ?? ""
         server = s
         task = Task { [weak self] in
@@ -96,6 +105,14 @@ enum LocalSendClient {
             while !Task.isCancelled { guard let self else { return }; self.discovery?.announce(self.me); self.peers.removeAll { Date().timeIntervalSince($0.seen) > 180 }; try? await Task.sleep(for: .seconds(60)) }
         }
     }
+    private func finished(_ ok: Bool) {
+        progress = nil
+        let got = arrived; arrived = []
+        if notify { Toast.show(ok ? "Files received in \((folder as NSString).lastPathComponent)" : "The sender cancelled", icon: "wifi") }
+        if ok, reveal, !got.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(got) }
+    }
+    /// Incoming transfers above the limit (in MB; 0 = none) are declined without asking.
+    static func tooLarge(_ bytes: Int64, limitMB: Double) -> Bool { limitMB > 0 && Double(bytes) > limitMB * 1_000_000 }
     override func stop() { task?.cancel(); task = nil; sending?.cancel(); server?.stop(); server = nil; discovery?.stop(); discovery = nil; panel.close(); peers = []; progress = nil; status = nil }
     func restart() { if isRunning { stop(); do { try start() } catch { fail(error.localizedDescription) } } }
 
@@ -113,6 +130,7 @@ enum LocalSendClient {
     private func ask(_ p: LocalSend.Prepare, _ ip: String) async -> Bool {
         let names = p.files.values.map { LocalSend.safeFileName($0.fileName) }.sorted(), size = p.files.values.reduce(Int64(0)) { $0.addingReportingOverflow($1.size).partialValue }
         let free = (try? URL(fileURLWithPath: folder).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage) ?? .max
+        if Self.tooLarge(size, limitMB: maxIncomingMB) { Toast.show("Declined \(size.fileSize) from \(p.info.alias.prefix(40)): over your limit", icon: "wifi.exclamationmark"); return false }
         guard size < free else { Toast.show("Not enough space to receive files from \(p.info.alias.prefix(40))", icon: "externaldrive.badge.exclamationmark"); return false }
         return confirm("Receive \(names.count == 1 ? "“\(names[0])”" : "\(names.count) files") from \(p.info.alias.prefix(60))?", "\(names.prefix(6).joined(separator: "\n"))\(names.count > 6 ? "\n…" : "")\n\n\(size.fileSize), from \(ip). Saved in \(folder.replacingOccurrences(of: NSHomeDirectory(), with: "~")).", button: "Accept", destructive: false)
     }
@@ -197,8 +215,8 @@ struct LocalSendPanel: View {
             HStack { Text("LocalSend").font(.headline); Spacer(); Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction) }
             DropZone(text: f.files.isEmpty ? "Drop files here" : f.files.count == 1 ? f.files[0].lastPathComponent : "\(f.files.count) items", icon: "arrow.up.doc", over: over).frame(height: 90).onFileDrop($over) { f.files = $0 }.onTapGesture { f.files = pickFiles() }
             HStack { Text("Devices").font(.subheadline.weight(.semibold)); Spacer(); Button("Add by Address…") { f.addManually() }.controlSize(.small) }
-            if f.peers.isEmpty { EmptyState("Looking for devices. Open LocalSend on the other device.", "wifi") }
-            else { ScrollView { VStack { ForEach(f.peers) { p in HStack { Image(systemName: p.device.deviceType == "mobile" ? "iphone" : "desktopcomputer"); VStack(alignment: .leading) { Text(p.device.alias); Text("\(p.host)\(p.isHTTPS ? "" : " · not encrypted")").font(.caption).foregroundStyle(.secondary) }; Spacer(); Button("Send") { f.send(f.files, to: p) }.disabled(f.files.isEmpty || f.isSending) } } } } }
+            if f.shownPeers.isEmpty { EmptyState(f.peers.isEmpty ? "Looking for devices. Open LocalSend on the other device." : "Only devices without encryption were found.", "wifi") }
+            else { ScrollView { VStack { ForEach(f.shownPeers) { p in HStack { Image(systemName: p.device.deviceType == "mobile" ? "iphone" : "desktopcomputer"); VStack(alignment: .leading) { Text(p.device.alias); Text("\(p.host)\(p.isHTTPS ? "" : " · not encrypted")").font(.caption).foregroundStyle(.secondary) }; Spacer(); Button("Send") { f.send(f.files, to: p) }.disabled(f.files.isEmpty || f.isSending) } } } } }
             if let p = f.progress { HStack { ProgressView(value: min(1, p)); if f.isSending { Button("Cancel") { f.cancelSending() }.controlSize(.small) } } }
             if let s = f.status { Text(s).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
         }.padding(16)
@@ -207,12 +225,22 @@ struct LocalSendPanel: View {
 struct LocalSendSettings: View {
     @ObservedObject var f: LocalSendFeature
     var body: some View {
-        SettingsGroup(footer: "The PIN is asked from everyone who sends files to this Mac. You are asked before anything is saved.") {
-            SettingsRow("Name shown to others") { TextField("Name", text: $f.alias).textFieldStyle(.roundedBorder).frame(width: 200).onSubmit { f.restart() } }
-            Toggle("Receive files", isOn: $f.receive).onChange(of: f.receive) { f.restart() }
-            SettingsRow("Save to", detail: f.folder.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { Button("Choose…") { if let u = pickFiles(folders: true, multiple: false).first { f.folder = u.path; f.restart() } } }
-            KeyField(title: "PIN", key: LocalSendFeature.pinKey, detail: "Optional", prompt: "None") { f.restart() }
-            Button("Open LocalSend Window") { f.show() }.disabled(!f.isRunning)
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("This Mac", footer: "The PIN is asked from everyone who sends files to this Mac. You are asked before anything is saved.") {
+                SettingsRow("Name shown to others") { TextField("Name", text: $f.alias).textFieldStyle(.roundedBorder).frame(width: 200).onSubmit { f.restart() } }
+                Toggle("Receive files", isOn: $f.receive).onChange(of: f.receive) { f.restart() }
+                SettingsRow("Save to", detail: f.folder.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { Button("Choose…") { if let u = pickFiles(folders: true, multiple: false).first { f.folder = u.path; f.restart() } } }
+                KeyField(title: "PIN", key: LocalSendFeature.pinKey, detail: "Optional", prompt: "None") { f.restart() }
+                Button("Open LocalSend Window") { f.show() }.disabled(!f.isRunning)
+            }
+            SettingsGroup("Receiving") {
+                SliderRow("Decline transfers over", value: $f.maxIncomingMB, in: 0...10000) { $0 < 1 ? "No limit" : Int64($0 * 1_000_000).fileSize }
+                Toggle("Show a message when files arrive", isOn: $f.notify)
+                Toggle("Show received files in Finder", isOn: $f.reveal)
+            }.disabled(!f.receive)
+            SettingsGroup("Sending") {
+                SettingsRow("Only offer encrypted devices", detail: "Hides devices that accept files over plain HTTP.") { Toggle("", isOn: $f.encryptedOnly) }
+            }
         }
     }
 }
@@ -227,6 +255,11 @@ struct LocalSendSettings: View {
     }
 }
 @MainActor final class AirDropFeature: Feature {
+    @Setting("quick-airdrop.closeAfterSend") var closeAfterSend = false
+    @Setting("quick-airdrop.windowSize") var windowSize = 1.0
+    @Setting("quick-airdrop.inNotch") var inNotch = true
+    @Setting("quick-airdrop.localPaths") var localPaths = false
+    @Setting("quick-airdrop.linksAsLinks") var linksAsLinks = true
     private let panel = PanelHost(closesOnBlur: false)
     init() { super.init(FeatureInfo(id: "quick-airdrop", title: "Quick AirDrop", summary: "Send the Finder selection, dropped files or the clipboard with AirDrop.", icon: "dot.radiowaves.left.and.right", category: .integrations, keywords: ["share", "send", "iphone"], limitations: "macOS always shows its own window to choose the receiver. Reading the Finder selection asks for permission to control Finder.")) }
     override func stop() { panel.close(); anchor?.orderOut(nil); anchor = nil }
@@ -234,18 +267,21 @@ struct LocalSendSettings: View {
     private func clipboard() {
         let pb = NSPasteboard.general
         if let f = pb.readObjects(forClasses: [NSURL.self]) as? [URL], !f.isEmpty { AirDrop.send(f) } else if let i = NSImage(pasteboard: pb) { AirDrop.send([i]) }
-        else if let s = pb.string(forType: .string), !s.isEmpty { if ClipContent.isLink(s), let u = URL(string: s.trimmed) { AirDrop.send([u]) } else { AirDrop.send([s]) } } else { Toast.show("The clipboard is empty", icon: "doc.on.clipboard") }
+        else if let s = pb.string(forType: .string), !s.isEmpty { if linksAsLinks, ClipContent.isLink(s), let u = URL(string: s.trimmed) { AirDrop.send([u]) } else { AirDrop.send([s]) } } else { Toast.show("The clipboard is empty", icon: "doc.on.clipboard") }
     }
     /// A public link for iCloud Drive files; otherwise the local address, and the message says so.
     private func copyLink(_ u: URL) {
+        let paths = localPaths
         Task {
             let link: URL? = await Task.detached { FileManager.default.isUbiquitousItem(at: u) ? try? FileManager.default.url(forPublishingUbiquitousItemAt: u, expiration: nil) : nil }.value
+            if link == nil, paths { LauncherSources.copy(u.path, "Path copied. It works only on this Mac."); return }
             LauncherSources.copy((link ?? u).absoluteString, link != nil ? "iCloud link copied" : "Link copied. It works only on this Mac.")
         }
     }
+    override var settingsView: AnyView? { AnyView(AirDropSettings(f: self)) }
     override var commands: [QoLCommand] {
         [QoLCommand(id: "quick-airdrop.selection", title: "AirDrop Finder Selection", icon: "dot.radiowaves.left.and.right") { [weak self] in self?.selection { AirDrop.send($0) } },
-         QoLCommand(id: "quick-airdrop.window", title: "AirDrop Drop Window", icon: "tray.and.arrow.up") { [weak self] in guard let self else { return }; self.panel.isOpen ? self.panel.close() : self.panel.show(CGSize(width: 260, height: 190), key: false) { AirDropZone(close: { [weak self] in self?.panel.close() }).padding(10) } },
+         QoLCommand(id: "quick-airdrop.window", title: "AirDrop Drop Window", icon: "tray.and.arrow.up") { [weak self] in guard let self else { return }; if self.panel.isOpen { self.panel.close(); return }; let k = self.windowSize.clamped(to: 0.7...2); self.panel.show(CGSize(width: 260 * k, height: 190 * k), key: false) { AirDropZone(close: { [weak self] in self?.panel.close() }, sent: { [weak self] in if self?.closeAfterSend == true { self?.panel.close() } }).padding(10) } },
          QoLCommand(id: "quick-airdrop.clipboard", title: "AirDrop Clipboard", icon: "doc.on.clipboard") { [weak self] in self?.clipboard() },
          QoLCommand(id: "quick-airdrop.copy-link", title: "Copy Link to Selected File", icon: "link") { [weak self] in self?.selection { if let u = $0.first { self?.copyLink(u) } } },
          QoLCommand(id: "quick-airdrop.share", title: "Share Finder Selection…", icon: "square.and.arrow.up") { [weak self] in self?.selection { self?.share($0) } }]
@@ -256,13 +292,30 @@ struct LocalSendSettings: View {
         w.isReleasedWhenClosed = false; w.alphaValue = 0.01; w.setFrameOrigin(NSEvent.mouseLocation); w.orderFrontRegardless(); anchor = w; NSApp.activate()
         if let v = w.contentView { NSSharingServicePicker(items: u).show(relativeTo: v.bounds, of: v, preferredEdge: .minY) }
     }
-    override var notchWidgets: [NotchWidget] { [NotchWidget(id: "quick-airdrop.drop", title: "AirDrop", icon: "dot.radiowaves.left.and.right", size: .small) { AirDropZone(close: nil) }] }
+    override var notchWidgets: [NotchWidget] { !inNotch ? [] : [NotchWidget(id: "quick-airdrop.drop", title: "AirDrop", icon: "dot.radiowaves.left.and.right", size: .small) { AirDropZone(close: nil) }] }
+}
+struct AirDropSettings: View {
+    @ObservedObject var f: AirDropFeature
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Drop window", footer: "The notch tile appears while the notch is on.") {
+                Toggle("Show a drop tile in the notch", isOn: $f.inNotch)
+                SliderRow("Size", value: $f.windowSize, in: 0.7...2) { "\(Int($0 * 100)) %" }
+                Toggle("Close it after sending", isOn: $f.closeAfterSend)
+            }
+            SettingsGroup("Clipboard") { Toggle("Send a copied web address as a link, not as text", isOn: $f.linksAsLinks) }
+            SettingsGroup("Links to files", footer: "Applies to files in iCloud Drive; other files get a link that works only on this Mac.") {
+                SettingsRow("For other files, copy", detail: "“Copy Link to Selected File”") { Picker("", selection: $f.localPaths) { Text("A file:// link").tag(false); Text("The plain path").tag(true) }.frame(width: 140) }
+            }
+        }
+    }
 }
 struct AirDropZone: View {
     let close: (() -> Void)?
+    var sent: () -> Void = {}
     @State private var over = false
     var body: some View {
-        DropZone(text: "Drop to AirDrop", icon: "dot.radiowaves.left.and.right", over: over).onFileDrop($over) { AirDrop.send($0) }.onTapGesture { let u = pickFiles(prompt: "AirDrop"); if !u.isEmpty { AirDrop.send(u) } }
+        DropZone(text: "Drop to AirDrop", icon: "dot.radiowaves.left.and.right", over: over).onFileDrop($over) { AirDrop.send($0); sent() }.onTapGesture { let u = pickFiles(prompt: "AirDrop"); if !u.isEmpty { AirDrop.send(u); sent() } }
             .overlay(alignment: .topTrailing) { if let close { Button(action: close) { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.secondary).padding(8).accessibilityLabel("Close") } }
     }
 }

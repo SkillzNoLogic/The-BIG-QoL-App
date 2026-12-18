@@ -47,6 +47,13 @@ final class InstantScreenshots: Feature {
     @Setting("instant-screenshots.shadow") var shadow = true { didSet { changed() } }
     @Setting("instant-screenshots.name") var name = "" { didSet { changed() } }
     @Setting("instant-screenshots.date") var includeDate = true { didSet { changed() } }
+    /// Keep Apple's floating thumbnail after all.
+    @Setting("instant-screenshots.thumbnail") var thumbnail = false { didSet { changed() } }
+    /// Include the pointer; off leaves Apple's own setting alone.
+    @Setting("instant-screenshots.cursor") var cursor = false { didSet { changed() } }
+    /// Where pictures go: "" for the folder (Apple's own setting is left alone), or clipboard or preview.
+    @Setting("instant-screenshots.target") var target = "" { didSet { changed() } }
+    static let targets: [(String, String)] = [("", "Folder"), ("clipboard", "Clipboard"), ("preview", "Preview")]
     @Setting("instant-screenshots.saved") private var patch = PrefPatch()
     var store: PrefStore = ScreenCapturePrefs()
 
@@ -56,7 +63,9 @@ final class InstantScreenshots: Feature {
             limitations: "Changes the settings of Apple's own screenshot tool. They return to what they were when this is turned off or the app quits."))
     }
     var wanted: [String: Any] {
-        var w: [String: Any] = ["show-thumbnail": false, "location": (folder as NSString).expandingTildeInPath, "type": format, "disable-shadow": !shadow, "include-date": includeDate]
+        var w: [String: Any] = ["show-thumbnail": thumbnail, "location": (folder as NSString).expandingTildeInPath, "type": format, "disable-shadow": !shadow, "include-date": includeDate]
+        if cursor { w["showsCursor"] = true }
+        if Self.targets.contains(where: { $0.0 == target && !target.isEmpty }) { w["target"] = target }
         let n = name.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
         if !n.isEmpty { w["name"] = n }
         return w
@@ -70,6 +79,8 @@ final class InstantScreenshots: Feature {
         guard isRunning else { return }
         do { try start() } catch { fail(error.localizedDescription) }
     }
+    /// Apple's own screenshot settings as they were, to be put back.
+    override var keysKeptOnReset: Set<String> { ["instant-screenshots.saved"] }
     override var settingsView: AnyView? { AnyView(InstantScreenshotsView(f: self)) }
 }
 struct FolderRow: View {
@@ -87,12 +98,17 @@ struct FolderRow: View {
 private struct InstantScreenshotsView: View {
     @ObservedObject var f: InstantScreenshots
     var body: some View {
-        SettingsGroup {
+        SettingsGroup("Files") {
+            SettingsRow("Send to") { Picker("Send to", selection: $f.target) { ForEach(InstantScreenshots.targets, id: \.0) { Text($0.1).tag($0.0) } }.frame(width: 130) }
             FolderRow(title: "Save to", path: $f.folder)
             SettingsRow("Format") { Picker("Format", selection: $f.format) { Text("PNG").tag("png"); Text("JPEG").tag("jpg"); Text("HEIC").tag("heic"); Text("PDF").tag("pdf"); Text("TIFF").tag("tiff") }.frame(width: 110) }
             SettingsRow("Name", detail: "Leave empty for “Screenshot”.") { TextField("Name", text: $f.name, prompt: Text("Screenshot")).textFieldStyle(.roundedBorder).frame(width: 170) }
             SettingsRow("Date in the name") { Toggle("Date in the name", isOn: $f.includeDate).toggleStyle(.switch) }
+        }
+        SettingsGroup("Picture", footer: "These change Apple's own screenshot settings while this is on, and are put back when it is turned off.") {
             SettingsRow("Window shadow") { Toggle("Window shadow", isOn: $f.shadow).toggleStyle(.switch) }
+            ToggleRow(title: "Include the pointer", isOn: $f.cursor)
+            ToggleRow(title: "Floating thumbnail", detail: "Off saves at once, without waiting.", isOn: $f.thumbnail)
         }
     }
 }

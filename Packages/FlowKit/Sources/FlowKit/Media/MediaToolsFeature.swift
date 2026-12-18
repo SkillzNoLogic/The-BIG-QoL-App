@@ -12,7 +12,7 @@ struct MediaJob: Identifiable {
     var isActive: Bool { switch status { case .queued, .running: true; default: false } }
 }
 
-enum MediaTab: String, CaseIterable { case video = "Video", images = "Images", watermark = "Watermark", shrink = "Shrink", archive = "Zip", text = "Text" }
+enum MediaTab: String, CaseIterable, Codable { case video = "Video", images = "Images", watermark = "Watermark", shrink = "Shrink", archive = "Zip", text = "Text" }
 
 @MainActor final class MediaToolsFeature: Feature {
     @Setting("media-tools.compress") var compress = VideoCompressOptions()
@@ -26,6 +26,11 @@ enum MediaTab: String, CaseIterable { case video = "Video", images = "Images", w
     /// Empty: next to the originals.
     @Setting("media-tools.folder") var folder = ""
     @Setting("media-tools.parallel") var parallel = MediaToolsFeature.defaultParallel
+    @Setting("media-tools.defaultTab") var defaultTab = MediaTab.video
+    @Setting("media-tools.width") var width = 600.0
+    @Setting("media-tools.height") var height = 640.0
+    @Setting("media-tools.notify") var notify = true
+    @Setting("media-tools.reveal") var reveal = false
 
     @Published var inputs: [URL] = []
     @Published var tab: MediaTab = .video
@@ -42,7 +47,9 @@ enum MediaTab: String, CaseIterable { case video = "Video", images = "Images", w
             icon: "photo.stack", category: .productivity, maturity: .beta,
             keywords: ["video", "compress", "gif", "trim", "mp4", "image", "convert", "heic", "webp", "watermark", "pdf", "zip", "unzip", "ocr", "text"],
             limitations: "WebP can be read but not written: macOS's ImageIO has no WebP encoder. Compressed video decodes to 8-bit, so HDR becomes SDR. Only the first frame of animated pictures is converted. PDF shrinking re-compresses the pictures inside (Quartz filter) and keeps the result only if it is smaller; text-only PDFs rarely shrink, and password-protected PDFs are skipped. Zipping and unzipping cannot be interrupted halfway; a cancelled result is discarded."))
+        tab = defaultTab
     }
+    override func settingsDidReset() { tab = defaultTab }
 
     override func stop() {
         for (_, (t, c)) in running { c.cancel(); t.cancel() }
@@ -59,7 +66,7 @@ enum MediaTab: String, CaseIterable { case video = "Video", images = "Images", w
 
     func show(_ tab: MediaTab? = nil) {
         if let tab { self.tab = tab }
-        panel.show(CGSize(width: 600, height: 640)) { MediaToolsPanel(f: self, close: { [weak self] in self?.panel.close() }) }
+        panel.show(CGSize(width: width.clamped(to: 520...1200), height: height.clamped(to: 520...1200))) { MediaToolsPanel(f: self, close: { [weak self] in self?.panel.close() }) }
     }
 
     /// Starts one job per file (or one archive), at most `parallel` at a time.
@@ -107,8 +114,11 @@ enum MediaTab: String, CaseIterable { case video = "Video", images = "Images", w
             case .failure(let e): j.status = cancelled || e is CancellationError ? .cancelled : .failed(e.localizedDescription)
             }
         }
-        guard !panel.isOpen, running.isEmpty else { return }
-        let done = jobs.filter { if case .done(let u, _) = $0.status { u != nil } else { false } }.count
+        guard running.isEmpty else { return }
+        let outputs = jobs.compactMap { if case .done(let u, _) = $0.status { u } else { nil } }
+        if reveal, !outputs.isEmpty, !Settings.isTesting { NSWorkspace.shared.activateFileViewerSelecting(outputs) }
+        guard !panel.isOpen, notify else { return }
+        let done = outputs.count
         let failed = jobs.compactMap { if case .failed(let m) = $0.status { m } else { nil } }
         report(failed.isEmpty ? "Media Tools: \(done) file\(done == 1 ? "" : "s") saved" : "Media Tools: \(failed.count) failed — \(failed[0])", error: !failed.isEmpty)
     }
@@ -158,6 +168,13 @@ struct MediaToolsSettings: View {
         VStack(alignment: .leading, spacing: 18) {
             SettingsGroup("Window", footer: "Commands in the launcher work on the files selected in Finder; the window also accepts dropped files.") {
                 Button("Open Media Tools") { f.show() }.disabled(!f.isRunning)
+                SettingsRow("Opens on") { Picker("", selection: $f.defaultTab) { ForEach(MediaTab.allCases, id: \.self) { Text($0.rawValue) } }.frame(width: 130) }
+                SliderRow("Width", value: $f.width, in: 520...1200) { "\(Int($0)) pt" }
+                SliderRow("Height", value: $f.height, in: 520...1200) { "\(Int($0)) pt" }
+            }
+            SettingsGroup("When jobs finish") {
+                SettingsRow("Show a message", detail: "Only while the window is closed.") { Toggle("", isOn: $f.notify) }
+                Toggle("Show the results in Finder", isOn: $f.reveal)
             }
             SettingsGroup("Output", footer: "Originals are never changed. Existing files are never replaced: a number is added instead.") {
                 OutputFolderRow(f: f)

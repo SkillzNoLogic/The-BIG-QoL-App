@@ -24,7 +24,15 @@ final class TextClarityFeature: Feature {
     enum Level: Int, CaseIterable, Codable { case off = 0, light, medium, strong
         var title: String { ["Off", "Light", "Medium", "Strong"][rawValue] } }
     @Setting("text-clarity.level") var level = Level.medium
+    @Setting("text-clarity.differentExternal") var differentWithExternal = false
+    @Setting("text-clarity.externalLevel") var externalLevel = Level.strong
+    @Setting("text-clarity.advice") var showAdvice = true
+    @Setting("text-clarity.toasts") var toasts = false
+    @Setting("text-clarity.revertOnQuit") var revertOnQuit = false
     private let prefs = PrefRecorder("text-clarity.originals")
+    /// Internal state, not options: survives "Reset to defaults".
+    override var keysKeptOnReset: Set<String> { [prefs.storageKey] }
+    private var observers = Observers()
     private static let smoothing = PrefKey("-g", "AppleFontSmoothing", host: .current), disabled = PrefKey("-g", "CGFontRenderingFontSmoothingDisabled")
 
     init() {
@@ -34,9 +42,20 @@ final class TextClarityFeature: Feature {
             icon: "textformat.size", category: .displays, keywords: ["font smoothing", "blurry", "external monitor", "antialiasing"],
             limitations: "Apps pick the setting up when they are opened again. It stays on after quitting this app until you turn the feature off. macOS no longer does subpixel (ClearType-style) rendering. Forcing RGB instead of YCbCr over HDMI is not possible from an app on Apple silicon: use DisplayPort or USB-C if colours fringe."))
     }
-    override func start() throws { apply() }
-    override func stop() { if isBeingDisabled { prefs.restoreAll() } }
-    func apply() { prefs.set(Self.smoothing, level.rawValue); prefs.set(Self.disabled, level == .off) }
+    override func start() throws {
+        apply()
+        observers.on(NSApplication.didChangeScreenParametersNotification) { [weak self] _ in if self?.differentWithExternal == true { self?.apply() } }
+    }
+    override func stop() { observers.removeAll(); if isBeingDisabled || revertOnQuit { prefs.restoreAll() } }
+    /// The level for the displays attached now.
+    nonisolated static func wanted(base: Level, external: Level?, hasExternal: Bool) -> Level { hasExternal ? external ?? base : base }
+    func apply() {
+        let hasExternal = NSScreen.screens.contains { CGDisplayIsBuiltin($0.displayID) == 0 }
+        let l = Self.wanted(base: level, external: differentWithExternal ? externalLevel : nil, hasExternal: hasExternal)
+        let changed = prefs.set(Self.smoothing, l.rawValue)
+        prefs.set(Self.disabled, l == .off)
+        if changed { Notify.toast(toasts, "Font smoothing: \(l.title). Reopen apps to see it", icon: "textformat.size") }
+    }
 
     var advice: [(String, String)] {
         NSScreen.screens.map { s in
@@ -58,8 +77,22 @@ struct TextClaritySettings: View {
                 Picker("Font smoothing", selection: $f.level) { ForEach(TextClarityFeature.Level.allCases, id: \.self) { Text($0.title).tag($0) } }
                     .pickerStyle(.segmented).labelsHidden().onChange(of: f.level) { if f.isRunning { f.apply() } }
             }
-            SettingsGroup("Your displays") {
-                ForEach(advice, id: \.0) { a in VStack(alignment: .leading, spacing: 2) { Text(a.0); Text(a.1).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }
+            SettingsGroup("External displays", footer: "Switches by itself when a monitor is connected or disconnected.") {
+                ToggleRow("Different level with an external display", isOn: $f.differentWithExternal).onChange(of: f.differentWithExternal) { if f.isRunning { f.apply() } }
+                if f.differentWithExternal {
+                    Picker("With an external display", selection: $f.externalLevel) { ForEach(TextClarityFeature.Level.allCases, id: \.self) { Text($0.title).tag($0) } }
+                        .pickerStyle(.segmented).labelsHidden().onChange(of: f.externalLevel) { if f.isRunning { f.apply() } }
+                }
+            }
+            SettingsGroup("Behaviour") {
+                ToggleRow("Put back when this app quits", detail: "Otherwise the setting stays while the app is closed.", isOn: $f.revertOnQuit)
+                ToggleRow("Tell me when it changes", isOn: $f.toasts)
+                ToggleRow("Advice for each display", isOn: $f.showAdvice)
+            }
+            if f.showAdvice {
+                SettingsGroup("Your displays") {
+                    ForEach(advice, id: \.0) { a in VStack(alignment: .leading, spacing: 2) { Text(a.0); Text(a.1).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }
+                }
             }
         }.onAppear { advice = f.advice }
     }
@@ -78,6 +111,13 @@ enum DisconnectRule {
 final class DisplayDisconnectFeature: Feature {
     struct Off: Codable, Equatable, Identifiable { var id: CGDirectDisplayID, name: String }
     @Setting("display-disconnect.off") var off: [Off] = []
+    /// Internal state, not options: survives "Reset to defaults".
+    override var keysKeptOnReset: Set<String> { ["display-disconnect.off"] }
+    @Setting("display-disconnect.trialSeconds") var trialSeconds = 15
+    @Setting("display-disconnect.coverColor") var coverColor = RGBA(0, 0, 0)
+    @Setting("display-disconnect.coverOpacity") var coverOpacity = 1.0
+    @Setting("display-disconnect.clicks") var clicksToShow = 2
+    @Setting("display-disconnect.toasts") var toasts = true
     @Published private(set) var covered: Set<CGDirectDisplayID> = []
     @Published private(set) var trial: TrialCountdown?
     private var trialID: CGDirectDisplayID?
@@ -117,7 +157,7 @@ final class DisplayDisconnectFeature: Feature {
         // Recorded first: if the app dies in between, the next start brings the display back.
         off.append(Off(id: id, name: s.deskName))
         do { try setEnabled(id, false) } catch { off.removeAll { $0.id == id }; Toast.show(error.localizedDescription, icon: "exclamationmark.triangle"); return }
-        trial = TrialCountdown(); trialID = id
+        trial = TrialCountdown(seconds: max(5, trialSeconds)); trialID = id
         timer = every(1) { [weak self] in
             guard let self, var t = trial else { return }
             let out = t.tick(); trial = t
@@ -150,13 +190,20 @@ final class DisplayDisconnectFeature: Feature {
     func toggleCover(_ s: NSScreen) {
         let id = s.displayID
         if let p = covers.removeValue(forKey: id) { p.orderOut(nil); covered.remove(id); return }
-        if let r = DisconnectRule.refusal(id, active: active.filter { !covered.contains($0) }) { Toast.show(r, icon: "display"); return }
+        // A see-through cover does not take the display away, so it never counts as the last one.
+        if coverOpacity >= 0.99, let r = DisconnectRule.refusal(id, active: active.filter { !covered.contains($0) }) { Toast.show(r, icon: "display"); return }
+        let color = coverColor.with(alpha: 1).color, clicks = clicksToShow
         let p = FloatingPanel.clickable(size: s.frame.size, level: .screenSaver) { [weak self] in
-            Color.black.onTapGesture(count: 2) { if let s = Screens.screen(id) { self?.toggleCover(s) } }.accessibilityLabel("Display covered. Double-click to show it.")
+            Group {
+                if clicks > 0 { color.onTapGesture(count: clicks) { if let s = Screens.screen(id) { self?.toggleCover(s) } } } else { color }
+            }.accessibilityLabel(clicks > 0 ? "Display covered. Click to show it." : "Display covered.")
         }
+        p.alphaValue = min(max(coverOpacity, 0.2), 1)
+        p.ignoresMouseEvents = clicks == 0 && coverOpacity < 0.99
         p.setFrame(s.frame, display: true); p.orderFrontRegardless()
         covers[id] = p; covered.insert(id)
-        Toast.show("Double-click the black display to show it again", icon: "display")
+        let how = clicks == 0 ? "Run Black Out again" : clicks == 1 ? "Click the display" : "Double-click the display"
+        Notify.toast(toasts, "\(how) to show it again", icon: "display")
     }
     override var commands: [QoLCommand] {
         [QoLCommand(id: "display-disconnect.blackout", title: "Black Out This Display", subtitle: "Display under pointer", icon: "rectangle.fill") { [weak self] in if let s = NSScreen.underMouse { self?.toggleCover(s) } },
@@ -184,16 +231,29 @@ struct DisconnectTrial: View {
 struct DisconnectSettings: View {
     @ObservedObject var f: DisplayDisconnectFeature
     var body: some View {
-        SettingsGroup("Displays", footer: f.isRunning ? nil : "Turn this on to use the buttons.") {
-            ForEach(NSScreen.screens, id: \.displayID) { s in
-                HStack {
-                    Image(systemName: CGDisplayIsBuiltin(s.displayID) != 0 ? "laptopcomputer" : "display"); Text(s.deskName); Spacer()
-                    Button(f.covered.contains(s.displayID) ? "Show" : "Black Out") { f.toggleCover(s) }
-                    Button("Disconnect") { f.disconnect(s) }.disabled(NSScreen.screens.count < 2)
+        VStack(alignment: .leading, spacing: 16) {
+            SettingsGroup("Displays", footer: f.isRunning ? nil : "Turn this on to use the buttons.") {
+                ForEach(NSScreen.screens, id: \.displayID) { s in
+                    HStack {
+                        Image(systemName: CGDisplayIsBuiltin(s.displayID) != 0 ? "laptopcomputer" : "display"); Text(s.deskName); Spacer()
+                        Button(f.covered.contains(s.displayID) ? "Show" : "Black Out") { f.toggleCover(s) }
+                        Button("Disconnect") { f.disconnect(s) }.disabled(NSScreen.screens.count < 2)
+                    }
                 }
+                ForEach(f.off) { d in HStack { Image(systemName: "display").foregroundStyle(.tertiary); Text("\(d.name) (off)").foregroundStyle(.secondary); Spacer(); Button("Reconnect") { f.reconnect(d.id) } } }
+            }.disabled(!f.isRunning)
+            SettingsGroup("Black-out", footer: "Applies to displays covered from now on. Below 100% the display stays usable, and the cover lets clicks through when no click is needed to remove it.") {
+                ColorRow("Colour", value: $f.coverColor, allowsAccent: false, supportsOpacity: false)
+                SliderRow("Opacity", value: $f.coverOpacity, in: 0.2...1) { "\(Int($0 * 100))%" }
+                SettingsRow("Show again with") {
+                    Picker("Show again with", selection: $f.clicksToShow) { Text("A click").tag(1); Text("A double-click").tag(2); Text("Only the command").tag(0) }.fixedSize()
+                }
+                ToggleRow("Show messages", isOn: $f.toasts)
             }
-            ForEach(f.off) { d in HStack { Image(systemName: "display").foregroundStyle(.tertiary); Text("\(d.name) (off)").foregroundStyle(.secondary); Spacer(); Button("Reconnect") { f.reconnect(d.id) } } }
-        }.disabled(!f.isRunning)
+            SettingsGroup("Disconnecting") {
+                DetailSlider("Comes back unless kept within", value: .double($f.trialSeconds), in: 5...60, step: 1) { "\(Int($0)) s" }
+            }
+        }
     }
 }
 
@@ -221,6 +281,12 @@ struct AppBrightnessLogic {
 
 final class AppBrightnessFeature: Feature {
     @Setting("app-brightness.rules") var rules: [BrightnessRule] = []
+    @Setting("app-brightness.restore") var restoreOnLeave = true
+    @Setting("app-brightness.displays") var displays = DisplaySet.all
+    @Setting("app-brightness.fade") var fade = 0.0
+    @Setting("app-brightness.defaultLevel") var defaultLevel = 0.7
+    @Setting("app-brightness.toasts") var toasts = false
+    private var fadeRun = 0
     private var logic = AppBrightnessLogic()
     private var observers = Observers()
     private let hub = DisplayHub.shared
@@ -244,13 +310,29 @@ final class AppBrightnessFeature: Feature {
     private func activated(_ id: String) {
         guard id != Bundle.main.bundleIdentifier, !hub.displays.isEmpty else { return }
         let now = Dictionary(hub.displays.map { ($0.uuid, $0.backend == .apple ? AppleBrightness.get($0.id) ?? $0.brightness : $0.brightness) }, uniquingKeysWith: { a, _ in a })
-        perform(logic.activated(id, rules: rules, current: now))
+        var a = logic.activated(id, rules: rules, current: now)
+        if case .restore = a, !restoreOnLeave { a = .none }
+        if case .set(let v) = a { Notify.toast(toasts, "\(AppNames.name(id)): brightness \(Int((v * 100).rounded()))%", icon: "sun.max") }
+        perform(a)
     }
+    private var targets: [DisplayModel] { hub.displays.filter { displays.includes(builtin: $0.isBuiltin) } }
     private func perform(_ a: AppBrightnessLogic.Action) {
         switch a {
         case .none: break
-        case .set(let v): hub.displays.forEach { $0.setBrightness(v) }
-        case .restore(let s): hub.displays.forEach { if let v = s[$0.uuid] { $0.setBrightness(v) } }
+        case .set(let v): targets.forEach { glide($0, to: v) }
+        case .restore(let s): targets.forEach { if let v = s[$0.uuid] { glide($0, to: v) } }
+        }
+    }
+    /// Steps towards `v` over `fade` seconds; at once when 0 or when stopping.
+    private func glide(_ m: DisplayModel, to v: Double) {
+        guard fade > 0.05, isRunning else { m.setBrightness(v); return }
+        fadeRun += 1
+        let n = fadeRun, from = m.brightness, steps = 8
+        for i in 1...steps {
+            after(fade * Double(i) / Double(steps)) { [weak self] in
+                guard let self, fadeRun == n else { return }
+                m.setBrightness(from + (v - from) * Double(i) / Double(steps))
+            }
         }
     }
     override var settingsView: AnyView? { AnyView(AppBrightnessSettings(f: self)) }
@@ -259,6 +341,14 @@ final class AppBrightnessFeature: Feature {
 struct AppBrightnessSettings: View {
     @ObservedObject var f: AppBrightnessFeature
     var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+        SettingsGroup("Behaviour") {
+            ChoiceRow("Displays", value: $f.displays, options: DisplaySet.allCases, label: \.title)
+            ToggleRow("Go back when leaving the app", detail: "Off keeps the app's brightness until you change it.", isOn: $f.restoreOnLeave)
+            SliderRow("Fade", value: $f.fade, in: 0...2) { $0 < 0.05 ? "Off" : String(format: "%.1f s", $0) }
+            SliderRow("New apps start at", value: $f.defaultLevel, in: 0...1) { "\(Int($0 * 100))%" }
+            ToggleRow("Show a message", isOn: $f.toasts)
+        }
         SettingsGroup("Apps", footer: "The previous brightness comes back when you switch to an app that is not listed.") {
             if f.rules.isEmpty { Text("No apps added").foregroundStyle(.secondary) }
             ForEach($f.rules) { $r in
@@ -268,9 +358,18 @@ struct AppBrightnessSettings: View {
                     Button { f.rules.removeAll { $0.id == r.id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Remove")
                 }
             }
-            AddAppButton { id in if !f.rules.contains(where: { $0.bundleID == id }) { f.rules.append(BrightnessRule(bundleID: id)) } }
+            AddAppButton { id in if !f.rules.contains(where: { $0.bundleID == id }) { f.rules.append(BrightnessRule(bundleID: id, level: f.defaultLevel)) } }
+        }
         }
     }
+}
+
+/// Which displays a feature changes.
+enum DisplaySet: String, CaseIterable, Codable, Identifiable {
+    case all, builtIn, external
+    var id: String { rawValue }
+    var title: String { switch self { case .all: "Every display"; case .builtIn: "Built-in display only"; case .external: "External displays only" } }
+    func includes(builtin: Bool) -> Bool { self == .all || (self == .builtIn) == builtin }
 }
 
 // MARK: - XDR
@@ -278,6 +377,10 @@ struct AppBrightnessSettings: View {
 final class XDRBrightnessFeature: Feature {
     @Setting("xdr-brightness.boost") var boost = 1.5
     @Setting("xdr-brightness.batteryOff") var offOnBattery = true
+    @Setting("xdr-brightness.batteryBelow") var batteryBelow = 100.0
+    @Setting("xdr-brightness.excludedDisplays") var excludedDisplays: [String] = []
+    @Setting("xdr-brightness.pausedApps") var pausedApps: [String] = []
+    @Setting("xdr-brightness.pauseWhenHot") var pauseWhenHot = false
     private var panels: [CGDirectDisplayID: NSPanel] = [:]
     private var observers = Observers()
     private var timer: Timer?
@@ -296,6 +399,7 @@ final class XDRBrightnessFeature: Feature {
     override func start() throws {
         guard NSScreen.screens.contains(where: Self.supports) else { throw FeatureError("No connected display has XDR headroom") }
         observers.on(NSApplication.didChangeScreenParametersNotification) { [weak self] _ in self?.rebuild() }
+        observers.workspace(NSWorkspace.didActivateApplicationNotification) { [weak self] _ in if self?.pausedApps.isEmpty == false { self?.update() } }
         timer = every(2) { [weak self] in self?.update() } // headroom changes with temperature and brightness
         rebuild()
     }
@@ -308,7 +412,7 @@ final class XDRBrightnessFeature: Feature {
         panels.values.forEach { $0.orderOut(nil) }; panels = [:]
         GammaCoordinator.shared.clear(.boost)
         guard let gpu = MTLCreateSystemDefaultDevice() else { return }
-        for s in NSScreen.screens where Self.supports(s) {
+        for s in NSScreen.screens where Self.supports(s) && !excludedDisplays.contains(DisplayID.uuid(s.displayID)) {
             // A tiny HDR surface is enough for macOS to raise the backlight; gamma then spends the headroom.
             let p = NSPanel(contentRect: CGRect(x: s.frame.minX, y: s.frame.maxY - 1, width: 1, height: 1), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             p.level = .screenSaver; p.ignoresMouseEvents = true; p.isOpaque = false; p.backgroundColor = .clear; p.hidesOnDeactivate = false; p.isReleasedWhenClosed = false
@@ -320,11 +424,23 @@ final class XDRBrightnessFeature: Feature {
     }
     func update() {
         guard isRunning || !panels.isEmpty else { return }
-        let paused = offOnBattery && PowerInfo.current().onBattery
+        let power = PowerInfo.current()
+        let paused = Self.paused(onBattery: power.onBattery, level: power.level, offOnBattery: offOnBattery, below: batteryBelow)
+            || pausedApps.contains(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "")
+            || (pauseWhenHot && ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
         for s in NSScreen.screens where panels[s.displayID] != nil {
             let k = paused ? 1 : Self.effective(boost: boost, headroom: s.maximumExtendedDynamicRangeColorComponentValue)
             GammaCoordinator.shared.set(.boost, s.displayID, RGB() * k)
         }
+    }
+    /// On battery, pause only below `below` percent (100: always on battery).
+    nonisolated static func paused(onBattery: Bool, level: Int?, offOnBattery: Bool, below: Double) -> Bool {
+        guard offOnBattery, onBattery else { return false }
+        return below >= 100 || Double(level ?? 0) < below
+    }
+    func setDisplay(_ uuid: String, on: Bool) {
+        if on { excludedDisplays.removeAll { $0 == uuid } } else if !excludedDisplays.contains(uuid) { excludedDisplays.append(uuid) }
+        if isRunning { rebuild() }
     }
     override var settingsView: AnyView? { AnyView(XDRSettings(f: self)) }
 }
@@ -354,11 +470,21 @@ struct XDRSettings: View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsGroup {
                 SliderRow("Extra brightness", value: $f.boost, in: 1...2) { "\(Int(($0 - 1) * 100))%" }.onChange(of: f.boost) { if f.isRunning { f.update() } }
-                SettingsRow("Pause on battery") { Toggle("Pause on battery", isOn: $f.offOnBattery).toggleStyle(.switch) }
+            }
+            SettingsGroup("Pause", footer: "While paused the picture has normal brightness.") {
+                ToggleRow("On battery", isOn: $f.offOnBattery)
+                if f.offOnBattery { SliderRow("Only below", value: $f.batteryBelow, in: 10...100) { $0 >= 100 ? "Always" : "\(Int($0))%" } }
+                ToggleRow("When the Mac runs hot", detail: "macOS also lowers it by itself when the panel is hot.", isOn: $f.pauseWhenHot)
             }
             SettingsGroup("Your displays") {
-                ForEach(NSScreen.screens, id: \.displayID) { s in SettingsRow(s.deskName) { Text(XDRBrightnessFeature.supports(s) ? "Supported" : "No XDR headroom").foregroundStyle(.secondary) } }
+                ForEach(NSScreen.screens, id: \.displayID) { s in
+                    if XDRBrightnessFeature.supports(s) {
+                        let uuid = DisplayID.uuid(s.displayID)
+                        ToggleRow(s.deskName, isOn: Binding(get: { !f.excludedDisplays.contains(uuid) }, set: { f.setDisplay(uuid, on: $0) }))
+                    } else { SettingsRow(s.deskName) { Text("No XDR headroom").foregroundStyle(.secondary) } }
+                }
             }
+            AppListEditor("Paused in these apps", apps: $f.pausedApps, footer: "For example video players, where HDR content would clip.")
         }
     }
 }
@@ -370,6 +496,13 @@ enum TintSchedule {
     static func isActive(now: Int, from: Int, to: Int) -> Bool {
         if from == to { return true }
         return from < to ? now >= from && now < to : now >= from || now < to
+    }
+    /// 0...1: ramps up over `fade` minutes after `from` and down over the last `fade` minutes before `to`.
+    static func strength(now: Int, from: Int, to: Int, fade: Int) -> Double {
+        guard isActive(now: now, from: from, to: to) else { return 0 }
+        guard fade > 0, from != to else { return 1 }
+        let since = Double((now - from + 1440) % 1440), left = Double((to - now + 1440) % 1440)
+        return min(1, (since + 1) / Double(fade), left / Double(fade))
     }
 }
 
@@ -383,11 +516,17 @@ final class NightTintFeature: Feature {
     @Setting("night-tint.from") var from = 20 * 60
     @Setting("night-tint.to") var to = 7 * 60
     @Setting("night-tint.excluded") var excluded: [String] = []
+    @Setting("night-tint.fade") var fadeMinutes = 0
+    @Setting("night-tint.darken") var darken = 0.0
+    @Setting("night-tint.displays") var displays = DisplaySet.all
+    @Setting("night-tint.toasts") var toasts = false
     @Published private(set) var active = false
     private var observers = Observers()
     private var timer: Timer?
     /// Persisted: greyscale outlives the process, so a crash has to be cleaned up on the next start.
     @Setting("night-tint.greyOn") private var grey = false
+    /// Internal state, not options: survives "Reset to defaults".
+    override var keysKeptOnReset: Set<String> { ["night-tint.greyOn"] }
 
     init() {
         super.init(FeatureInfo(
@@ -415,12 +554,25 @@ final class NightTintFeature: Feature {
     }
     func update() {
         let c = Calendar.current.dateComponents([.hour, .minute], from: Date())
-        let due = !scheduled || TintSchedule.isActive(now: (c.hour ?? 0) * 60 + (c.minute ?? 0), from: from, to: to)
-        let on = due && !excluded.contains(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "")
-        if active != on { active = on }
+        let now = (c.hour ?? 0) * 60 + (c.minute ?? 0)
+        let strength = scheduled ? TintSchedule.strength(now: now, from: from, to: to, fade: fadeMinutes) : 1
+        let on = strength > 0 && !excluded.contains(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "")
+        if active != on {
+            // Only the schedule flipping is announced, not switching apps.
+            if isRunning, scheduled, !excluded.contains(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "") {
+                Notify.toast(toasts, on ? "Night Tint on" : "Night Tint off", icon: "moon.stars")
+            }
+            active = on
+        }
         setGrey(on && mode == .grey)
-        let m = on ? Self.multiplier(mode, kelvin: kelvin, red: red) : RGB()
-        NSScreen.screens.forEach { GammaCoordinator.shared.set(.tint, $0.displayID, m) }
+        let m = on ? Self.tint(mode, kelvin: kelvin, red: red, darken: darken, strength: strength) : RGB()
+        NSScreen.screens.forEach { s in
+            GammaCoordinator.shared.set(.tint, s.displayID, displays.includes(builtin: CGDisplayIsBuiltin(s.displayID) != 0) ? m : RGB())
+        }
+    }
+    /// The full multiplier: tint, then extra darkening, both scaled by the fade strength.
+    nonisolated static func tint(_ m: Mode, kelvin: Double, red: Double, darken: Double, strength: Double) -> RGB {
+        (multiplier(m, kelvin: kelvin, red: red) * (1 - min(max(darken, 0), 0.8))).strength(strength)
     }
     private func setGrey(_ on: Bool) {
         guard on != grey, !Settings.isTesting else { return }
@@ -447,12 +599,18 @@ struct NightTintSettings: View {
                 Picker("Tint", selection: $f.mode) { ForEach(NightTintFeature.Mode.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden().onChange(of: f.mode) { refresh() }
                 if f.mode == .warm { SliderRow("Colour temperature", value: $f.kelvin, in: 1500...6500) { "\(Int($0)) K" }.onChange(of: f.kelvin) { refresh() } }
                 if f.mode == .red { SliderRow("Strength", value: $f.red, in: 0...1) { "\(Int($0 * 100))%" }.onChange(of: f.red) { refresh() } }
+                SliderRow("Also darken", value: $f.darken, in: 0...0.8) { $0 < 0.005 ? "Off" : "\(Int($0 * 100))%" }.onChange(of: f.darken) { refresh() }
+                ChoiceRow("Displays", detail: f.mode == .grey ? "Greyscale always affects every display." : nil, value: $f.displays, options: DisplaySet.allCases, label: \.title)
+                    .onChange(of: f.displays) { refresh() }
             }
             SettingsGroup("Schedule") {
                 SettingsRow("Only at certain times") { Toggle("Only at certain times", isOn: $f.scheduled).toggleStyle(.switch).onChange(of: f.scheduled) { refresh() } }
                 if f.scheduled {
                     SettingsRow("From") { DatePicker("From", selection: time(\.from), displayedComponents: .hourAndMinute) }
                     SettingsRow("To") { DatePicker("To", selection: time(\.to), displayedComponents: .hourAndMinute) }
+                    DetailSlider("Fade in and out over", value: .double($f.fadeMinutes), in: 0...120, step: 5) { $0 < 1 ? "Off" : "\(Int($0)) min" }
+                        .onChange(of: f.fadeMinutes) { refresh() }
+                    ToggleRow("Tell me when it starts and ends", isOn: $f.toasts)
                 }
                 if f.isRunning { Text(f.active ? "On now" : "Off now").font(.caption).foregroundStyle(.secondary) }
             }

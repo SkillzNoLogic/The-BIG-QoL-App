@@ -55,6 +55,12 @@ final class MeetingControlsFeature: Feature {
     @Published private(set) var call: Call?
     @Published private(set) var micMuted = false
     @Setting("meeting-controls.anyMic") var anyApp = false
+    @Setting("meeting-controls.timer") var showTimer = true
+    @Setting("meeting-controls.camera") var showCamera = true
+    /// Turns the microphone back on when the call ends, if it was muted here.
+    @Setting("meeting-controls.unmuteAfter") var unmuteAfter = false
+    /// Seconds between looks at the camera during a call.
+    @Setting("meeting-controls.poll") var cameraPoll = 5.0
     private let system = AudioWatcher(), device = AudioWatcher()
     private var timer: Timer?
     private var savedInput: Double?
@@ -93,23 +99,31 @@ final class MeetingControlsFeature: Feature {
             if let c = call, c.bundle == f.bundle { f.since = c.since }
             if f != call { call = f; publish() }
             // The camera has no simple listener; look now and then, only during a call.
-            if timer == nil { let t = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.check() } }; t.tolerance = 1; timer = t }
+            if timer == nil { let p = cameraPoll.clamped(1...30); let t = Timer.scheduledTimer(withTimeInterval: p, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.check() } }; t.tolerance = p * 0.2; timer = t }
         } else {
             timer?.invalidate(); timer = nil
-            if call != nil { call = nil; publish() }
+            if call != nil {
+                call = nil; publish()
+                if Self.shouldUnmute(after: unmuteAfter, muted: micMuted) { setMuted(false) }
+            }
         }
     }
+    func refresh() { publish() }
     private func publish() {
         guard let c = call else { LiveActivities.shared.end("meeting"); return }
-        LiveActivities.shared.post(Self.activity(c, muted: micMuted))
+        LiveActivities.shared.post(Self.activity(c, muted: micMuted, timer: showTimer, camera: showCamera))
     }
-    static func activity(_ c: Call, muted: Bool) -> LiveActivity {
+    static func shouldUnmute(after setting: Bool, muted: Bool) -> Bool { setting && muted }
+    static func activity(_ c: Call, muted: Bool, timer: Bool = true, camera: Bool = true) -> LiveActivity {
         LiveActivity(id: "meeting", kind: .meeting, title: c.name, subtitle: muted ? "Microphone muted" : "Microphone in use", leadingWidth: 40, trailingWidth: 46, tab: "meeting-controls.page", tint: Ink.green) {
             HStack(spacing: 5) {
                 Image(systemName: muted ? "mic.slash.fill" : "mic.fill").foregroundStyle(muted ? Ink.red : Ink.green)
-                if c.camera { Image(systemName: "video.fill").font(.system(size: 10)).foregroundStyle(Ink.green) }
+                if camera, c.camera { Image(systemName: "video.fill").font(.system(size: 10)).foregroundStyle(Ink.green) }
             }
-        } trailing: { Text(c.since, style: .timer).monospacedDigit().foregroundStyle(Ink.green).lineLimit(1) }
+        } trailing: {
+            if timer { Text(c.since, style: .timer).monospacedDigit().foregroundStyle(Ink.green).lineLimit(1) }
+            else { Circle().fill(Ink.green).frame(width: 7, height: 7) }
+        }
     }
 
     /// Uses the device's mute switch, or turns its level down to zero and remembers it.
@@ -154,10 +168,24 @@ final class MeetingControlsFeature: Feature {
     override var notchWidgets: [NotchWidget] {
         [NotchWidget(id: "meeting-controls.page", title: "Call", icon: "video.fill", size: .page) { MeetingPage(f: self) }]
     }
-    override var settingsView: AnyView? {
-        AnyView(Observing(self) { f in SettingsGroup("Meeting controls") {
-            SettingsRow("Show any app that uses the microphone", detail: "Otherwise only known call apps and browsers.") { Toggle("", isOn: bind(f, \.anyApp)).toggleStyle(.switch) }
-        } })
+    override var settingsView: AnyView? { AnyView(MeetingSettings(f: self)) }
+    override func settingsDidReset() { publish() }
+}
+
+private struct MeetingSettings: View {
+    @ObservedObject var f: MeetingControlsFeature
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Next to the notch") {
+                SwitchRow("How long the call has lasted", detail: "Off shows a green dot instead.", isOn: $f.showTimer).onChange(of: f.showTimer) { f.refresh() }
+                SwitchRow("Camera symbol while the camera is on", isOn: $f.showCamera).onChange(of: f.showCamera) { f.refresh() }
+            }
+            SettingsGroup("Behaviour") {
+                SwitchRow("Show any app that uses the microphone", detail: "Otherwise only known call apps and browsers.", isOn: $f.anyApp)
+                SwitchRow("Turn the microphone back on after a call", detail: "Only when it was muted here.", isOn: $f.unmuteAfter)
+                SliderRow("Look at the camera every", value: $f.cameraPoll, in: 2...15) { "\(Int($0)) s" }
+            }
+        }
     }
 }
 

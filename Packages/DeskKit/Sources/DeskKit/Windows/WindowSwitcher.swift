@@ -8,6 +8,17 @@ final class WindowSwitcherFeature: Feature {
     @Setting("window-switcher.hidden") var showHidden = true
     @Setting("window-switcher.size") var tile = 190.0
     @Setting("window-switcher.ignored") var ignored: [String] = []
+    @Setting("window-switcher.order") var order = SwitcherOrder.recent
+    @Setting("window-switcher.display") var display = DisplayChoice.mouse
+    @Setting("window-switcher.thumbnails") var showThumbnails = true
+    @Setting("window-switcher.titles") var showTitles = true
+    @Setting("window-switcher.hints") var showHints = true
+    @Setting("window-switcher.search") var showSearch = true
+    @Setting("window-switcher.startOnCurrent") var startOnCurrent = false
+    @Setting("window-switcher.width") var maxWidth = 0.85
+    @Setting("window-switcher.selection") var selectionColor = RGBA.accent
+    @Setting("window-switcher.radius") var cornerRadius = 18.0
+    @Setting("window-switcher.toasts") var toasts = true
     @Published var model: SwitcherModel?
     let thumbs = Thumbnails()
     private var panel: FloatingPanel?
@@ -47,25 +58,30 @@ final class WindowSwitcherFeature: Feature {
         background({ WindowCatalog.load(apps) }) { [weak self] items in
             guard let self, loading else { return }
             loading = false
-            let shown = items.filter { (self.showMinimized || !$0.minimized) && (self.showOtherSpaces || !$0.otherSpace) && (self.showHidden || !$0.hidden) }
-            guard !shown.isEmpty else { dismiss(); Toast.show("No windows to switch to", icon: "macwindow"); return }
-            let frontID = shown.first { $0.pid == front?.processIdentifier }?.id
-            var m = SwitcherModel(items: shown, sticky: holdFlags.isEmpty, frontID: frontID)
+            let kept = items.filter { (self.showMinimized || !$0.minimized) && (self.showOtherSpaces || !$0.otherSpace) && (self.showHidden || !$0.hidden) }
+            guard !kept.isEmpty else { dismiss(); Notify.toast(toasts, "No windows to switch to", icon: "macwindow"); return }
+            let frontID = kept.first { $0.pid == front?.processIdentifier }?.id
+            // Keep the current window first so that a quick tap still goes to the previous one.
+            var shown = order.apply(kept)
+            if order != .recent, let i = shown.firstIndex(where: { $0.id == frontID }) { shown.insert(shown.remove(at: i), at: 0) }
+            var m = SwitcherModel(items: shown, sticky: holdFlags.isEmpty, frontID: frontID, startOnCurrent: startOnCurrent)
             for _ in 0..<extraSteps { _ = m.handle(.next) }
             model = m
             if releasedWhileLoading { commit(); return } // a quick tap: just go to the previous window
             show()
-            thumbs.load(shown)
+            if showThumbnails { thumbs.load(shown) }
         }
     }
 
     private func show() {
-        guard let m = model, let s = NSScreen.underMouse else { return }
+        guard let m = model, let s = display.screen else { return }
         let w = tile + 16
-        let cols = max(1, min(m.items.count, Int((s.visibleFrame.width * 0.85) / w)))
+        let cols = max(1, min(m.items.count, Int((s.visibleFrame.width * maxWidth) / w)))
         model?.columns = cols
         let rows = Int(ceil(Double(m.items.count) / Double(cols)))
-        let size = CGSize(width: max(CGFloat(cols) * w + 32, 420), height: min(CGFloat(rows) * (tile * 0.66 + 46) + 92, s.visibleFrame.height * 0.85))
+        let rowHeight = (showThumbnails ? tile * 0.66 : 0) + (showTitles || !showThumbnails ? 46 : 20)
+        let chrome: CGFloat = 32 + (showSearch ? 30 : 0) + (showHints ? 30 : 0)
+        let size = CGSize(width: max(CGFloat(cols) * w + 32, 420), height: min(CGFloat(rows) * rowHeight + chrome, s.visibleFrame.height * 0.85))
         let p = FloatingPanel.clickable(size: size, level: .popUpMenu) { SwitcherView(f: self, thumbs: self.thumbs) }
         p.center(on: s); p.orderFrontRegardless()
         panel = p
@@ -123,7 +139,7 @@ final class WindowSwitcherFeature: Feature {
         case .close(let id):
             guard let i = model?.items.first(where: { $0.id == id }) else { return }
             background({ AX.window(i.pid, id: id)?.close() ?? false }) { [weak self] ok in
-                guard ok else { Toast.show("Switch to this window to close it", icon: "macwindow"); return }
+                guard ok else { Notify.toast(self?.toasts ?? true, "Switch to this window to close it", icon: "macwindow"); return }
                 after(0.3) { // a save dialog keeps the window
                     background({ AX.window(i.pid, id: id) == nil }) { if $0 { self?.model?.remove(window: id); self?.closeIfEmpty() } }
                 }
@@ -131,7 +147,7 @@ final class WindowSwitcherFeature: Feature {
         case .minimize(let id):
             guard let i = model?.items.first(where: { $0.id == id }) else { return }
             background({ () -> Bool in AX.window(i.pid, id: id)?.setMinimized(!i.minimized) ?? false }) { [weak self] ok in
-                if ok { self?.model?.toggleMinimized(id) } else { Toast.show("This window cannot be minimized from here", icon: "macwindow") }
+                if ok { self?.model?.toggleMinimized(id) } else { Notify.toast(self?.toasts ?? true, "This window cannot be minimized from here", icon: "macwindow") }
             }
         case .quit(let pid):
             guard let a = NSRunningApplication(processIdentifier: pid), !Settings.isTesting else { return }
@@ -152,9 +168,12 @@ final class WindowSwitcherFeature: Feature {
 
 struct WindowThumb: View {
     let item: WindowItem, image: CGImage?
+    var iconOnly = false
     var body: some View {
         ZStack {
-            if let image {
+            if iconOnly {
+                AppIcon(bundleID: item.bundleID, size: 48)
+            } else if let image {
                 Image(decorative: image, scale: 2).resizable().aspectRatio(contentMode: .fit).clipShape(.rect(cornerRadius: 6))
             } else {
                 RoundedRectangle(cornerRadius: 6).fill(.quaternary).overlay(AppIcon(bundleID: item.bundleID, size: 48))
@@ -171,12 +190,14 @@ struct SwitcherView: View {
         VStack(spacing: 10) {
             if let m = f.model {
                 let query = m.filter.trimmingCharacters(in: .whitespaces)
-                HStack {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    Text(query.isEmpty ? "Type to filter" : query).foregroundStyle(query.isEmpty ? .secondary : .primary)
-                    Spacer()
-                    Text("\(m.visible.count) windows").foregroundStyle(.secondary)
-                }.font(.callout)
+                if f.showSearch || !query.isEmpty {
+                    HStack {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        Text(query.isEmpty ? "Type to filter" : query).foregroundStyle(query.isEmpty ? .secondary : .primary)
+                        Spacer()
+                        Text("\(m.visible.count) windows").foregroundStyle(.secondary)
+                    }.font(.callout)
+                }
                 if m.visible.isEmpty {
                     ContentUnavailableView.search(text: query).frame(maxHeight: .infinity)
                 } else {
@@ -189,28 +210,32 @@ struct SwitcherView: View {
                         .onChange(of: m.selectedID) { _, id in if let id { proxy.scrollTo(id) } }
                     }
                 }
-                Text(m.sticky ? "↩ switch   ⌘W close   ⌘M minimize   ⌘Q quit   ⎋ cancel" : "Let go to switch   W close   M minimize   Q quit   / filter")
-                    .font(.caption).foregroundStyle(.secondary)
+                if f.showHints {
+                    Text(m.sticky ? "↩ switch   ⌘W close   ⌘M minimize   ⌘Q quit   ⎋ cancel" : "Let go to switch   W close   M minimize   Q quit   / filter")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.regularMaterial, in: .rect(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.separator))
+        .background(.regularMaterial, in: .rect(cornerRadius: f.cornerRadius))
+        .overlay(RoundedRectangle(cornerRadius: f.cornerRadius).strokeBorder(.separator))
     }
     private func tile(_ i: WindowItem, selected: Bool) -> some View {
         VStack(spacing: 6) {
-            WindowThumb(item: i, image: thumbs.images[i.id]).frame(width: f.tile - 12, height: f.tile * 0.62)
+            if f.showThumbnails {
+                WindowThumb(item: i, image: thumbs.images[i.id]).frame(width: f.tile - 12, height: f.tile * 0.62)
+            }
             HStack(spacing: 5) {
-                AppIcon(bundleID: i.bundleID, size: 16)
-                Text(i.title.isEmpty ? i.app : i.title).font(.caption).lineLimit(1).truncationMode(.middle)
+                AppIcon(bundleID: i.bundleID, size: f.showThumbnails ? 16 : 28)
+                if f.showTitles || !f.showThumbnails { Text(i.title.isEmpty ? i.app : i.title).font(.caption).lineLimit(1).truncationMode(.middle) }
                 if i.minimized { Image(systemName: "minus.circle").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Minimized") }
                 if i.otherSpace { Image(systemName: "square.on.square.dashed").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("On another Space") }
             }
         }
         .padding(6)
-        .background(selected ? Color.accentColor.opacity(0.3) : .clear, in: .rect(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 2))
+        .background(selected ? f.selectionColor.with(alpha: 0.3).color : .clear, in: .rect(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? f.selectionColor.with(alpha: 1).color : .clear, lineWidth: 2))
         .contentShape(.rect)
         .onTapGesture { f.model?.select(i.id); f.commit() }
         .id(i.id)
@@ -222,17 +247,30 @@ struct SwitcherSettings: View {
     @ObservedObject var f: WindowSwitcherFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SettingsGroup("Show") {
-                SettingsRow("Minimized windows") { Toggle("Minimized windows", isOn: $f.showMinimized).toggleStyle(.switch) }
-                SettingsRow("Windows on other Spaces") { Toggle("Windows on other Spaces", isOn: $f.showOtherSpaces).toggleStyle(.switch) }
-                SettingsRow("Windows of hidden apps") { Toggle("Windows of hidden apps", isOn: $f.showHidden).toggleStyle(.switch) }
-                SliderRow("Picture size", value: $f.tile, in: 140...320) { "\(Int($0)) pt" }
+            SettingsGroup("Windows", footer: "The current window always stays first, so a quick tap goes back to the previous one.") {
+                ToggleRow("Minimized windows", isOn: $f.showMinimized)
+                ToggleRow("Windows on other Spaces", isOn: $f.showOtherSpaces)
+                ToggleRow("Windows of hidden apps", isOn: $f.showHidden)
+                ChoiceRow("Order", value: $f.order, options: SwitcherOrder.allCases, label: \.title)
+                ToggleRow("Start on the current window", detail: "Otherwise the next window is selected when the switcher opens.", isOn: $f.startOnCurrent)
+            }
+            SettingsGroup("Appearance") {
+                ToggleRow("Window pictures", detail: "Off shows app icons only and needs no screen recording.", isOn: $f.showThumbnails)
+                if f.showThumbnails { SliderRow("Picture size", value: $f.tile, in: 140...320) { "\(Int($0)) pt" } }
+                ToggleRow("Window titles", isOn: $f.showTitles)
+                ToggleRow("Search field", detail: "Typing still filters when it is hidden.", isOn: $f.showSearch)
+                ToggleRow("Key hints", isOn: $f.showHints)
+                ColorRow("Selection colour", value: $f.selectionColor, supportsOpacity: false)
+                SliderRow("Corner radius", value: $f.cornerRadius, in: 0...30) { "\(Int($0)) pt" }
+                SliderRow("Widest", value: $f.maxWidth, in: 0.4...0.98) { "\(Int($0 * 100))%" }
+                ChoiceRow("Show on", value: $f.display, options: DisplayChoice.allCases, label: \.title)
             }
             SettingsGroup("Keys", footer: "To search for something starting with W, Q or M while holding the shortcut, type / first.") {
                 SettingsRow("Move") { Text("⇥  ⇧⇥  arrows") }
                 SettingsRow("Close, minimize, quit") { Text("W  M  Q") }
                 SettingsRow("Filter") { Text("just type") }
             }
+            SettingsGroup("Feedback") { ToggleRow("Show messages", isOn: $f.toasts) }
             AppListEditor("Ignored apps", apps: $f.ignored)
         }
     }

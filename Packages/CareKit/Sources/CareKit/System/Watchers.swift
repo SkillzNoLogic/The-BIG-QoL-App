@@ -17,16 +17,38 @@ enum TCC {
         return out
     }
 }
+/// How the privacy list is put together. Pure.
+enum GrantList {
+    enum Grouping: String, Codable, CaseIterable, Identifiable, Sendable { case permission = "Permission", app = "App"; var id: String { rawValue } }
+    static func isApple(_ client: String) -> Bool { let c = client.lowercased(); return c.hasPrefix("com.apple.") || c.hasPrefix("/system/") || c.hasPrefix("/usr/") || c.hasPrefix("/library/apple/") }
+    static func title(_ service: String) -> String { TCC.names[service]?.0 ?? service.replacingOccurrences(of: "kTCCService", with: "") }
+    /// Groups with a sorted list of entries each. Denied entries are marked, and only listed when asked for.
+    static func groups(_ grants: [Grant], includeDenied: Bool, hideApple: Bool, by g: Grouping, name: (String) -> String) -> [(service: String, pane: String, clients: [String])] {
+        let shown = grants.filter { (includeDenied || $0.allowed) && !(hideApple && isApple($0.client)) }
+        func mark(_ s: String, _ x: Grant) -> String { x.allowed ? s : s + " (denied)" }
+        switch g {
+        case .permission:
+            return Dictionary(grouping: shown) { title($0.service) }.map { k, v in (k, v.compactMap { TCC.names[$0.service]?.1 }.first ?? "", Set(v.map { mark(name($0.client), $0) }).sorted()) }.sorted { $0.0 < $1.0 }
+        case .app:
+            return Dictionary(grouping: shown) { name($0.client) }.map { k, v in (k, "", Set(v.map { mark(title($0.service), $0) }).sorted()) }.sorted { $0.0.localizedStandardCompare($1.0) == .orderedAscending }
+        }
+    }
+}
 @MainActor final class PermissionsAudit: Feature {
-    @Published private(set) var groups: [(service: String, pane: String, clients: [String])] = []
+    @Setting("permissions-audit.include-denied") var includeDenied = false
+    @Setting("permissions-audit.group-by") var groupBy: GrantList.Grouping = .permission
+    @Setting("permissions-audit.hide-apple") var hideApple = false
+    @Setting("permissions-audit.check-on-open") var checkOnOpen = false
+    @Published private(set) var grants: [Grant] = []
     @Published private(set) var message: String?
+    var groups: [(service: String, pane: String, clients: [String])] { GrantList.groups(grants, includeDenied: includeDenied, hideApple: hideApple, by: groupBy, name: Self.name) }
     init() { super.init(FeatureInfo(id: "permissions-audit", title: "Privacy Check", summary: "Lists which apps may use your camera, microphone, screen, files and so on.", icon: "hand.raised", category: .system, maturity: .experimental, permissions: [.fullDiskAccess], keywords: ["privacy", "tcc", "permissions", "camera access"], limitations: "Reads macOS's permission records, whose format Apple does not document. Changes are made in System Settings. Location is stored elsewhere and not shown.")) }
-    override func stop() { groups = [] }
+    override func stop() { grants = [] }
     func load() { Task { [weak self] in
         let r = await Task.detached { [NSHomeDirectory(), ""].map { TCC.read($0 + "/Library/Application Support/com.apple.TCC/TCC.db") } }.value
-        guard let self else { return }; let all = r.compactMap { $0 }.flatMap { $0 }.filter(\.allowed)
+        guard let self else { return }; let all = r.compactMap { $0 }.flatMap { $0 }
         self.message = all.isEmpty ? "macOS did not let this app read the permission records." : r.contains { $0 == nil } ? "Some records could not be read, so this list is not complete." : nil
-        self.groups = Dictionary(grouping: all) { TCC.names[$0.service]?.0 ?? $0.service.replacingOccurrences(of: "kTCCService", with: "") }.map { k, v in (k, v.compactMap { TCC.names[$0.service]?.1 }.first ?? "", Set(v.map { Self.name($0.client) }).sorted()) }.sorted { $0.0 < $1.0 }
+        self.grants = all
     } }
     private static func name(_ c: String) -> String { c.hasPrefix("/") ? (c as NSString).lastPathComponent : NSWorkspace.shared.urlForApplication(withBundleIdentifier: c)?.deletingPathExtension().lastPathComponent ?? c }
     override var settingsView: AnyView? { AnyView(PermissionsView(f: self)) }
@@ -34,19 +56,38 @@ enum TCC {
 struct PermissionsView: View {
     @ObservedObject var f: PermissionsAudit
     var body: some View {
-        SettingsGroup("Allowed") {
+        SettingsGroup(f.includeDenied ? "Allowed and denied" : "Allowed") {
             if let m = f.message { Label(m, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
-            if f.groups.isEmpty { Text("Press Check to read the list.").foregroundStyle(.secondary) }
+            if f.groups.isEmpty { Text(f.grants.isEmpty ? "Press Check to read the list." : "Nothing to show with these options.").foregroundStyle(.secondary) }
             ForEach(f.groups, id: \.service) { g in SettingsRow(g.service, detail: g.clients.joined(separator: ", ")) { Button("Settings") { openSettings("x-apple.systempreferences:com.apple.preference.security" + (g.pane.isEmpty ? "" : "?\(g.pane)")) } } }
             HStack { Spacer(); Button("Check") { f.load() }.disabled(!f.isRunning) }
+        }.onAppear { if f.isRunning, f.checkOnOpen, f.grants.isEmpty { f.load() } }
+        SettingsGroup("Display", footer: "Changes apply to the list right away; nothing is read again.") {
+            SettingsRow("Group by") { Picker("Group by", selection: $f.groupBy) { ForEach(GrantList.Grouping.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).fixedSize() }
+            SettingsRow("Also show denied entries", detail: "Apps that asked and were refused, marked “denied”.") { Toggle("Also show denied entries", isOn: $f.includeDenied).toggleStyle(.switch) }
+            SettingsRow("Hide Apple's own apps and tools", detail: "Leaves out com.apple ids and programs in /System and /usr.") { Toggle("Hide Apple's own apps and tools", isOn: $f.hideApple).toggleStyle(.switch) }
+            SettingsRow("Check when this page opens") { Toggle("Check when this page opens", isOn: $f.checkOnOpen).toggleStyle(.switch) }
         }
     }
 }
 
 // MARK: - USB
 
+enum USBNotice {
+    /// Whether a change is announced. Muted names match exactly or as a glob, ignoring case; muted devices are still logged.
+    static func shouldAnnounce(_ name: String, added: Bool, master: Bool, connect: Bool, disconnect: Bool, muted: [String]) -> Bool {
+        guard master, added ? connect : disconnect else { return false }
+        return !muted.contains { m in let p = m.trimmingCharacters(in: .whitespaces); return !p.isEmpty && fnmatch(p, name, FNM_CASEFOLD) == 0 }
+    }
+}
 @MainActor final class USBWatch: Feature {
     @Setting("usb-watch.notify") var notify = true
+    @Setting("usb-watch.notify-connect") var notifyConnect = true
+    @Setting("usb-watch.notify-disconnect") var notifyDisconnect = true
+    @Setting("usb-watch.muted") var muted: [String] = []
+    @Setting("usb-watch.style") var style: NoticeStyle = .toast
+    @Setting("usb-watch.log-size") var logSize = 30.0
+    @Setting("usb-watch.ask-eject") var askEject = false
     @Published private(set) var devices: [String] = []
     @Published private(set) var log: [String] = []
     private var port: IONotificationPortRef?, iterators: [io_iterator_t] = [], ready = false
@@ -70,12 +111,18 @@ struct PermissionsView: View {
             let n = StatsSampler.property(e, "USB Product Name") as? String ?? StatsSampler.property(e, "kUSBProductString") as? String ?? "USB device"; IOObjectRelease(e)
             if added { devices.append(n) } else if let i = devices.firstIndex(of: n) { devices.remove(at: i) }
             guard ready else { continue }
-            log.insert("\(Date().formatted(date: .omitted, time: .standard)) \(added ? "Connected" : "Disconnected"): \(n)", at: 0); if log.count > 30 { log.removeLast() }
-            if notify { Toast.show("\(n) \(added ? "connected" : "disconnected")", icon: "cable.connector") }
+            log.insert("\(Date().formatted(date: .omitted, time: .standard)) \(added ? "Connected" : "Disconnected"): \(n)", at: 0); trimLog()
+            if USBNotice.shouldAnnounce(n, added: added, master: notify, connect: notifyConnect, disconnect: notifyDisconnect, muted: muted) { style.post(id: "usb-watch.change", title: "\(n) \(added ? "connected" : "disconnected")", icon: "cable.connector") }
         }
     }
     nonisolated static func isExternal(_ v: URL) -> Bool { let r = try? v.resourceValues(forKeys: [.volumeIsInternalKey, .volumeIsLocalKey, .volumeIsEjectableKey, .volumeIsRemovableKey]); return r?.volumeIsLocal == true && r?.volumeIsInternal != true && (r?.volumeIsEjectable == true || r?.volumeIsRemovable == true || r?.volumeIsInternal == false) && v.path != "/" }
+    func trimLog() { let n = max(5, Int(logSize)); if log.count > n { log.removeLast(log.count - n) } }
     func ejectAll() {
+        if askEject {
+            let v = (FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: .skipHiddenVolumes) ?? []).filter(USBWatch.isExternal)
+            guard !v.isEmpty else { Toast.show("No external disks", icon: "eject"); return }
+            guard confirm("Eject \(v.count) disk\(v.count == 1 ? "" : "s")?", v.map { "• \($0.lastPathComponent)" }.joined(separator: "\n") + "\n\nDisks in use stay connected.", button: "Eject", destructive: false) else { return }
+        }
         Task {
             let r = await Task.detached { () -> (Int, [String]) in
                 var n = 0, failed: [String] = []
@@ -92,7 +139,20 @@ struct USBView: View {
     @ObservedObject var f: USBWatch
     var body: some View {
         SettingsGroup("Connected") { if f.devices.isEmpty { Text("No USB devices.").foregroundStyle(.secondary) }; ForEach(Array(f.devices.enumerated()), id: \.offset) { Text($1) }
-            HStack { Toggle("Show a message on changes", isOn: $f.notify); Spacer(); Button("Eject All Disks") { f.ejectAll() } } }.disabled(!f.isRunning)
+            HStack { Spacer(); Button("Eject All Disks") { f.ejectAll() } } }.disabled(!f.isRunning)
+        SettingsGroup("Notifications") {
+            SettingsRow("Tell me about changes") { Toggle("Tell me about changes", isOn: $f.notify).toggleStyle(.switch) }
+            SettingsRow("When a device connects") { Toggle("When a device connects", isOn: $f.notifyConnect).toggleStyle(.switch) }.disabled(!f.notify)
+            SettingsRow("When a device disconnects") { Toggle("When a device disconnects", isOn: $f.notifyDisconnect).toggleStyle(.switch) }.disabled(!f.notify)
+            SettingsRow("Show as") { Picker("Show as", selection: $f.style) { ForEach(NoticeStyle.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }.disabled(!f.notify)
+        }
+        SettingsGroup("Muted devices", footer: "Names as listed above; * and ? work as wildcards. Muted devices are still logged.") {
+            ListEditor(items: $f.muted, placeholder: "Device name, e.g. USB Receiver") { $0 }
+        }
+        SettingsGroup("Safety and log") {
+            SettingsRow("Ask before ejecting all disks", detail: "Lists the disks first. Applies to the button and the command.") { Toggle("Ask before ejecting all disks", isOn: $f.askEject).toggleStyle(.switch) }
+            SliderRow("Keep in the log", value: Binding(get: { f.logSize }, set: { f.logSize = $0.rounded(); f.trimLog() }), in: 5...200) { "\(Int($0))" }
+        }
         if !f.log.isEmpty { SettingsGroup("Recent") { ForEach(Array(f.log.enumerated()), id: \.offset) { Text($1).font(.callout) } } }
     }
 }
@@ -100,61 +160,164 @@ struct USBView: View {
 // MARK: - Uptime
 
 @MainActor final class UptimeNudge: Feature {
+    /// State and data, not options: "Reset to defaults" leaves these alone.
+    override var keysKeptOnReset: Set<String> { ["uptime-nudge.last"] }
     @Setting("uptime-nudge.days") var days = 14.0
     @Setting("uptime-nudge.last") var last: Date = .distantPast
+    @Setting("uptime-nudge.repeat-days") var repeatDays = 2.0
+    @Setting("uptime-nudge.style") var style: NoticeStyle = .toast
+    @Setting("uptime-nudge.quiet") var quietOn = false
+    @Setting("uptime-nudge.quiet-from") var quietFrom = 22
+    @Setting("uptime-nudge.quiet-to") var quietTo = 8
+    @Setting("uptime-nudge.offer-restart") var offerRestart = false
     private let ticker = Ticker()
     init() { super.init(FeatureInfo(id: "uptime-nudge", title: "Restart Reminder", summary: "Reminds you to restart after many days. A restart clears swap and stuck processes.", icon: "clock.arrow.circlepath", category: .system, keywords: ["uptime", "reboot", "restart"])) }
     override func start() throws { guard !Settings.isTesting else { return }; ticker.start(every: 3600) { [weak self] in self?.check() } }
     override func stop() { ticker.stop() }
-    static func due(uptime: TimeInterval, days: Double, last: Date, now: Date) -> Bool { uptime >= days * 86_400 && now.timeIntervalSince(last) >= 2 * 86_400 }
+    static func due(uptime: TimeInterval, days: Double, last: Date, now: Date, repeatDays: Double = 2) -> Bool { uptime >= days * 86_400 && now.timeIntervalSince(last) >= max(0.5, repeatDays) * 86_400 }
+    /// Quiet hours may run past midnight (22 → 8). Equal hours mean no quiet time.
+    static func isQuiet(hour: Int, from: Int, to: Int) -> Bool { from == to ? false : from < to ? (from..<to).contains(hour) : hour >= from || hour < to }
     static func text(_ s: TimeInterval) -> String { let d = Int(s) / 86_400, h = Int(s) / 3600 % 24, m = Int(s) / 60 % 60; return d > 0 ? "\(d) d \(h) h" : "\(h) h \(m) min" }
-    private func check() { let u = Uptime.seconds(); guard Self.due(uptime: u, days: days, last: last, now: Date()) else { return }; last = Date(); Toast.show("Running for \(Self.text(u)). A restart would do it good.", icon: "clock.arrow.circlepath") }
+    private func check() {
+        let u = Uptime.seconds(), now = Date()
+        guard Self.due(uptime: u, days: days, last: last, now: now, repeatDays: repeatDays) else { return }
+        if quietOn, Self.isQuiet(hour: Calendar.current.component(.hour, from: now), from: quietFrom, to: quietTo) { return } // tried again next hour
+        last = now
+        let text = "Running for \(Self.text(u)). A restart would do it good."
+        guard offerRestart else { style.post(id: "uptime-nudge", title: text, icon: "clock.arrow.circlepath"); return }
+        if confirm("Restart this Mac?", text + " Clears swap and stuck processes. Apps are asked to quit and can ask you to save first.", button: "Restart…", destructive: false) {
+            Task { let r = await Shell.appleScript("tell application \"System Events\" to restart"); if !r.ok { Toast.show("Could not restart: \(CareText.firstLine(r.stderr))", icon: "exclamationmark.triangle") } }
+        }
+    }
     override var settingsView: AnyView? { AnyView(UptimeView(f: self)) }
     override var commands: [QoLCommand] { [QoLCommand(id: "uptime-nudge.show", title: "Show Time Since Last Restart", icon: "clock") { Toast.show("Running for \(Self.text(Uptime.seconds()))", icon: "clock") }] }
 }
-struct UptimeView: View { @ObservedObject var f: UptimeNudge; var body: some View { SettingsGroup { SettingsRow("Running for") { Text(UptimeNudge.text(Uptime.seconds())).monospacedDigit() }; SliderRow("Remind me after", value: $f.days, in: 1...60) { "\(Int($0)) d" } } } }
+struct UptimeView: View {
+    @ObservedObject var f: UptimeNudge
+    var body: some View {
+        SettingsGroup("Schedule") {
+            SettingsRow("Running for") { Text(UptimeNudge.text(Uptime.seconds())).monospacedDigit() }
+            SliderRow("Remind me after", value: $f.days, in: 1...60) { "\(Int($0)) d" }
+            SliderRow("Remind again every", value: $f.repeatDays, in: 1...14) { "\(Int($0)) d" }
+        }
+        SettingsGroup("Quiet hours", footer: "A reminder that falls into quiet hours waits until they end.") {
+            SettingsRow("No reminders at certain hours") { Toggle("No reminders at certain hours", isOn: $f.quietOn).toggleStyle(.switch) }
+            if f.quietOn {
+                SettingsRow("From") { Picker("From", selection: $f.quietFrom) { ForEach(0..<24, id: \.self) { Text(String(format: "%02d:00", $0)).tag($0) } }.fixedSize() }
+                SettingsRow("Until") { Picker("Until", selection: $f.quietTo) { ForEach(0..<24, id: \.self) { Text(String(format: "%02d:00", $0)).tag($0) } }.fixedSize() }
+            }
+        }
+        SettingsGroup("How to remind") {
+            SettingsRow("Offer to restart", detail: "Asks with a Restart button instead of a message. Apps can still ask you to save.") { Toggle("Offer to restart", isOn: $f.offerRestart).toggleStyle(.switch) }
+            SettingsRow("Show as") { Picker("Show as", selection: $f.style) { ForEach(NoticeStyle.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }.disabled(f.offerRestart)
+        }
+    }
+}
 
 // MARK: - Recent items
 
 enum RecentLists {
-    static func items(_ folder: URL) -> [CareItem] {
-        let names = ["com.apple.LSSharedFileList.RecentApplications": "Recent apps", "com.apple.LSSharedFileList.RecentDocuments": "Recent documents", "com.apple.LSSharedFileList.RecentServers": "Recent servers", "com.apple.LSSharedFileList.RecentHosts": "Recent computers"]
+    static let names = ["com.apple.LSSharedFileList.RecentApplications": "Recent apps", "com.apple.LSSharedFileList.RecentDocuments": "Recent documents", "com.apple.LSSharedFileList.RecentServers": "Recent servers", "com.apple.LSSharedFileList.RecentHosts": "Recent computers"]
+    static let openRecent = "Open Recent menus"
+    static let kinds = ["Recent apps", "Recent documents", "Recent servers", "Recent computers", openRecent]
+    /// `kinds`: which lists to include. `keep`: app ids whose Open Recent list is never offered.
+    static func items(_ folder: URL, kinds: Set<String> = Set(RecentLists.kinds), keep: [String] = [], preselect: Bool = false) -> [CareItem] {
         func isList(_ u: URL) -> Bool { u.pathExtension.hasPrefix("sfl") }
-        var out = DiskScan.children(folder).filter(isList).compactMap { u in names[u.deletingPathExtension().lastPathComponent].map { CareItem(url: u, group: "Apple menu", why: "\($0) in the Apple menu. The files themselves stay.", size: DiskScan.summary(u).bytes) } }
-        out += DiskScan.children(folder.appendingPathComponent("com.apple.LSSharedFileList.ApplicationRecentDocuments")).filter(isList).map { CareItem(url: $0, group: "Open Recent menus", why: "“Open Recent” of \($0.deletingPathExtension().lastPathComponent). The files themselves stay.", size: DiskScan.summary($0).bytes) }
+        var out = DiskScan.children(folder).filter(isList).compactMap { u in names[u.deletingPathExtension().lastPathComponent].flatMap { kinds.contains($0) ? $0 : nil }.map { CareItem(url: u, group: "Apple menu", why: "\($0) in the Apple menu. The files themselves stay.", size: DiskScan.summary(u).bytes, preselected: preselect) } }
+        guard kinds.contains(openRecent) else { return out }
+        let kept = Set(keep.map { $0.lowercased() })
+        out += DiskScan.children(folder.appendingPathComponent("com.apple.LSSharedFileList.ApplicationRecentDocuments")).filter { isList($0) && !kept.contains($0.deletingPathExtension().lastPathComponent.lowercased()) }
+            .map { CareItem(url: $0, group: openRecent, why: "“Open Recent” of \($0.deletingPathExtension().lastPathComponent). The files themselves stay.", size: DiskScan.summary($0).bytes, preselected: preselect) }
         return out
     }
 }
 @MainActor final class PrivacyClean: Feature {
+    @Setting("privacy-clean.kinds") var kinds: [String] = RecentLists.kinds
+    @Setting("privacy-clean.keep-apps") var keepApps: [String] = []
+    @Setting("privacy-clean.preselect") var preselect = false
+    @Setting("privacy-clean.restart-service") var restartService = true
     let review = ReviewModel()
     init() { super.init(FeatureInfo(id: "privacy-clean", title: "Clear Recent Items", summary: "Clears the lists of recently used files, apps and servers. The files themselves stay.", icon: "eye.slash", category: .cleanup, risk: .caution, permissions: [.fullDiskAccess], keywords: ["recent documents", "history", "privacy"], limitations: "Lists kept by apps themselves, such as browser history, are not touched. Finder's sidebar and favourites are never listed. Apps that are open may show their old list until reopened."))
-        review.didTrash = { u in if !u.isEmpty { Task { _ = await Shell.run("/usr/bin/killall", ["sharedfilelistd"]) } } } } // macOS restarts it and it reads the lists anew
+        review.didTrash = { [weak self] u in if !u.isEmpty, self?.restartService ?? true { Task { _ = await Shell.run("/usr/bin/killall", ["sharedfilelistd"]) } } } } // macOS restarts it and it reads the lists anew
     override func stop() { review.reset() }
-    func scan() { review.scan("Reading lists…") { let d = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/com.apple.sharedfilelist"); return DiskScan.isBlocked(d) ? ([], ["macOS did not allow reading the lists. Full Disk Access is needed."]) : (RecentLists.items(d), []) } }
+    func scan() {
+        let k = Set(kinds), keep = keepApps, pre = preselect
+        review.scan("Reading lists…") { let d = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/com.apple.sharedfilelist"); return DiskScan.isBlocked(d) ? ([], ["macOS did not allow reading the lists. Full Disk Access is needed."]) : (RecentLists.items(d, kinds: k, keep: keep, preselect: pre), []) }
+    }
     override var settingsView: AnyView? { AnyView(PrivacyCleanView(f: self)) }
 }
-struct PrivacyCleanView: View { @ObservedObject var f: PrivacyClean; var body: some View { SettingsGroup("Lists") { HStack { Text("Choose which lists to clear."); Spacer(); Button("Find Lists") { f.scan() }.disabled(!f.isRunning) }; ReviewList(model: f.review, empty: "No lists found.", confirmTitle: "Clear these lists?") } } }
+struct PrivacyCleanView: View {
+    @ObservedObject var f: PrivacyClean
+    var body: some View {
+        SettingsGroup("What to look for") {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), alignment: .leading)], alignment: .leading) {
+                ForEach(RecentLists.kinds, id: \.self) { k in Toggle(k, isOn: Binding(get: { f.kinds.contains(k) }, set: { on in f.kinds = RecentLists.kinds.filter { $0 == k ? on : f.kinds.contains($0) } })) }
+            }
+        }
+        SettingsGroup("Keep these apps' Open Recent menus", footer: "Their lists are never offered for clearing.") {
+            ListEditor(items: $f.keepApps, placeholder: "App id, e.g. com.apple.TextEdit", apps: true) { id in NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.deletingPathExtension().lastPathComponent ?? id }
+        }
+        SettingsGroup("Options", footer: "Clearing always asks first, and the lists go to the Trash.") {
+            SettingsRow("Tick the lists found", detail: "Otherwise nothing is ticked until you choose.") { Toggle("Tick the lists found", isOn: $f.preselect).toggleStyle(.switch) }
+            SettingsRow("Refresh the menus after clearing", detail: "Restarts the macOS service that keeps the lists, so menus update at once.") { Toggle("Refresh the menus after clearing", isOn: $f.restartService).toggleStyle(.switch) }
+        }
+        SettingsGroup("Lists") { HStack { Text("Choose which lists to clear."); Spacer(); Button("Find Lists") { f.scan() }.disabled(!f.isRunning || f.kinds.isEmpty) }; ReviewList(model: f.review, empty: "No lists found.", confirmTitle: "Clear these lists?") }
+    }
+}
 
 // MARK: - Spotlight
 
 enum SpotlightStatus { struct Volume: Identifiable, Equatable, Sendable { let path: String, status: String; var id: String { path }; var on: Bool { status.lowercased().contains("enabled") } }
+    static func visible(_ v: [Volume], hideSystem: Bool) -> [Volume] { hideSystem ? v.filter { !$0.path.hasPrefix("/System/Volumes/") } : v }
+    /// After a rebuild: done when Spotlight was quiet for two checks in a row.
+    struct RebuildWatch: Equatable { private var quiet = 0
+        mutating func done(load: Double, threshold: Double) -> Bool { quiet = load < threshold ? quiet + 1 : 0; return quiet >= 2 } }
     static func parse(_ s: String) -> [Volume] { var out: [Volume] = [], path: String?; for l in s.split(separator: "\n").map(String.init) { if l.hasPrefix("/"), l.hasSuffix(":") { path = String(l.dropLast()) } else if let p = path { out.append(.init(path: p, status: l.trimmingCharacters(in: .whitespaces))); path = nil } }; return out } }
 @MainActor final class SpotlightControls: Feature {
-    @Published private(set) var volumes: [SpotlightStatus.Volume] = []
+    @Setting("spotlight-index.auto-refresh") var autoRefresh = 0.0
+    @Setting("spotlight-index.busy-threshold") var threshold = 30.0
+    @Setting("spotlight-index.notify-done") var notifyDone = false
+    @Setting("spotlight-index.hide-system") var hideSystem = false
+    @Published private(set) var all: [SpotlightStatus.Volume] = []
+    var volumes: [SpotlightStatus.Volume] { SpotlightStatus.visible(all, hideSystem: hideSystem) }
+    var busy: Bool { load > threshold }
+    private let viewTicker = Ticker(), watchTicker = Ticker()
+    private var viewers = 0, watch: SpotlightStatus.RebuildWatch?
     @Published private(set) var load = 0.0
     @Published var message: String?
     init() { super.init(FeatureInfo(id: "spotlight-index", title: "Spotlight Index", summary: "Shows whether Spotlight is indexing, rebuilds a broken index, and turns indexing off for a disk.", icon: "magnifyingglass.circle", category: .system, risk: .caution, keywords: ["mdutil", "reindex", "search not working"], limitations: "Rebuilding takes minutes to hours; search is incomplete until then. Single folders can be excluded only in Spotlight settings, under Search Privacy.")) }
-    override func stop() { volumes = [] }
-    func refresh() { Task { [weak self] in let r = await Task.detached { (SpotlightStatus.parse(Shell.runSync("/usr/bin/mdutil", ["-as"], timeout: 15).stdout), Procs.list().filter { $0.name.hasPrefix("md") && $0.path.contains("Metadata.framework") }.reduce(0) { $0 + $1.cpu }) }.value; self?.volumes = r.0; self?.load = r.1 } }
-    private func admin(_ a: [String], _ title: String, _ text: String, _ button: String) { guard isRunning, confirm(title, text, button: button, destructive: false) else { return }; Task { [weak self] in let r = await Shell.runAsAdmin([["/usr/bin/mdutil"] + a], prompt: "BIG QoL wants to change Spotlight indexing."); self?.message = r.ok ? "Done." : "Not done: \(CareText.firstLine(r.stderr))"; self?.refresh() } }
-    func rebuild(_ v: SpotlightStatus.Volume) { admin(["-E", v.path], "Rebuild the index of \(v.path)?", "The old index is erased. Your files are not touched. Search finds little until the new index is ready, and the Mac is busy meanwhile.", "Rebuild") }
+    override func stop() { all = []; viewTicker.stop(); watchTicker.stop(); viewers = 0; watch = nil }
+    func refresh() { Task { [weak self] in let r = await Task.detached { (SpotlightStatus.parse(Shell.runSync("/usr/bin/mdutil", ["-as"], timeout: 15).stdout), Procs.list().filter { $0.name.hasPrefix("md") && $0.path.contains("Metadata.framework") }.reduce(0) { $0 + $1.cpu }) }.value; self?.all = r.0; self?.load = r.1; self?.checkWatch() } }
+    /// Refreshes on a timer only while the page is visible, and only if the user chose an interval.
+    func appear() { viewers += 1; if isRunning { refresh() }; syncViewTicker() }
+    func disappear() { viewers = max(0, viewers - 1); syncViewTicker() }
+    func syncViewTicker() { if isRunning, viewers > 0, autoRefresh >= 1 { viewTicker.start(every: autoRefresh) { [weak self] in self?.refresh() } } else { viewTicker.stop() } }
+    override func settingsDidReset() { syncViewTicker() }
+    private func checkWatch() {
+        guard var w = watch else { return }
+        if w.done(load: load, threshold: threshold) { watch = nil; watchTicker.stop(); Notify.post(id: "spotlight-index.done", title: "Spotlight has finished indexing", body: "Search should find everything again.", icon: "magnifyingglass.circle") } else { watch = w }
+    }
+    private func admin(_ a: [String], _ title: String, _ text: String, _ button: String, watchAfter: Bool = false) { guard isRunning, confirm(title, text, button: button, destructive: false) else { return }; Task { [weak self] in let r = await Shell.runAsAdmin([["/usr/bin/mdutil"] + a], prompt: "BIG QoL wants to change Spotlight indexing."); guard let self else { return }; self.message = r.ok ? "Done." : "Not done: \(CareText.firstLine(r.stderr))"; self.refresh()
+        if r.ok, watchAfter, self.notifyDone, !Settings.isTesting { Notify.requestPermission(); self.watch = .init(); self.watchTicker.start(every: 60) { [weak self] in self?.refresh() } } } }
+    func rebuild(_ v: SpotlightStatus.Volume) { admin(["-E", v.path], "Rebuild the index of \(v.path)?", "The old index is erased. Your files are not touched. Search finds little until the new index is ready, and the Mac is busy meanwhile." + (notifyDone ? " You will be told when it is done." : ""), "Rebuild", watchAfter: true) }
     func set(_ v: SpotlightStatus.Volume, _ on: Bool) { admin(["-i", on ? "on" : "off", v.path], "Turn indexing \(on ? "on" : "off") for \(v.path)?", on ? "Spotlight builds a new index." : "Search in Spotlight, Finder and Mail finds nothing on this disk.", on ? "Turn On" : "Turn Off") }
     override var settingsView: AnyView? { AnyView(SpotlightView(f: self)) }
 }
 struct SpotlightView: View {
     @ObservedObject var f: SpotlightControls
-    var body: some View { SettingsGroup("Disks", footer: f.load > 30 ? "Spotlight is busy now (\(Int(f.load))% of one core). It is probably indexing." : "Spotlight is not busy.") {
-        if let m = f.message { Text(m) }; if f.volumes.isEmpty { Text("Press Refresh.").foregroundStyle(.secondary) }
-        ForEach(f.volumes) { v in SettingsRow(v.path, detail: v.status) { HStack { Button("Rebuild…") { f.rebuild(v) }; Button(v.on ? "Turn Off…" : "Turn On…") { f.set(v, !v.on) } } } }
-        HStack { Button("Exclude Folders…") { openSettings(Pane.spotlight) }; Spacer(); Button("Refresh") { f.refresh() } } }.disabled(!f.isRunning).onAppear { if f.isRunning { f.refresh() } } }
+    var body: some View {
+        SettingsGroup("Disks", footer: f.busy ? "Spotlight is busy now (\(Int(f.load))% of one core). It is probably indexing." : "Spotlight is not busy.") {
+            if let m = f.message { Text(m) }; if f.volumes.isEmpty { Text("Press Refresh.").foregroundStyle(.secondary) }
+            ForEach(f.volumes) { v in SettingsRow(v.path, detail: v.status) { HStack { Button("Rebuild…") { f.rebuild(v) }; Button(v.on ? "Turn Off…" : "Turn On…") { f.set(v, !v.on) } } } }
+            HStack { Button("Exclude Folders…") { openSettings(Pane.spotlight) }; Spacer(); Button("Refresh") { f.refresh() } }
+        }.disabled(!f.isRunning).onAppear { f.appear() }.onDisappear { f.disappear() }
+        SettingsGroup("Display") {
+            SettingsRow("Hide system volumes", detail: "Leaves out the parts of the startup disk under /System/Volumes.") { Toggle("Hide system volumes", isOn: $f.hideSystem).toggleStyle(.switch) }
+            SettingsRow("Refresh while this page is open") { Picker("Refresh while this page is open", selection: Binding(get: { f.autoRefresh }, set: { f.autoRefresh = $0; f.syncViewTicker() })) { Text("Off").tag(0.0); Text("Every 5 s").tag(5.0); Text("Every 15 s").tag(15.0); Text("Every minute").tag(60.0) }.fixedSize() }
+            SliderRow("Call Spotlight busy above", value: $f.threshold, in: 5...200) { "\(Int($0))%" }
+        }
+        SettingsGroup("After a rebuild", footer: "Checks once a minute while this feature is on, then stops.") {
+            SettingsRow("Tell me when indexing is done", detail: "When Spotlight has been below the busy level for two checks in a row.") { Toggle("Tell me when indexing is done", isOn: $f.notifyDone).toggleStyle(.switch) }
+        }
+    }
 }

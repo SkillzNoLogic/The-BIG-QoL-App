@@ -61,6 +61,15 @@ final class NotchHUDFeature: Feature {
     @Setting("notch-hud.brightness") var showBrightness = true
     @Setting("notch-hud.mic") var showMic = true
     @Setting("notch-hud.seconds") var seconds = 1.4
+    @Setting("notch-hud.style") var style = HUDStyle.full
+    @Setting("notch-hud.volumeColor") var volumeColor = Accent.automatic
+    @Setting("notch-hud.brightnessColor") var brightnessColor = Accent.automatic
+    @Setting("notch-hud.micColor") var micColor = Accent.automatic
+    /// Every key press moves a quarter step, as if ⇧⌥ were held.
+    @Setting("notch-hud.fine") var alwaysFine = false
+    /// A click when the volume keys change the volume, as macOS can do.
+    @Setting("notch-hud.feedback") var feedback = false
+    @Setting("notch-hud.feedbackSound") var feedbackSound = "Pop"
     @Published private(set) var keysNote: String?
     private var tap: UUID?
     private let system = AudioWatcher(), device = AudioWatcher()
@@ -120,10 +129,10 @@ final class NotchHUDFeature: Feature {
     private func handle(_ e: CGEvent) -> EventHub.Verdict {
         guard let n = NSEvent(cgEvent: e), let k = SystemKey(subtype: Int(n.subtype.rawValue), data1: n.data1) else { return .pass }
         if !k.down { return swallowed.remove(k.key.rawValue) != nil ? .consume : .pass }
-        let fine = n.modifierFlags.contains([.shift, .option])
+        let held = n.modifierFlags.contains([.shift, .option])
         // ⌥ alone opens the matching settings pane: leave it to macOS.
-        if n.modifierFlags.contains(.option), !fine { return .pass }
-        guard change(k, fine: fine) else { return .pass }
+        if n.modifierFlags.contains(.option), !held { return .pass }
+        guard change(k, fine: Self.fine(held: held, always: alwaysFine)) else { return .pass }
         swallowed.insert(k.key.rawValue)
         return .consume
     }
@@ -134,6 +143,7 @@ final class NotchHUDFeature: Feature {
             let n = LevelStep.next(SystemAudio.muted() == true && k.key == .soundUp ? v - 1.0 / 16 : v, up: k.key == .soundUp, fine: fine)
             guard SystemAudio.setVolume(n) else { return false }
             SystemAudio.setMuted(n == 0)
+            if feedback, !k.isRepeat { Chime.play(feedbackSound) }
             remember(false); show(.volume)
         case .mute:
             guard showVolume, let m = SystemAudio.muted() else { return false }
@@ -152,49 +162,74 @@ final class NotchHUDFeature: Feature {
         switch l {
         case .volume:
             guard showVolume else { return }
-            let m = SystemAudio.muted() == true; value = m ? 0 : SystemAudio.volume() ?? 0; tint = .white
+            let m = SystemAudio.muted() == true; value = m ? 0 : SystemAudio.volume() ?? 0; tint = volumeColor.color(.white)
             icon = Self.volumeIcon(value, muted: m); title = m ? "Muted" : "Volume \(Int((value * 100).rounded())) percent"
         case .brightness:
-            value = DisplayBrightness.value ?? 0; icon = value < 0.5 ? "sun.min.fill" : "sun.max.fill"; title = "Brightness \(Int((value * 100).rounded())) percent"; tint = Ink.yellow
+            value = DisplayBrightness.value ?? 0; icon = value < 0.5 ? "sun.min.fill" : "sun.max.fill"; title = "Brightness \(Int((value * 100).rounded())) percent"; tint = brightnessColor.color(Ink.yellow)
         case .microphone:
             guard showMic else { return }
             let m = SystemAudio.muted(input: true) == true; value = m ? 0 : SystemAudio.volume(input: true) ?? 0
-            icon = m || value == 0 ? "mic.slash.fill" : "mic.fill"; title = m ? "Microphone muted" : "Microphone \(Int((value * 100).rounded())) percent"; tint = m ? Ink.red : Ink.orange
+            icon = m || value == 0 ? "mic.slash.fill" : "mic.fill"; title = m ? "Microphone muted" : "Microphone \(Int((value * 100).rounded())) percent"; tint = m ? Ink.red : micColor.color(Ink.orange)
         }
-        LiveActivities.shared.post(Self.activity(icon: icon, value: value, title: title, tint: tint), for: seconds)
+        LiveActivities.shared.post(Self.activity(icon: icon, value: value, title: title, tint: tint, style: style), for: seconds)
     }
     static func volumeIcon(_ v: Double, muted: Bool) -> String {
         muted || v <= 0 ? "speaker.slash.fill" : v < 0.34 ? "speaker.wave.1.fill" : v < 0.67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill"
     }
-    static func activity(icon: String, value: Double, title: String, tint: Color) -> LiveActivity {
-        LiveActivity(id: "hud", kind: .hud, title: title, leadingWidth: 72, trailingWidth: 72, tint: tint) {
+    /// Quarter steps when ⇧⌥ is held or always is on.
+    static func fine(held: Bool, always: Bool) -> Bool { held || always }
+    static func activity(icon: String, value: Double, title: String, tint: Color, style: HUDStyle = .full) -> LiveActivity {
+        // The number sits next to the icon with the bar, or alone on the other side.
+        let number = style == .full, bar = style != .number
+        return LiveActivity(id: "hud", kind: .hud, title: title, leadingWidth: number ? 72 : 30, trailingWidth: bar ? 72 : 44, tint: tint) {
             HStack(spacing: 7) {
                 Image(systemName: icon).font(.system(size: 13, weight: .semibold)).foregroundStyle(tint).frame(width: 20).contentTransition(.symbolEffect(.replace))
-                Text("\(Int((value * 100).rounded()))").monospacedDigit().frame(width: 28, alignment: .leading).contentTransition(.numericText(value: value))
+                if number { Text("\(Int((value * 100).rounded()))").monospacedDigit().frame(width: 28, alignment: .leading).contentTransition(.numericText(value: value)) }
                 Spacer(minLength: 0)
             }
         } trailing: {
-            LevelBar(value: value, color: tint, height: 5, label: title).animation(Motion.reduced ? nil : .spring(response: 0.25, dampingFraction: 0.8), value: value)
+            if bar { LevelBar(value: value, color: tint, height: 5, label: title).animation(Motion.reduced ? nil : .spring(response: 0.25, dampingFraction: 0.8), value: value) }
+            else { Text("\(Int((value * 100).rounded()))%").monospacedDigit().foregroundStyle(tint).fixedSize() }
         }
     }
 
     override var settingsView: AnyView? { AnyView(HUDSettings(f: self)) }
 }
 
+/// What the level shows next to the notch.
+enum HUDStyle: String, Codable, CaseIterable, Identifiable {
+    case full, bar, number
+    var id: String { rawValue }
+    var title: String { switch self { case .full: "Bar and number"; case .bar: "Bar only"; case .number: "Number only" } }
+}
+
 private struct HUDSettings: View {
     @ObservedObject var f: NotchHUDFeature
     var body: some View {
-        SettingsGroup("Show in the notch", footer: f.keysNote) {
-            SettingsRow("Replace the macOS overlay", detail: "Handles the volume and brightness keys itself. Needs Accessibility.") {
-                Toggle("", isOn: Binding(get: { f.replace }, set: f.setReplace)).toggleStyle(.switch)
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Show in the notch", footer: f.keysNote) {
+                SettingsRow("Replace the macOS overlay", detail: "Handles the volume and brightness keys itself. Needs Accessibility.") {
+                    Toggle("", isOn: Binding(get: { f.replace }, set: f.setReplace)).toggleStyle(.switch)
+                }
+                SwitchRow("Volume", isOn: $f.showVolume)
+                SwitchRow("Brightness", isOn: $f.showBrightness)
+                SwitchRow("Microphone", isOn: $f.showMic)
+                SliderRow("Stay for", value: $f.seconds, in: 0.6...4) { String(format: "%.1f s", $0) }
             }
-            SettingsRow("Volume") { Toggle("", isOn: $f.showVolume).toggleStyle(.switch) }
-            SettingsRow("Brightness") { Toggle("", isOn: $f.showBrightness).toggleStyle(.switch) }
-            SettingsRow("Microphone") { Toggle("", isOn: $f.showMic).toggleStyle(.switch) }
-            SliderRow("Stay for", value: $f.seconds, in: 0.6...4) { String(format: "%.1f s", $0) }
-        }
-        if !Permissions.shared.isGranted(.accessibility) {
-            Button("Allow Accessibility…") { Permissions.shared.request(.accessibility) }
+            SettingsGroup("Appearance") {
+                ChoiceRow("Level", HUDStyle.allCases, selection: $f.style) { $0.title }
+                AccentRow("Volume colour", selection: $f.volumeColor, automatic: .white, automaticHelp: "White")
+                AccentRow("Brightness colour", selection: $f.brightnessColor, automatic: Ink.yellow, automaticHelp: "Yellow")
+                AccentRow("Microphone colour", detail: "Muted is always red.", selection: $f.micColor, automatic: Ink.orange, automaticHelp: "Orange")
+            }
+            SettingsGroup("Keys", footer: "These apply only while the macOS overlay is replaced.") {
+                SwitchRow("Always use small steps", detail: "Each press moves a quarter of a step, as with ⇧⌥ held.", isOn: $f.alwaysFine)
+                SwitchRow("Click when the volume changes", isOn: $f.feedback)
+                if f.feedback { SoundRow("Sound", name: $f.feedbackSound) }
+            }
+            if !Permissions.shared.isGranted(.accessibility) {
+                Button("Allow Accessibility…") { Permissions.shared.request(.accessibility) }
+            }
         }
     }
 }

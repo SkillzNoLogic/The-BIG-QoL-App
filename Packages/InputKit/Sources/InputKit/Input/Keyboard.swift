@@ -7,9 +7,14 @@ import QoLCore
 final class AppHotkeys: Feature {
     struct Item: Codable, Identifiable, Equatable { var id = UUID(); var hotkey: Hotkey?; var action: UserAction; var toggles = true }
     @Setting("app-hotkeys.items") var items: [Item] = [] { didSet { if isRunning { register() } } }
+    /// Outside the allowed apps the shortcuts are let go, so the keys reach the app.
+    @Setting("app-hotkeys.apps") var apps = AppFilter() { didSet { if isRunning { recordingChanged() } } }
+    @Setting("app-hotkeys.toast") var toast = false
+    @Setting("app-hotkeys.sound") var sound = FeedbackSound.none
     @Published private(set) var taken: Set<UUID> = []
     private var tokens: [UInt32] = []
     private var bag: AnyCancellable?
+    private let observers = Observers()
 
     init() {
         super.init(FeatureInfo(id: "app-hotkeys", title: "App Hotkeys", summary: "Open apps, files and links with your own shortcuts.",
@@ -22,17 +27,29 @@ final class AppHotkeys: Feature {
         bag = HotkeyCenter.shared.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in
             MainActor.assumeIsolated { self?.recordingChanged() }
         }
+        observers.on(NSWorkspace.didActivateApplicationNotification, workspace: true) { [weak self] in if self?.apps.isActive == true { self?.recordingChanged() } }
+        recordingChanged()
     }
-    override func stop() { bag = nil; release(); taken = [] }
+    override func stop() { bag = nil; observers.removeAll(); release(); taken = [] }
+    /// Pure: whether the shortcuts are let go right now.
+    static func suspended(recording: Bool, filter: AppFilter, frontmost: @autoclosure () -> String?) -> Bool {
+        recording || (filter.isActive && !filter.allows(frontmost()))
+    }
     private func recordingChanged() {
-        if HotkeyCenter.shared.isRecording { release() } else if tokens.isEmpty, !items.isEmpty { register() }
+        if Self.suspended(recording: HotkeyCenter.shared.isRecording, filter: apps, frontmost: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) { release() }
+        else if tokens.isEmpty, !items.isEmpty { register() }
+    }
+    private func ran(_ i: Item) {
+        Feedback.play(sound)
+        Feedback.toast(toast, i.action.title, icon: "keyboard")
+        i.run()
     }
     private func release() { tokens.forEach { HotkeyCenter.shared.unregister($0) }; tokens = [] }
     private func register() {
         release(); var bad = Set<UUID>()
         for i in items {
             guard let k = i.hotkey, i.action != .none else { continue }
-            if let t = HotkeyCenter.shared.register(k, { if !HotkeyCenter.shared.isRecording { i.run() } }) { tokens.append(t) } else { bad.insert(i.id) }
+            if let t = HotkeyCenter.shared.register(k, { [weak self] in if !HotkeyCenter.shared.isRecording { self?.ran(i) } }) { tokens.append(t) } else { bad.insert(i.id) }
         }
         if bad != taken { taken = bad }
     }
@@ -64,6 +81,11 @@ private struct AppHotkeysView: View {
                 Button("Add Other") { f.items.append(.init(hotkey: nil, action: .none)) }
             }
         }
+        SettingsGroup("Feedback") {
+            ToggleRow(title: "Show what ran", isOn: $f.toast)
+            SoundRow(title: "Sound", sound: $f.sound)
+        }
+        AppFilterSection(footer: "Where the shortcuts are off, the keys go to the app as usual. The frontmost app counts.", filter: $f.apps)
     }
 }
 
@@ -131,6 +153,12 @@ final class HyperKey: Feature {
         ("Space", kVK_Space), ("F13", kVK_F13), ("F14", kVK_F14), ("F15", kVK_F15), ("F16", kVK_F16), ("F17", kVK_F17), ("F19", kVK_F19), ("F20", kVK_F20)]
     @Setting("hyper-key.tap") var tapAction: UserAction = HyperKey.escape
     @Setting("hyper-key.shift") var includeShift = true
+    @Setting("hyper-key.control") var includeControl = true
+    @Setting("hyper-key.option") var includeOption = true
+    @Setting("hyper-key.command") var includeCommand = true
+    /// A press shorter than this, with no other key, counts as a tap.
+    @Setting("hyper-key.tap-time") var tapTime = 0.35 { didSet { machine.tapTime = tapTime } }
+    @Setting("hyper-key.sound") var tapSound = FeedbackSound.none
     /// Frontmost apps in which Caps Lock is left as it reaches them (F18) and adds no modifiers.
     @Setting("hyper-key.excluded") var excluded: [String] = []
     private var machine = HyperState()
@@ -148,7 +176,7 @@ final class HyperKey: Feature {
         if Settings.load("hyper-key.tap", as: UserAction.self) == nil, Settings.load("hyper-key.escape", as: Bool.self) == false { tapAction = .none }
     }
     override func start() throws {
-        machine = HyperState()
+        machine = HyperState(tapTime: tapTime)
         token = try EventHub.shared.add([.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp, .leftMouseDragged, .scrollWheel], priority: 500) {
             [weak self] t, e in self?.handle(t, e) ?? .pass
         }
@@ -199,13 +227,21 @@ final class HyperKey: Feature {
         case .swallow: return .consume
         case .tap:
             let a = tapAction
+            if tapSound != .none { Feedback.later(sound: tapSound) }
             // A key goes out at once, in order with the typing; anything slower runs after this event is handled.
             if case .shortcut = a { a.perform() } else if a != .none { DispatchQueue.main.async { a.perform() } }
             return .consume
         case .addFlags:
-            e.flags.formUnion(includeShift ? [.maskControl, .maskAlternate, .maskCommand, .maskShift] : [.maskControl, .maskAlternate, .maskCommand])
+            e.flags.formUnion(flags)
             return .pass
         }
+    }
+    /// The modifiers Caps Lock adds while held.
+    var flags: CGEventFlags {
+        var f: CGEventFlags = []
+        if includeControl { f.insert(.maskControl) }; if includeOption { f.insert(.maskAlternate) }
+        if includeCommand { f.insert(.maskCommand) }; if includeShift { f.insert(.maskShift) }
+        return f
     }
     func isExcluded(_ bundleID: String?) -> Bool {
         AppMatch.excluded(Set(excluded), scope: .frontmost, frontmost: bundleID, underPointer: nil)
@@ -224,7 +260,19 @@ private struct HyperKeyView: View {
                     ActionPicker(action: $f.tapAction)
                 }
             }
-            SettingsRow("Include Shift", detail: "Off gives ⌃⌥⌘.") { Toggle("Include Shift", isOn: $f.includeShift).toggleStyle(.switch) }
+            SliderRow("Longest tap", value: $f.tapTime, in: 0.15...1) { String(format: "%.2f s", $0) }
+            SoundRow(title: "Sound when tapped", sound: $f.tapSound)
+        }
+        SettingsGroup("While held", footer: "All four give the classic Hyper key; ⌃⌥⇧ without ⌘ is sometimes called Meh.") {
+            SettingsRow("Adds") {
+                HStack(spacing: 4) {
+                    Toggle("Control", isOn: $f.includeControl); Text("⌃").padding(.trailing, 6)
+                    Toggle("Option", isOn: $f.includeOption); Text("⌥").padding(.trailing, 6)
+                    Toggle("Shift", isOn: $f.includeShift); Text("⇧").padding(.trailing, 6)
+                    Toggle("Command", isOn: $f.includeCommand); Text("⌘")
+                }.toggleStyle(.checkbox)
+            }
+            if !f.includeControl, !f.includeOption, !f.includeShift, !f.includeCommand { Label("With no modifier, holding Caps Lock does nothing.", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange) }
         }
         SettingsGroup(footer: "In these apps Caps Lock adds no modifiers and runs no tap action. The frontmost app counts.") {
             AppListEditor(title: "Off in these apps", bundleIDs: $f.excluded)

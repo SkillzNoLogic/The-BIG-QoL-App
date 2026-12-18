@@ -19,6 +19,16 @@ final class ScreenshotTool: Feature {
     @Setting("screenshot-tool.picker-kind") var pickerKind = CaptureKind.area
     @Setting("screenshot-tool.picker-target") var pickerTarget = ScreenRecorder.Target.area
     @Setting("screenshot-tool.loupe") var loupe = true
+    @Setting("screenshot-tool.preview-spot") var previewSpot = ScreenSpot.bottomRight
+    @Setting("screenshot-tool.preview-display") var previewDisplay = DisplayChoice.active
+    @Setting("screenshot-tool.max-previews") var maxPreviews = 4
+    @Setting("screenshot-tool.sound") var sound = FeedbackSound.none
+    /// Start of every file name; the date and time follow.
+    @Setting("screenshot-tool.prefix") var prefix = "Screenshot"
+    /// JPEG and HEIC quality.
+    @Setting("screenshot-tool.quality") var quality = 0.9
+    /// Saves Retina captures at one pixel per point: smaller files, the size they look on screen.
+    @Setting("screenshot-tool.one-x") var oneX = false
     private var previews: [ShotPreview] = []
     private var pins: [PinWindow] = []
     private var editors: [NSWindow] = []
@@ -116,7 +126,9 @@ final class ScreenshotTool: Feature {
         guard let s = NSScreen.screens.first(where: { $0.displayID == l.display }) else { throw FeatureError("The display with the last area is not connected.") }
         return try await Shooter.area(l.rect.offsetBy(dx: s.frame.minX, dy: s.frame.minY), on: s)
     }
-    private func received(_ s: Shot) {
+    private func received(_ shot: Shot) {
+        let s = oneX ? ShotMath.atOneX(shot) : shot
+        Feedback.play(sound)
         if autoCopy { copy(s) }
         if openEditor { edit(s); return }
         let item = ShotItem(s)
@@ -128,22 +140,25 @@ final class ScreenshotTool: Feature {
             annotate: { [weak self] in self?.edit(item.shot) }, pin: { [weak self] in self?.pin(item.shot) }))
         p.onClose = { [weak self, weak p] in self?.previews.removeAll { $0 === p }; self?.layout() }
         previews.append(p)
-        if previews.count > 4 { previews[0].close() }
+        while previews.count > max(maxPreviews, 1) { previews[0].close() }
         layout()
     }
     private func layout() {
-        guard let v = NSScreen.main?.visibleFrame else { return }
-        var y = v.minY + 20
-        for p in previews.reversed() { p.move(to: CGPoint(x: v.maxX - p.size.width - 20, y: y)); y += p.size.height + 10 }
+        guard let v = (previewDisplay.screen ?? NSScreen.main)?.visibleFrame else { return }
+        var offset: CGFloat = 0
+        for p in previews.reversed() {
+            let o = previewSpot.origin(p.size, in: v)
+            p.move(to: CGPoint(x: o.x, y: previewSpot.isTop ? o.y - offset : o.y + offset)); offset += p.size.height + 10
+        }
     }
     private func copy(_ s: Shot) {
         guard let d = ImageFile.data(s, .png) else { return }
         Clip.copy(d, NSImage(cgImage: s.image, size: CGSize(width: CGFloat(s.image.width) / s.scale, height: CGFloat(s.image.height) / s.scale)))
     }
     private func save(_ s: Shot, quiet: Bool, _ done: @escaping (URL) -> Void = { _ in }) {
-        let path = folder, f = format
+        let path = folder, f = format, name = prefix, q = quality
         Task {
-            let r = await Task.detached { Result { try ImageFile.write(s, f, to: try ShotFolder.ensure(path)) } }.value
+            let r = await Task.detached { Result { try ImageFile.write(s, f, to: try ShotFolder.ensure(path), prefix: name, quality: q) } }.value
             switch r {
             case .success(let u): done(u); if !quiet { Toast.show("Saved \(u.lastPathComponent)", icon: "square.and.arrow.down") }
             case .failure(let e): Toast.show("Not saved: \(e.localizedDescription)", icon: "exclamationmark.triangle")
@@ -173,6 +188,8 @@ final class ScreenshotTool: Feature {
     override var notchWidgets: [NotchWidget] {
         [NotchWidget(id: "screenshot-tool.buttons", title: "Capture", icon: "camera.viewfinder", size: .medium) { CaptureTile() }]
     }
+    /// The last area, for “Capture Last Area Again”: a record, not an option.
+    override var keysKeptOnReset: Set<String> { ["screenshot-tool.last"] }
     override var settingsView: AnyView? { AnyView(ScreenshotToolView(f: self)) }
 }
 
@@ -210,14 +227,23 @@ private struct ScreenshotToolView: View {
             if f.showPreview { SliderRow("Preview stays for", value: $f.previewTime, in: 3...30) { "\(Int($0)) s" } }
             if !f.autoSave, !f.autoCopy, !f.showPreview, !f.openEditor { Label("Captures go nowhere with everything turned off.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
         }
+        SettingsGroup("Preview", footer: "Older previews close when there are more than this.") {
+            SpotRow(title: "Place", spot: $f.previewSpot)
+            DisplayRow(title: "Display", display: $f.previewDisplay)
+            SettingsRow("At most") { Picker("At most", selection: $f.maxPreviews) { ForEach([1, 2, 3, 4, 6, 8], id: \.self) { Text("\($0)").tag($0) } }.frame(width: 70) }
+        }
         SettingsGroup("Files") {
             FolderRow(title: "Folder", path: $f.folder)
+            SettingsRow("Name", detail: "The date and time follow it.") { TextField("Name", text: $f.prefix, prompt: Text("Screenshot")).textFieldStyle(.roundedBorder).frame(width: 170) }
             SettingsRow("Format") { Picker("Format", selection: $f.format) { ForEach(ImageFile.Format.allCases, id: \.self) { Text($0.rawValue.uppercased()).tag($0) } }.pickerStyle(.segmented).frame(width: 190) }
+            if f.format != .png { SliderRow("Quality", value: $f.quality, in: 0.3...1) { "\(Int(($0 * 100).rounded()))%" } }
+            ToggleRow(title: "Save Retina captures at 1×", detail: "Half the width and height: smaller files that look the size they did on screen.", isOn: $f.oneX)
         }
         SettingsGroup("Options") {
             SettingsRow("Window shadow") { Toggle("Window shadow", isOn: $f.shadow).toggleStyle(.switch) }
             SettingsRow("Include the pointer in screen captures") { Toggle("Include the pointer", isOn: $f.cursor).toggleStyle(.switch) }
             SettingsRow("Delayed capture") { Picker("Delay", selection: $f.delay) { ForEach([3, 5, 10], id: \.self) { Text("\($0) s").tag($0) } }.frame(width: 80) }
+            SoundRow(title: "Sound after a capture", sound: $f.sound)
         }
     }
 }

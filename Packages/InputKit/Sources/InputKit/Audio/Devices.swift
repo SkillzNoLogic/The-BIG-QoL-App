@@ -121,6 +121,13 @@ final class AudioSwitcher: Feature {
     @Setting("audio-switcher.disconnect-level") var disconnectLevel = 0.25
     /// Outputs whose disconnection is guarded; empty means any headphones.
     @Setting("audio-switcher.disconnect-devices") var guardedOutputs: [String] = []
+    /// Favourites take over when they connect.
+    @Setting("audio-switcher.auto") var autoSwitch = true
+    @Setting("audio-switcher.notify-auto") var notifyAuto = false
+    @Setting("audio-switcher.toast") var toast = true
+    /// Devices left out of “Next…”, the device commands and the notch.
+    @Setting("audio-switcher.hidden") var hidden: [String] = []
+    @Setting("audio-switcher.cycle-favourites") var cycleFavourites = false
     var outputs: OutputHardware = SystemOutputs()
     private var watch = DisconnectWatch()
     private var bag: AnyCancellable?
@@ -152,12 +159,12 @@ final class AudioSwitcher: Feature {
         if new != names { names = new }
         let outs = Set(sys.outputs.map(\.uid)), def = sys.device(sys.defaultOutput)
         let lost = watch.update(defaultOutput: sys.defaultOutput, defaultWatched: def.map(isGuarded) ?? false, available: outs, now: t)
-        let pick = DevicePolicy.pick(priority: outputPriority, available: outs, recent: recent, current: sys.defaultOutput)
+        let pick = autoSwitch ? DevicePolicy.pick(priority: outputPriority, available: outs, recent: recent, current: sys.defaultOutput) : nil
         if let u = pick { choose(u, false, t) }
         if lost, let target = sys.device(pick ?? sys.defaultOutput) { guardSound(target) }
         let ins = Set(sys.inputs.map(\.uid))
         if let u = DevicePolicy.lock(lockedInput, available: ins, current: sys.defaultInput) { choose(u, true, t) }
-        else if lockedInput.map({ !ins.contains($0) }) ?? true,
+        else if autoSwitch, lockedInput.map({ !ins.contains($0) }) ?? true,
                 let u = DevicePolicy.pick(priority: inputPriority, available: ins, recent: recent, current: sys.defaultInput) { choose(u, true, t) }
     }
     func isGuarded(_ d: AudioDeviceInfo) -> Bool { DisconnectGuard.isWatched(uid: d.uid, name: d.name, transport: d.transport, chosen: guardedOutputs) }
@@ -175,18 +182,27 @@ final class AudioSwitcher: Feature {
     }
     private func choose(_ uid: String, _ input: Bool, _ t: Double) {
         guard let d = AudioSystem.shared.device(uid), limiter.allow(t) else { return }
-        AudioSystem.shared.select(d, input: input)
+        if AudioSystem.shared.select(d, input: input) { Feedback.toast(notifyAuto, "\(input ? "Microphone" : "Output"): \(d.name)", icon: d.icon) }
     }
     func select(_ d: AudioDeviceInfo, input: Bool) {
         if input, lockedInput != nil { lockedInput = d.uid } // choosing another microphone moves the lock
-        if AudioSystem.shared.select(d, input: input) { Toast.show(d.name, icon: d.icon) } else { Toast.show("\(d.name) could not be selected", icon: "exclamationmark.triangle") }
+        if AudioSystem.shared.select(d, input: input) { Feedback.toast(toast, d.name, icon: d.icon) } else { Toast.show("\(d.name) could not be selected", icon: "exclamationmark.triangle") }
+    }
+    /// Devices “Next…” steps through, in order. Pure.
+    static func cycleList(_ all: [String], favourites: [String], hidden: [String], favouritesOnly: Bool) -> [String] {
+        let shown = all.filter { !hidden.contains($0) }
+        guard favouritesOnly else { return shown }
+        let fav = favourites.filter(shown.contains)
+        return fav.isEmpty ? shown : fav
     }
     private func cycle(input: Bool) {
-        let s = AudioSystem.shared, l = input ? s.inputs : s.outputs
-        guard !l.isEmpty else { return }
-        let i = l.firstIndex { $0.uid == (input ? s.defaultInput : s.defaultOutput) } ?? -1
-        select(l[(i + 1) % l.count], input: input)
+        let s = AudioSystem.shared
+        let ids = Self.cycleList((input ? s.inputs : s.outputs).map(\.uid), favourites: input ? inputPriority : outputPriority, hidden: hidden, favouritesOnly: cycleFavourites)
+        guard !ids.isEmpty else { return }
+        let i = ids.firstIndex(of: (input ? s.defaultInput : s.defaultOutput) ?? "") ?? -1
+        if let d = s.device(ids[(i + 1) % ids.count]) { select(d, input: input) }
     }
+    func visible(_ l: [AudioDeviceInfo]) -> [AudioDeviceInfo] { l.filter { !hidden.contains($0.uid) } }
     override var commands: [QoLCommand] {
         let s = AudioSystem.shared
         func list(_ l: [AudioDeviceInfo], _ input: Bool) -> [QoLCommand] {
@@ -194,11 +210,13 @@ final class AudioSwitcher: Feature {
         }
         return [QoLCommand(id: "audio-switcher.next-output", title: "Next Audio Output", icon: "hifispeaker") { [weak self] in self?.cycle(input: false) },
                 QoLCommand(id: "audio-switcher.next-input", title: "Next Microphone", icon: "mic") { [weak self] in self?.cycle(input: true) }]
-            + (isRunning ? list(s.outputs, false) + list(s.inputs, true) : [])
+            + (isRunning ? list(visible(s.outputs), false) + list(visible(s.inputs), true) : [])
     }
     override var notchWidgets: [NotchWidget] {
         [NotchWidget(id: "audio-switcher.devices", title: "Audio Devices", icon: "hifispeaker.2", size: .medium) { [weak self] in if let self { DeviceTile(f: self, system: .shared) } }]
     }
+    /// Names of devices seen before, so that disconnected favourites keep their name.
+    override var keysKeptOnReset: Set<String> { ["audio-switcher.names"] }
     override var settingsView: AnyView? { AnyView(AudioSwitcherView(f: self, system: .shared)) }
 }
 
@@ -207,8 +225,8 @@ private struct DeviceTile: View {
     @ObservedObject var system: AudioSystem
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            column("Output", system.outputs, system.defaultOutput, false)
-            column("Microphone", system.inputs, system.defaultInput, true)
+            column("Output", f.visible(system.outputs), system.defaultOutput, false)
+            column("Microphone", f.visible(system.inputs), system.defaultInput, true)
         }
     }
     private func column(_ t: String, _ l: [AudioDeviceInfo], _ current: String?, _ input: Bool) -> some View {
@@ -247,6 +265,24 @@ struct AudioSwitcherView: View {
                 }
             }
             DisconnectSection(f: f, system: system)
+            SettingsGroup("Behaviour") {
+                ToggleRow(title: "Favourites take over when they connect", isOn: $f.autoSwitch)
+                ToggleRow(title: "Tell me when it switches by itself", isOn: $f.notifyAuto)
+                ToggleRow(title: "Show the device when I switch", isOn: $f.toast)
+                ToggleRow(title: "“Next” only steps through favourites", detail: "When none is connected, it steps through every device.", isOn: $f.cycleFavourites)
+            }
+            SettingsGroup("Hidden devices", footer: "Hidden devices are left out of “Next Output”, “Next Microphone”, the device commands and the notch, for example virtual devices you never pick by hand.") {
+                ForEach(f.hidden, id: \.self) { uid in
+                    HStack {
+                        Label(system.device(uid)?.name ?? "\(f.names[uid] ?? uid) (disconnected)", systemImage: system.device(uid)?.icon ?? "bolt.slash").lineLimit(1)
+                        Spacer()
+                        RemoveButton("Show \(f.names[uid] ?? uid) again") { f.hidden.removeAll { $0 == uid } }
+                    }
+                }
+                Menu("Hide a Device") {
+                    ForEach(system.devices.filter { !f.hidden.contains($0.uid) }) { d in Button(d.name) { f.hidden.append(d.uid) } }
+                }.frame(width: 150)
+            }
         }
     }
     private func section(_ t: String, _ l: [AudioDeviceInfo], _ current: String?, _ input: Bool, _ p: Binding<[String]>) -> some View {
@@ -381,6 +417,14 @@ struct MicMuter {
 final class MicMute: Feature {
     @Setting("mic-mute.saved") private var saved: [String: MicMuter.Saved] = [:]
     @Setting("mic-mute.indicator") var showIndicator = true { didSet { updateIndicator() } }
+    @Setting("mic-mute.indicator-spot") var indicatorSpot = ScreenSpot.topRight { didSet { updateIndicator() } }
+    @Setting("mic-mute.indicator-size") var indicatorSize = 34.0 { didSet { updateIndicator() } }
+    @Setting("mic-mute.indicator-display") var indicatorDisplay = DisplayChoice.primary { didSet { updateIndicator() } }
+    @Setting("mic-mute.toast") var toast = true
+    @Setting("mic-mute.mute-sound") var muteSound = FeedbackSound.none
+    @Setting("mic-mute.unmute-sound") var unmuteSound = FeedbackSound.none
+    /// Mutes as soon as the feature starts, for example when the app opens.
+    @Setting("mic-mute.mute-on-start") var muteOnStart = false
     @Published private(set) var isMuted = false
     /// Names of inputs whose controls did not confirm silence after muting.
     @Published private(set) var unconfirmed: [String] = []
@@ -400,6 +444,7 @@ final class MicMute: Feature {
         restoreAll() // left over after a crash
         bag = AudioSystem.shared.changed.sink { [weak self] in self?.devicesChanged() }
         observers.on(NSApplication.didChangeScreenParametersNotification) { [weak self] in self?.updateIndicator() }
+        if muteOnStart { DispatchQueue.main.async { [weak self] in if self?.isRunning == true, self?.isMuted == false { self?.toggle() } } }
     }
     override func stop() {
         guard bag != nil else { return }
@@ -436,26 +481,27 @@ final class MicMute: Feature {
     func toggle() {
         guard isRunning else { return }
         check?.cancel(); check = nil; unconfirmed = []
-        if isMuted { restoreAll(); isMuted = false; Toast.show("Microphone on", icon: "mic") }
+        if isMuted { restoreAll(); isMuted = false; Feedback.toast(toast, "Microphone on", icon: "mic"); Feedback.play(unmuteSound) }
         else {
             isMuted = true; muteAll()
             if saved.isEmpty {
                 isMuted = false
                 let names = hardware.inputs().map { AudioSystem.shared.device($0)?.name ?? $0 }
                 Toast.show(names.isEmpty ? "No microphone is connected" : "\(names.joined(separator: ", ")) cannot be muted", icon: "exclamationmark.triangle")
-            } else { Toast.show("Microphone muted", icon: "mic.slash"); scheduleCheck() }
+            } else { Feedback.toast(toast, "Microphone muted", icon: "mic.slash"); Feedback.play(muteSound); scheduleCheck() }
         }
         updateIndicator()
     }
     private func updateIndicator() {
         panel?.orderOut(nil); panel = nil
-        guard isMuted, showIndicator, !Settings.isTesting, let s = NSScreen.screens.first else { return }
-        let p = FloatingPanel(size: CGSize(width: 34, height: 34), level: .statusBar) {
+        guard isMuted, showIndicator, !Settings.isTesting, let s = indicatorDisplay.screen else { return }
+        let side = CGFloat(min(max(indicatorSize, 20), 120)), dot = side - 6
+        let p = FloatingPanel(size: CGSize(width: side, height: side), level: .statusBar) {
             Button { [weak self] in self?.toggle() } label: {
-                Image(systemName: "mic.slash.fill").foregroundStyle(.white).frame(width: 28, height: 28).background(.red, in: .circle)
+                Image(systemName: "mic.slash.fill").font(.system(size: 13 * dot / 28)).foregroundStyle(.white).frame(width: dot, height: dot).background(.red, in: .circle)
             }.buttonStyle(.plain).help("Microphone muted. Click to turn it on.").accessibilityLabel("Turn microphone on")
         }
-        p.setFrameOrigin(CGPoint(x: s.visibleFrame.maxX - 46, y: s.visibleFrame.maxY - 42)); p.orderFrontRegardless(); panel = p
+        p.setFrameOrigin(indicatorSpot.origin(CGSize(width: side, height: side), in: s.visibleFrame, side: 12, top: 8, bottom: 8)); p.orderFrontRegardless(); panel = p
     }
     override var commands: [QoLCommand] {
         [QoLCommand(id: "mic-mute.toggle", title: isMuted ? "Unmute Microphone" : "Mute Microphone", icon: isMuted ? "mic" : "mic.slash", keywords: ["mic"]) { [weak self] in self?.toggle() }]
@@ -463,6 +509,8 @@ final class MicMute: Feature {
     override var notchWidgets: [NotchWidget] {
         [NotchWidget(id: "mic-mute.button", title: "Microphone", icon: "mic", size: .small) { [weak self] in if let self { MicTile(f: self) } }]
     }
+    /// What each microphone was before muting, restored when it returns or after a crash.
+    override var keysKeptOnReset: Set<String> { ["mic-mute.saved"] }
     override var settingsView: AnyView? { AnyView(MicMuteView(f: self)) }
 }
 private struct MicTile: View {
@@ -481,11 +529,24 @@ private struct MicMuteView: View {
     var body: some View {
         SettingsGroup {
             SettingsRow("Microphone") { Button(f.isMuted ? "Unmute" : "Mute") { f.toggle() }.disabled(!f.isRunning) }
-            SettingsRow("Show a red button while muted") { Toggle("Show a red button while muted", isOn: $f.showIndicator).toggleStyle(.switch) }
+            ToggleRow(title: "Mute when this starts", detail: "For example, every time the app opens.", isOn: $f.muteOnStart)
             if f.isMuted, !f.unconfirmed.isEmpty {
                 Label("Not confirmed muted: \(f.unconfirmed.joined(separator: ", ")). Its controls did not report muted or zero volume, so it may still pick up sound.", systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
+        }
+        SettingsGroup("Indicator", footer: "Click the red button to turn the microphone back on.") {
+            SettingsRow("Show a red button while muted") { Toggle("Show a red button while muted", isOn: $f.showIndicator).toggleStyle(.switch) }
+            if f.showIndicator {
+                SpotRow(title: "Place", spot: $f.indicatorSpot)
+                DisplayRow(title: "Display", display: $f.indicatorDisplay)
+                SliderRow("Size", value: $f.indicatorSize, in: 24...80) { "\(Int($0)) pt" }
+            }
+        }
+        SettingsGroup("Feedback") {
+            ToggleRow(title: "Show a message when it changes", isOn: $f.toast)
+            SoundRow(title: "Sound when muted", sound: $f.muteSound)
+            SoundRow(title: "Sound when unmuted", sound: $f.unmuteSound)
         }
     }
 }

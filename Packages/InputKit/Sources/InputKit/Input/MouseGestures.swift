@@ -34,6 +34,16 @@ final class MouseGestures: Feature {
     @Setting("mouse-gestures.button") var button = 1   // 1 right, 2 middle
     @Setting("mouse-gestures.rules") var rules: [Rule] = [Rule(strokes: "L", action: .back), Rule(strokes: "R", action: .forward)]
     @Setting("mouse-gestures.trail") var showTrail = true
+    /// nil: the system accent colour.
+    @Setting("mouse-gestures.trail-color") var trailColor: CodableColor? = nil
+    @Setting("mouse-gestures.trail-width") var trailWidth = 4.0
+    @Setting("mouse-gestures.label") var showLabel = true
+    /// Shortest movement, in points, that counts as a direction.
+    @Setting("mouse-gestures.min-segment") var minSegment = 30.0
+    /// Holding the button still this long hands it to the app (press-and-hold, right-drag).
+    @Setting("mouse-gestures.hold-delay") var holdDelay = 0.4
+    @Setting("mouse-gestures.unknown-sound") var unknownSound = FeedbackSound.none
+    @Setting("mouse-gestures.toast") var toast = false
 
     private enum Mode { case idle, waiting, drawing, passing }
     private var mode = Mode.idle
@@ -43,7 +53,6 @@ final class MouseGestures: Feature {
     private var hold: DispatchWorkItem?
     private var trail: StrokeTrail?
     private static let slop: CGFloat = 8
-    static let holdDelay = 0.4
 
     init() {
         super.init(FeatureInfo(id: "mouse-gestures", title: "Mouse Gestures", summary: "Hold the right button and draw a direction to run an action.",
@@ -75,18 +84,18 @@ final class MouseGestures: Feature {
             guard e.flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty else { return .pass }
             if LeaveAlone.shared.applies() { return .pass }
             heldButton = button; mode = .waiting; origin = p; flags = e.flags
-            clicks = max(1, e.getIntegerValueField(.mouseEventClickState)); parser = StrokeParser(start: p)
+            clicks = max(1, e.getIntegerValueField(.mouseEventClickState)); parser = StrokeParser(start: p, minSegment: CGFloat(max(minSegment, 5)))
             let w = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.heldStill() } }
-            hold = w; DispatchQueue.main.asyncAfter(deadline: .now() + Self.holdDelay, execute: w)
+            hold = w; DispatchQueue.main.asyncAfter(deadline: .now() + max(holdDelay, 0.1), execute: w)
             return .consume
         case .rightMouseDragged, .otherMouseDragged:
             if mode == .waiting, hypot(p.x - origin.x, p.y - origin.y) > Self.slop {
                 mode = .drawing; hold?.cancel()
-                if showTrail, !Settings.isTesting { trail = StrokeTrail(at: origin) }
+                if showTrail, !Settings.isTesting { trail = StrokeTrail(at: origin, color: trailColor?.ns ?? .controlAccentColor, width: CGFloat(trailWidth)) }
             }
             guard mode == .drawing else { return mode == .waiting ? .consume : .pass }
             parser.add(p)
-            trail?.add(p, label: label)
+            trail?.add(p, label: showLabel ? label : "")
             return .consume
         case .rightMouseUp, .otherMouseUp:
             let m = mode; let strokes = parser.text
@@ -97,7 +106,10 @@ final class MouseGestures: Feature {
             case .drawing:
                 // Too short to be a direction: the user just moved a little while clicking.
                 if strokes.isEmpty { Post.click(mouseButton, at: origin, flags: flags, clicks: clicks) }
-                else { rules.first { $0.strokes == strokes }?.action.perform() }
+                else if let r = rules.first(where: { $0.strokes == strokes }), r.action != .none {
+                    Feedback.toast(toast, r.action.title, icon: "scribble.variable")
+                    r.action.perform()
+                } else { Feedback.later(sound: unknownSound) }
                 return .consume
             }
         default: return .pass
@@ -121,11 +133,11 @@ final class MouseGestures: Feature {
     private let overlay: LayerOverlay?
     private let line = CAShapeLayer(), text = CATextLayer()
     private let path = CGMutablePath()
-    init(at quartz: CGPoint) {
+    init(at quartz: CGPoint, color: NSColor, width: CGFloat) {
         let p = Screens.toCocoa(quartz)
         overlay = (Screens.screen(at: p) ?? NSScreen.main).map { LayerOverlay($0) }
         guard let overlay else { return }
-        line.strokeColor = NSColor.controlAccentColor.cgColor; line.fillColor = nil; line.lineWidth = 4; line.lineCap = .round; line.lineJoin = .round
+        line.strokeColor = color.cgColor; line.fillColor = nil; line.lineWidth = width; line.lineCap = .round; line.lineJoin = .round
         text.fontSize = 20; text.alignmentMode = .center; text.foregroundColor = .white; text.contentsScale = 2
         text.backgroundColor = NSColor.black.withAlphaComponent(0.7).cgColor; text.cornerRadius = 8
         overlay.root.addSublayer(line); overlay.root.addSublayer(text)
@@ -147,9 +159,22 @@ final class MouseGestures: Feature {
 private struct MouseGesturesView: View {
     @ObservedObject var f: MouseGestures
     var body: some View {
-        SettingsGroup("Drawing") {
+        SettingsGroup("Drawing", footer: "Holding the button still hands it to the app, so press-and-hold and right-dragging keep working.") {
             SettingsRow("Button to hold") { Picker("Button", selection: $f.button) { Text("Right").tag(1); Text("Middle").tag(2) }.pickerStyle(.segmented).frame(width: 150) }
+            SliderRow("Shortest stroke", value: $f.minSegment, in: 10...120) { "\(Int($0)) pt" }
+            SliderRow("Hand over after holding still", value: $f.holdDelay, in: 0.2...1.5) { String(format: "%.2f s", $0) }
+        }
+        SettingsGroup("Appearance") {
             SettingsRow("Show the trail") { Toggle("Show the trail", isOn: $f.showTrail).toggleStyle(.switch) }
+            if f.showTrail {
+                OptionalColorRow(title: "Trail colour", color: $f.trailColor, fallback: .controlAccentColor)
+                SliderRow("Trail width", value: $f.trailWidth, in: 1...12) { "\(Int($0)) pt" }
+                ToggleRow(title: "Show the directions and action", isOn: $f.showLabel)
+            }
+        }
+        SettingsGroup("Feedback") {
+            ToggleRow(title: "Show what ran", isOn: $f.toast)
+            SoundRow(title: "Sound for an unknown gesture", sound: $f.unknownSound)
         }
         SettingsGroup("Gestures", footer: "Click the arrows to build a sequence, for example ↑→.") {
             if f.rules.isEmpty { Text("No gestures yet.").foregroundStyle(.secondary) }

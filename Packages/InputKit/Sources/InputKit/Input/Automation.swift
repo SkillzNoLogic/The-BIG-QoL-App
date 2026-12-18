@@ -12,6 +12,11 @@ struct ClickRun {
         self.start = start; self.seconds = min(max(seconds, 1), Self.maxSeconds); self.maxClicks = maxClicks; self.origin = origin
     }
     static func interval(rate: Double) -> Double { 1 / min(max(rate, 0.1), maxRate) }
+    /// With jitter, each interval varies by up to that share either way; `random` is 0…1. Never faster than the maximum rate.
+    static func interval(rate: Double, jitter: Double, random: Double) -> Double {
+        let base = interval(rate: rate), j = min(max(jitter, 0), 0.9)
+        return max(base * (1 + j * (random * 2 - 1)), 1 / maxRate)
+    }
     enum Stop: Equatable { case time, count, moved }
     /// Call before each click. Returns why the run must end, or nil and counts the click.
     mutating func next(at t: Double, cursor: CGPoint, moveLimit: CGFloat?) -> Stop? {
@@ -28,6 +33,15 @@ final class AutoClicker: Feature {
     @Setting("auto-clicker.seconds") var seconds = 60.0
     @Setting("auto-clicker.count") var count = 0
     @Setting("auto-clicker.stop-on-move") var stopOnMove = true
+    @Setting("auto-clicker.move-limit") var moveLimit = 60.0
+    /// Seconds before the first click; 0 starts at once.
+    @Setting("auto-clicker.countdown") var countdownSeconds = 3
+    /// 1 single, 2 double, 3 triple clicks.
+    @Setting("auto-clicker.clicks") var clicksPerAction = 1
+    /// Share by which each interval varies, so the rhythm is less mechanical.
+    @Setting("auto-clicker.jitter") var jitter = 0.0
+    @Setting("auto-clicker.toast") var toast = true
+    @Setting("auto-clicker.sound") var sound = FeedbackSound.none
     @Published private(set) var isClicking = false
     @Published private(set) var countdown = 0
     private var run: ClickRun?
@@ -46,7 +60,7 @@ final class AutoClicker: Feature {
     override var commands: [QoLCommand] {
         [QoLCommand(id: "auto-clicker.toggle", title: isClicking || countdown > 0 ? "Stop Auto Clicker" : "Start Auto Clicker", icon: "cursorarrow.click.2") { [weak self] in self?.toggle() }]
     }
-    func toggle() { isClicking || countdown > 0 ? end("Auto clicker stopped") : arm(after: 3) }
+    func toggle() { isClicking || countdown > 0 ? end("Auto clicker stopped") : arm(after: max(countdownSeconds, 0)) }
     private func arm(after s: Int) {
         guard isRunning else { return }
         guard Permissions.shared.isGranted(.accessibility) || Settings.isTesting else { Toast.show("Auto clicker needs Accessibility", icon: "exclamationmark.triangle"); return }
@@ -63,50 +77,78 @@ final class AutoClicker: Feature {
             }
         } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle"); return }
         guard s > 0 else { countdown = 0; return begin() }
-        countdown = s; Toast.show("Clicking in \(s)… Esc stops it", icon: "cursorarrow.click.2")
+        countdown = s; Feedback.toast(toast, "Clicking in \(s)… Esc stops it", icon: "cursorarrow.click.2")
         let w = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.arm(after: s - 1) } }
         delay = w; DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: w)
     }
     private func begin() {
         run = ClickRun(start: now, seconds: seconds, maxClicks: count, origin: Post.cursor); isClicking = true
         let t = DispatchSource.makeTimerSource(queue: .main)
-        t.schedule(deadline: .now(), repeating: ClickRun.interval(rate: rate), leeway: .milliseconds(1))
+        if jitter > 0 { t.schedule(deadline: .now(), leeway: .milliseconds(1)) }
+        else { t.schedule(deadline: .now(), repeating: ClickRun.interval(rate: rate), leeway: .milliseconds(1)) }
         t.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.tick() } }
         timer = t; t.resume()
     }
+    private func click(at p: CGPoint) {
+        let b: CGMouseButton = button == 1 ? .right : button == 2 ? .center : .left
+        for n in 1...min(max(clicksPerAction, 1), 3) { Post.click(b, at: p, clicks: Int64(n)) }
+        if jitter > 0 { timer?.schedule(deadline: .now() + ClickRun.interval(rate: rate, jitter: jitter, random: Double.random(in: 0...1)), leeway: .milliseconds(1)) }
+    }
     private func tick() {
         let p = Post.cursor
-        switch run?.next(at: now, cursor: p, moveLimit: stopOnMove ? 60 : nil) {
+        switch run?.next(at: now, cursor: p, moveLimit: stopOnMove ? CGFloat(max(moveLimit, 2)) : nil) {
         case .time: end("Auto clicker reached its time limit")
         case .count: end("Auto clicker finished")
         case .moved: end("Auto clicker stopped: the pointer moved")
-        case nil: run == nil ? end(nil) : Post.click(button == 1 ? .right : button == 2 ? .center : .left, at: p)
+        case nil: run == nil ? end(nil) : click(at: p)
         }
     }
     private func end(_ message: String?) {
         timer?.cancel(); timer = nil; delay?.cancel(); delay = nil; run = nil
         EventHub.shared.remove(token); token = nil; observers.removeAll()
         if isClicking { isClicking = false }; if countdown != 0 { countdown = 0 }
-        if let message { Toast.show(message, icon: "cursorarrow.click.2") }
+        if let message { Feedback.toast(toast, message, icon: "cursorarrow.click.2"); Feedback.play(sound) }
     }
     override var settingsView: AnyView? { AnyView(AutoClickerView(f: self)) }
 }
 private struct AutoClickerView: View {
     @ObservedObject var f: AutoClicker
     var body: some View {
-        SettingsGroup(footer: "Starts after 3 seconds. Press Esc to stop at any time.") {
+        SettingsGroup(footer: (f.countdownSeconds > 0 ? "Starts after \(f.countdownSeconds) second\(f.countdownSeconds == 1 ? "" : "s"). " : "Starts at once. ") + "Press Esc to stop at any time.") {
             SliderRow("Clicks per second", value: $f.rate, in: 1...ClickRun.maxRate) { "\(Int($0))" }
             SettingsRow("Button") { Picker("Button", selection: $f.button) { Text("Left").tag(0); Text("Right").tag(1); Text("Middle").tag(2) }.pickerStyle(.segmented).frame(width: 190) }
+            SettingsRow("Each time") { Picker("Each time", selection: $f.clicksPerAction) { Text("Click").tag(1); Text("Double-click").tag(2); Text("Triple-click").tag(3) }.frame(width: 140) }
+            Button(f.isClicking || f.countdown > 0 ? "Stop" : "Start") { f.toggle() }.disabled(!f.isRunning)
+        }
+        SettingsGroup("Stopping") {
             SliderRow("Stop after", value: $f.seconds, in: 5...ClickRun.maxSeconds) { "\(Int($0)) s" }
             SettingsRow("Number of clicks", detail: "0 means no limit.") { TextField("Number of clicks", value: $f.count, format: .number).frame(width: 80).textFieldStyle(.roundedBorder) }
             SettingsRow("Stop when the pointer moves") { Toggle("Stop when the pointer moves", isOn: $f.stopOnMove).toggleStyle(.switch) }
-            Button(f.isClicking || f.countdown > 0 ? "Stop" : "Start") { f.toggle() }.disabled(!f.isRunning)
+            if f.stopOnMove { SliderRow("Further than", value: $f.moveLimit, in: 5...400) { "\(Int($0)) pt" } }
+        }
+        SettingsGroup("Timing", footer: "Varying the rhythm makes the clicks less regular; the average rate stays the same.") {
+            SettingsRow("Countdown") { Picker("Countdown", selection: $f.countdownSeconds) { ForEach([0, 1, 3, 5, 10], id: \.self) { Text($0 == 0 ? "None" : "\($0) s").tag($0) } }.frame(width: 90) }
+            SliderRow("Vary the rhythm", value: $f.jitter, in: 0...0.5) { $0 < 0.01 ? "Off" : "±\(Int(($0 * 100).rounded()))%" }
+        }
+        SettingsGroup("Feedback") {
+            ToggleRow(title: "Show messages", detail: "Countdown, and why it stopped.", isOn: $f.toast)
+            SoundRow(title: "Sound when it stops", sound: $f.sound)
         }
     }
 }
 
 final class Jiggler: Feature {
     @Setting("jiggler.idle") var idle = 60.0
+    /// How far the pointer is nudged, in points.
+    @Setting("jiggler.distance") var distance = 1.0
+    /// How often to check whether you are away.
+    @Setting("jiggler.interval") var interval = 15.0 { didSet { if isRunning, oldValue != interval { stop(); do { try start() } catch { fail(error.localizedDescription) } } } }
+    /// Only between these hours (local time).
+    @Setting("jiggler.hours") var limitHours = false
+    @Setting("jiggler.from") var fromHour = 9
+    @Setting("jiggler.to") var toHour = 17
+    /// Also tells macOS you are active, which keeps the display awake and prevents the automatic lock.
+    @Setting("jiggler.display-awake") var keepDisplayAwake = true
     private var timer: Timer?
     private var assertion: IOPMAssertionID = 0
     @Published private(set) var lastMove: Date?
@@ -117,10 +159,16 @@ final class Jiggler: Feature {
             limitations: "Also keeps the display awake and prevents the automatic lock. Your workplace may not allow this."))
     }
     static func shouldMove(idle: Double, threshold: Double, buttonDown: Bool) -> Bool { idle.isFinite && idle >= threshold && !buttonDown }
+    /// `from` == `to` means all day; a range past midnight (22 to 6) works too.
+    static func inHours(_ h: Int, from: Int, to: Int) -> Bool {
+        guard from != to else { return true }
+        return from < to ? (h >= from && h < to) : (h >= from || h < to)
+    }
     override func start() throws {
         guard !Settings.isTesting else { return }
-        let t = Timer(timeInterval: 15, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
-        t.tolerance = 3; RunLoop.main.add(t, forMode: .common); timer = t
+        let every = min(max(interval, 5), 300)
+        let t = Timer(timeInterval: every, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+        t.tolerance = every / 5; RunLoop.main.add(t, forMode: .common); timer = t
     }
     override func stop() {
         timer?.invalidate(); timer = nil
@@ -130,11 +178,12 @@ final class Jiggler: Feature {
         guard let any = CGEventType(rawValue: ~0) else { return }
         let s = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any)
         guard Self.shouldMove(idle: s, threshold: idle, buttonDown: CGEventSource.buttonState(.combinedSessionState, button: .left)) else { return }
+        if limitHours, !Self.inHours(Calendar.current.component(.hour, from: Date()), from: fromHour, to: toHour) { return }
         let p = Post.cursor
-        for q in [CGPoint(x: p.x + 1, y: p.y), p] {
+        for q in [CGPoint(x: p.x + CGFloat(min(max(distance, 1), 50)), y: p.y), p] {
             if let e = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: q, mouseButton: .left) { Post.event(e, tap: .cghidEventTap) }
         }
-        IOPMAssertionDeclareUserActivity("Stay Active" as CFString, kIOPMUserActiveLocal, &assertion)
+        if keepDisplayAwake { IOPMAssertionDeclareUserActivity("Stay Active" as CFString, kIOPMUserActiveLocal, &assertion) }
         lastMove = Date()
     }
     override var settingsView: AnyView? { AnyView(JigglerView(f: self)) }
@@ -145,6 +194,18 @@ private struct JigglerView: View {
         SettingsGroup {
             SliderRow("Start after", value: $f.idle, in: 30...600) { "\(Int($0)) s" }
             if let d = f.lastMove { SettingsRow("Last nudge") { Text(d, style: .time).foregroundStyle(.secondary) } }
+        }
+        SettingsGroup("Behaviour", footer: "The pointer moves out and straight back, so it ends where it was.") {
+            SliderRow("Nudge by", value: $f.distance, in: 1...20) { "\(Int($0)) pt" }
+            SliderRow("Check every", value: $f.interval, in: 5...120) { "\(Int($0)) s" }
+            ToggleRow(title: "Keep the display awake", detail: "Off: only the pointer moves; the display may still sleep and lock.", isOn: $f.keepDisplayAwake)
+        }
+        SettingsGroup("Schedule") {
+            ToggleRow(title: "Only during these hours", isOn: $f.limitHours)
+            if f.limitHours {
+                SettingsRow("From") { Picker("From", selection: $f.fromHour) { ForEach(0..<24, id: \.self) { Text(String(format: "%02d:00", $0)).tag($0) } }.frame(width: 90) }
+                SettingsRow("Until") { Picker("Until", selection: $f.toHour) { ForEach(0..<24, id: \.self) { Text(String(format: "%02d:00", $0)).tag($0) } }.frame(width: 90) }
+            }
         }
     }
 }

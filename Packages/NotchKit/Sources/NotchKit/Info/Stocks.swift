@@ -45,8 +45,15 @@ struct Quote: Equatable {
 
 @MainActor
 final class StocksFeature: Feature {
+    /// Reset to defaults keeps these. The watch list.
+    override var keysKeptOnReset: Set<String> { ["stocks.list"] }
     @Setting("stocks.list") private(set) var list = [Ticker(kind: .stock, code: "^GSPC", name: "S&P 500"), Ticker(kind: .stock, code: "AAPL", name: "Apple"), Ticker(kind: .crypto, code: "bitcoin", name: "Bitcoin")]
     @Setting("stocks.currency") var currency = "usd"
+    @Setting("stocks.refresh") private(set) var refreshMinutes = 5.0
+    @Setting("stocks.colors") var colors = ChangeColors.greenUp
+    @Setting("stocks.sparkline") var sparkline = true
+    @Setting("stocks.tileCount") var tileCount = 3
+    @Setting("stocks.columns") var columns = 3
     @Published private(set) var quotes: [String: Quote] = [:]
     @Published private(set) var problems: [String: String] = [:]
     @Published private(set) var updated: Date?
@@ -57,7 +64,9 @@ final class StocksFeature: Feature {
         super.init(FeatureInfo(id: "stocks", title: "Stocks & Crypto", summary: "Prices with a small chart of the day. Contacts Yahoo Finance for stocks and CoinGecko for crypto.", icon: "chart.line.uptrend.xyaxis", category: .notch, maturity: .beta, keywords: ["shares", "bitcoin", "market", "ticker"],
                                limitations: "Prices can be 15 minutes or more behind and are not for trading. Yahoo's chart address is public but undocumented, so it may stop working."))
     }
-    override func start() throws { refresher.start(every: 300) { [weak self] in self?.refresh() } }
+    override func start() throws { refresher.start(every: refreshMinutes.clamped(1...120) * 60) { [weak self] in self?.refresh() } }
+    func setRefresh(_ m: Double) { refreshMinutes = m; if isRunning { try? start() } }
+    override func settingsDidReset() { quotes = [:]; problems = [:] }
     override func stop() { refresher.stop(); task?.cancel(); task = nil; quotes = [:]; problems = [:]; updated = nil }
 
     static func yahooURL(_ symbol: String) -> URL? {
@@ -113,12 +122,34 @@ final class StocksFeature: Feature {
     override var settingsView: AnyView? { AnyView(StocksSettings(f: self)) }
 }
 
+/// Which way is green.
+enum ChangeColors: String, Codable, CaseIterable, Identifiable {
+    case greenUp, redUp
+    var id: String { rawValue }
+    var title: String { self == .greenUp ? "Green when up" : "Red when up" }
+    func color(_ change: Double) -> Color { (change >= 0) == (self == .greenUp) ? Ink.green : Ink.red }
+}
+
 private struct StocksSettings: View {
     @ObservedObject var f: StocksFeature
     @State private var q = ""
     @State private var hits: [Ticker] = []
     @State private var note: String?
     var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            list
+            SettingsGroup("Appearance", footer: "Red when up is the convention in mainland China, Japan, Korea and Taiwan.") {
+                ChoiceRow("Colours", ChangeColors.allCases, selection: $f.colors) { $0.title }
+                SwitchRow("Small chart of the day", isOn: $f.sparkline)
+                StepperRow("Symbols on the Home widget", value: $f.tileCount, in: 1...3)
+                StepperRow("Columns on the Markets tab", value: $f.columns, in: 2...4)
+            }
+            SettingsGroup("Updates", footer: "Each refresh asks Yahoo Finance once per stock and CoinGecko once for all coins.") {
+                SliderRow("Refresh every", value: Binding(get: { f.refreshMinutes }, set: f.setRefresh), in: 1...60) { "\(Int($0)) min" }
+            }
+        }
+    }
+    private var list: some View {
         SettingsGroup("Watch list", footer: "Stocks from Yahoo Finance, crypto from CoinGecko. Prices may be delayed.") {
             ForEach(f.list) { t in
                 HStack {
@@ -161,7 +192,8 @@ struct Sparkline: View {
 }
 struct ChangeText: View {
     let change: Double
-    var body: some View { Text((change >= 0 ? "▲ " : "▼ ") + String(format: "%.2f%%", abs(change))).font(.system(size: 11, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(change >= 0 ? Ink.green : Ink.red) }
+    var colors = ChangeColors.greenUp
+    var body: some View { Text((change >= 0 ? "▲ " : "▼ ") + String(format: "%.2f%%", abs(change))).font(.system(size: 11, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(colors.color(change)) }
 }
 struct StocksTile: View {
     @ObservedObject var f: StocksFeature
@@ -169,12 +201,13 @@ struct StocksTile: View {
         if f.list.isEmpty { EmptyHint(icon: "chart.line.uptrend.xyaxis", title: "Add symbols in Settings") }
         else {
             VStack(spacing: 4) {
-                ForEach(f.list.prefix(3)) { t in
+                ForEach(f.list.prefix(f.tileCount.clamped(1...3))) { t in
                     let q = f.quotes[t.id]
                     HStack(spacing: 10) {
                         Text(t.name).font(.system(size: 12, weight: .semibold)).lineLimit(1).frame(width: 84, alignment: .leading)
-                        if let q { Sparkline(points: q.points, baseline: q.previous, color: q.change >= 0 ? Ink.green : Ink.red).frame(height: 20)
-                            VStack(alignment: .trailing, spacing: 0) { Text(q.priceText).font(.system(size: 11.5, weight: .semibold, design: .rounded)).monospacedDigit(); ChangeText(change: q.change) }.fixedSize()
+                        if let q {
+                            if f.sparkline { Sparkline(points: q.points, baseline: q.previous, color: f.colors.color(q.change)).frame(height: 20) } else { Spacer() }
+                            VStack(alignment: .trailing, spacing: 0) { Text(q.priceText).font(.system(size: 11.5, weight: .semibold, design: .rounded)).monospacedDigit(); ChangeText(change: q.change, colors: f.colors) }.fixedSize()
                         } else { Spacer(); Text(f.problems[t.id] != nil ? "Unavailable" : "Loading…").notchCaption() }
                     }.frame(maxHeight: .infinity)
                 }
@@ -189,12 +222,12 @@ struct StocksPage: View {
         else {
             VStack(spacing: 8) {
                 ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: f.columns.clamped(2...4)), spacing: 8) {
                         ForEach(f.list) { t in
                             let q = f.quotes[t.id]
                             VStack(alignment: .leading, spacing: 3) {
-                                HStack { Text(t.name).font(.system(size: 12, weight: .semibold)).lineLimit(1); Spacer(minLength: 4); if let q { ChangeText(change: q.change).fixedSize() } }
-                                if let q { Sparkline(points: q.points, baseline: q.previous, color: q.change >= 0 ? Ink.green : Ink.red); Text(q.priceText).font(.system(size: 15, weight: .semibold, design: .rounded)).monospacedDigit() }
+                                HStack { Text(t.name).font(.system(size: 12, weight: .semibold)).lineLimit(1); Spacer(minLength: 4); if let q { ChangeText(change: q.change, colors: f.colors).fixedSize() } }
+                                if let q { if f.sparkline { Sparkline(points: q.points, baseline: q.previous, color: f.colors.color(q.change)) } else { Spacer(minLength: 0) }; Text(q.priceText).font(.system(size: 15, weight: .semibold, design: .rounded)).monospacedDigit() }
                                 else { Text(f.problems[t.id] ?? "Loading…").notchCaption().frame(maxHeight: .infinity) }
                             }.padding(10).frame(height: 96).notchCard(13)
                         }

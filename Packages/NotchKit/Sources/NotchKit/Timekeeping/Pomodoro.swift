@@ -47,8 +47,17 @@ struct PomodoroMachine: Codable, Equatable {
 
 @MainActor
 final class PomodoroFeature: Feature {
+    /// Reset to defaults keeps these. The running round and the history are not options.
+    override var keysKeptOnReset: Set<String> { ["pomodoro.state", "pomodoro.history"] }
     @Setting("pomodoro.plan") var plan = PomodoroMachine.Plan()
     @Setting("pomodoro.sound") var sound = true
+    @Setting("pomodoro.chime") var chime = "Glass"
+    @Setting("pomodoro.focusColor") var focusColor = Accent.automatic
+    @Setting("pomodoro.breakColor") var breakColor = Accent.automatic
+    /// Focus rounds to aim for each day; 0 for none.
+    @Setting("pomodoro.goal") var goal = 0
+    /// A message in the notch when a phase ends.
+    @Setting("pomodoro.message") var message = true
     @Setting("pomodoro.state") private var saved = PomodoroMachine()
     /// Finished focus rounds per day, "2026-12-17" → 3
     @Setting("pomodoro.history") private(set) var history: [String: Int] = [:]
@@ -83,8 +92,8 @@ final class PomodoroFeature: Feature {
                 history[Self.dayKey(.now), default: 0] += 1
                 if history.count > 400 { history = Dictionary(uniqueKeysWithValues: history.sorted { $0.key > $1.key }.prefix(370).map { ($0.key, $0.value) }) }
             }
-            Toast.show(done == .focus ? "Focus done. Time for a \(machine.phase == .long ? "long " : "")break." : "Break over. Ready to focus?", icon: done == .focus ? "cup.and.saucer.fill" : "timer")
-            if sound { Chime.play() }
+            if message { Toast.show(done == .focus ? "Focus done. Time for a \(machine.phase == .long ? "long " : "")break." : "Break over. Ready to focus?", icon: done == .focus ? "cup.and.saucer.fill" : "timer") }
+            if sound { Chime.play(chime) }
         }
         if machine != before { saved = machine }
         arm()
@@ -96,11 +105,18 @@ final class PomodoroFeature: Feature {
             timer = Timer.scheduledTimer(withTimeInterval: max(0.05, e.timeIntervalSinceNow), repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
         }
         guard machine.running || machine.paused != nil else { LiveActivities.shared.end("pomodoro"); return }
-        LiveActivities.shared.post(Self.activity(machine, plan))
+        LiveActivities.shared.post(Self.activity(machine, plan, tint: tint(machine.phase)))
     }
     static func tint(_ p: PomodoroMachine.Phase) -> Color { p == .focus ? Ink.orange : Ink.teal }
-    static func activity(_ m: PomodoroMachine, _ plan: PomodoroMachine.Plan) -> LiveActivity {
-        let c = tint(m.phase)
+    /// Colour of a phase with the user's choice applied.
+    func tint(_ p: PomodoroMachine.Phase) -> Color { p == .focus ? focusColor.color(Ink.orange) : breakColor.color(Ink.teal) }
+    /// "3 of 8" when a daily goal is set.
+    static func progressText(_ done: Int, goal: Int) -> String { goal > 0 ? "\(done) of \(goal)" : "\(done)" }
+    /// Redraws the activity after a colour change.
+    func republish() { if isRunning { arm() } }
+    override func settingsDidReset() { republish() }
+    static func activity(_ m: PomodoroMachine, _ plan: PomodoroMachine.Plan, tint: Color? = nil) -> LiveActivity {
+        let c = tint ?? Self.tint(m.phase)
         return LiveActivity(id: "pomodoro", kind: .timer, title: m.phase.title, subtitle: m.running ? "Ends at " + (m.end ?? .now).formatted(.dateTime.hour().minute()) : "Paused", leadingWidth: 20, trailingWidth: 46, tab: "pomodoro.page", tint: c) {
             TimelineView(.periodic(from: .now, by: m.running ? 10 : 3600)) { t in Ring(progress: 1 - m.progress(t.date, plan), color: c, width: 3).frame(width: 17, height: 17) }
         } trailing: { CountdownText(end: m.end, left: m.left(.now, plan)).foregroundStyle(c) }
@@ -139,13 +155,24 @@ struct CountdownText: View {
 private struct PomodoroSettings: View {
     @ObservedObject var f: PomodoroFeature
     var body: some View {
-        SettingsGroup("Pomodoro") {
-            SliderRow("Focus", value: $f.plan.focus, in: 5...90) { "\(Int($0)) min" }
-            SliderRow("Short break", value: $f.plan.short, in: 1...30) { "\(Int($0)) min" }
-            SliderRow("Long break", value: $f.plan.long, in: 5...60) { "\(Int($0)) min" }
-            SettingsRow("Rounds before a long break") { Stepper("\(f.plan.rounds)", value: $f.plan.rounds, in: 2...8).labelsHidden(); Text("\(f.plan.rounds)").monospacedDigit() }
-            SettingsRow("Start the next phase automatically") { Toggle("", isOn: $f.plan.autoStart).toggleStyle(.switch) }
-            SettingsRow("Sound when a phase ends") { Toggle("", isOn: $f.sound).toggleStyle(.switch) }
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Rounds") {
+                SliderRow("Focus", value: $f.plan.focus, in: 5...90) { "\(Int($0)) min" }
+                SliderRow("Short break", value: $f.plan.short, in: 1...30) { "\(Int($0)) min" }
+                SliderRow("Long break", value: $f.plan.long, in: 5...60) { "\(Int($0)) min" }
+                SettingsRow("Rounds before a long break") { Stepper("\(f.plan.rounds)", value: $f.plan.rounds, in: 2...8).labelsHidden(); Text("\(f.plan.rounds)").monospacedDigit() }
+                StepperRow("Daily goal", detail: "Shown on the Focus tab as rounds done of the goal.", value: $f.goal, in: 0...20) { $0 == 0 ? "None" : "\($0) rounds" }
+            }
+            SettingsGroup("Behaviour") {
+                SwitchRow("Start the next phase automatically", isOn: $f.plan.autoStart)
+                SwitchRow("Message when a phase ends", isOn: $f.message)
+                SwitchRow("Sound when a phase ends", isOn: $f.sound)
+                if f.sound { SoundRow("Sound", name: $f.chime) }
+            }
+            SettingsGroup("Appearance") {
+                AccentRow("Focus colour", selection: $f.focusColor, automatic: Ink.orange, automaticHelp: "Orange").onChange(of: f.focusColor) { f.republish() }
+                AccentRow("Break colour", selection: $f.breakColor, automatic: Ink.teal, automaticHelp: "Teal").onChange(of: f.breakColor) { f.republish() }
+            }
         }
     }
 }
@@ -153,7 +180,7 @@ private struct PomodoroSettings: View {
 struct PomodoroTile: View {
     @ObservedObject var f: PomodoroFeature
     var body: some View {
-        let m = f.machine, c = PomodoroFeature.tint(m.phase)
+        let m = f.machine, c = f.tint(m.phase)
         ZStack {
             TimelineView(.periodic(from: .now, by: m.running ? 1 : 3600)) { t in Ring(progress: 1 - m.progress(t.date, f.plan), color: c, width: 5) }
             VStack(spacing: 2) {
@@ -167,7 +194,7 @@ struct PomodoroTile: View {
 struct PomodoroPage: View {
     @ObservedObject var f: PomodoroFeature
     var body: some View {
-        let m = f.machine, c = PomodoroFeature.tint(m.phase), top = max(1, f.week.map(\.1).max() ?? 1)
+        let m = f.machine, c = f.tint(m.phase), top = max(1, f.week.map(\.1).max() ?? 1)
         HStack(spacing: 30) {
             ZStack {
                 TimelineView(.periodic(from: .now, by: m.running ? 1 : 3600)) { t in Ring(progress: 1 - m.progress(t.date, f.plan), color: c, width: 9) }
@@ -182,7 +209,7 @@ struct PomodoroPage: View {
                 }.accessibilityElement().accessibilityLabel("\(m.round) of \(f.plan.rounds) rounds done")
                 Spacer()
                 HStack(alignment: .bottom, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 0) { Text("\(f.today)").notchNumber(34); Text("focus rounds today").notchCaption() }
+                    VStack(alignment: .leading, spacing: 0) { Text(PomodoroFeature.progressText(f.today, goal: f.goal)).notchNumber(34); Text(f.goal > 0 && f.today >= f.goal ? "goal reached today" : "focus rounds today").notchCaption() }
                     Spacer()
                     HStack(alignment: .bottom, spacing: 7) {
                         ForEach(f.week, id: \.0) { d, n in

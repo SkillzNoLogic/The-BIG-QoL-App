@@ -25,7 +25,7 @@ struct FileThumb: View {
 }
 
 struct ShelfTile: View {
-    let f: FileShelfFeature
+    @ObservedObject var f: FileShelfFeature
     @ObservedObject var store: ShelfStore
     var body: some View {
         if store.items.isEmpty {
@@ -40,7 +40,7 @@ struct ShelfTile: View {
                 }
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
-                        ForEach(store.items) { i in
+                        ForEach(f.sortedItems) { i in
                             ShelfDragArea(f: f, items: [i]) { FileThumb(url: store.urls[i.id], size: 52) }.help(i.name)
                         }
                     }
@@ -52,7 +52,7 @@ struct ShelfTile: View {
 }
 
 struct ShelfPage: View {
-    let f: FileShelfFeature
+    @ObservedObject var f: FileShelfFeature
     @ObservedObject var store: ShelfStore
     var body: some View {
         VStack(spacing: 10) {
@@ -62,8 +62,8 @@ struct ShelfPage: View {
                     .background(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.16), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5])))
             } else {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 88, maximum: 110), spacing: 8)], spacing: 8) {
-                        ForEach(store.items) { cell($0) }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: f.thumbSize.cell, maximum: f.thumbSize.cell + 22), spacing: 8)], spacing: 8) {
+                        ForEach(f.sortedItems) { cell($0) }
                     }
                 }.scrollIndicators(.never).frame(maxHeight: .infinity)
                 bar
@@ -76,13 +76,14 @@ struct ShelfPage: View {
         let on = store.selection.contains(i.id)
         return ShelfDragArea(f: f, items: on ? store.target : [i], item: i) {
             VStack(spacing: 5) {
-                FileThumb(url: store.urls[i.id], size: 50)
-                Text(i.name).font(.system(size: 10.5, weight: .medium)).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.center).frame(height: 26, alignment: .top)
+                FileThumb(url: store.urls[i.id], size: f.thumbSize.side)
+                if f.showNames { Text(i.name).font(.system(size: 10.5, weight: .medium)).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.center).frame(height: 26, alignment: .top) }
             }
             .frame(maxWidth: .infinity).padding(7)
             .background(on ? Ink.blue.opacity(0.28) : Ink.card, in: .rect(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(on ? Ink.blue.opacity(0.8) : .clear, lineWidth: 1.5))
         }
+        .help(f.showNames ? "" : i.name)
         .accessibilityElement(children: .ignore).accessibilityLabel(i.name).accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { store.selection.formSymmetricDifference([i.id]) }
         .accessibilityAction(named: "Open") { f.open([i]) }

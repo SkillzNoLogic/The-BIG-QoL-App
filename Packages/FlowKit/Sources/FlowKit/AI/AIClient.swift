@@ -27,6 +27,20 @@ struct AIModel: Identifiable, Equatable, Codable, Sendable {
     static func list(_ v: JSONValue) -> [AIModel] { (v["data"]?.array ?? []).compactMap { m in m["id"]?.string.map { AIModel(id: $0, name: m["display_name"]?.string ?? $0, context: m["max_input_tokens"]?.int) } } }
 }
 
+/// Per-feature request settings. nil keeps the provider's or BigQoL's default.
+struct AIOptions: Equatable, Sendable {
+    var maxTokens: Int?
+    /// Sent only where the model accepts it: current Claude models reject sampling settings.
+    var temperature: Double?
+    /// Stored as numbers so that "default" survives in a @Setting: maxTokens 0 and temperature below 0 mean default.
+    init(maxTokens: Int = 0, temperature: Double = -1) {
+        self.maxTokens = maxTokens > 0 ? maxTokens : nil
+        self.temperature = temperature >= 0 ? min(temperature, 2) : nil
+    }
+    static let tokenChoices = [0, 1024, 4096, 8192, 16000, 32000, 64000]
+    static func tokenLabel(_ n: Int) -> String { n == 0 ? "Default" : n >= 1000 ? "\(n / 1000)K" : "\(n)" }
+}
+
 /// Provider choice shared by chat, actions, agent and dictation clean-up.
 @MainActor final class AISettings: ObservableObject {
     static let shared = AISettings()
@@ -67,10 +81,14 @@ struct AIModel: Identifiable, Equatable, Codable, Sendable {
         }
         return AIClient(provider: provider, model: m, key: k, base: customURL, effort: effort)
     }
+    func client(_ o: AIOptions) throws -> AIClient { var c = try client(); c.options = o; return c }
 }
 
 struct AIClient: Sendable {
     let provider: AIProvider, model: String, key: String?, base: String, effort: Effort
+    var options = AIOptions()
+    /// Temperature goes only to servers that accept it: never to Claude, whose current models answer 400.
+    var sendsTemperature: Bool { provider == .custom || provider == .apple || (provider == .openrouter && !model.hasPrefix("anthropic/")) }
     /// Thinking can keep a connection quiet for minutes.
     nonisolated(unsafe) static var session: URLSession = { let c = URLSessionConfiguration.ephemeral; c.timeoutIntervalForRequest = 600; c.httpAdditionalHeaders = ["User-Agent": "BigQoL/1.0"]; return URLSession(configuration: c) }()
     private var isAnthropic: Bool { provider == .anthropic }
@@ -82,12 +100,12 @@ struct AIClient: Sendable {
         var r: URLRequest
         if isAnthropic {
             r = URLRequest(url: AnthropicWire.url); AnthropicWire.headers(key ?? "", model: model).forEach { r.setValue($1, forHTTPHeaderField: $0) }
-            r.httpBody = AnthropicWire.body(model: model, system: system, messages: messages, tools: tools, effort: effort).data
+            r.httpBody = AnthropicWire.body(model: model, system: system, messages: messages, tools: tools, effort: effort, maxTokens: options.maxTokens ?? 32000).data
         } else {
             r = URLRequest(url: try OpenAIWire.endpoint(provider == .openrouter ? "https://openrouter.ai/api/v1" : base, "/chat/completions"))
             if let key { r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
             if provider == .openrouter { r.setValue("BigQoL", forHTTPHeaderField: "X-Title") }
-            r.httpBody = OpenAIWire.body(model: model, system: system, messages: messages, tools: tools).data
+            r.httpBody = OpenAIWire.body(model: model, system: system, messages: messages, tools: tools, maxTokens: options.maxTokens, temperature: sendsTemperature ? options.temperature : nil).data
         }
         r.httpMethod = "POST"; r.setValue("application/json", forHTTPHeaderField: "Content-Type"); r.timeoutInterval = 600
         return r
@@ -95,7 +113,7 @@ struct AIClient: Sendable {
 
     /// One request. `onText` receives pieces as they arrive.
     func stream(system: String, messages: [JSONValue], tools: [ToolSpec] = [], session: URLSession = AIClient.session, onText: @escaping @MainActor (String) -> Void) async throws -> AITurn {
-        if provider == .apple { return try await AppleModel.stream(system: system, messages: messages, onText: onText) }
+        if provider == .apple { return try await AppleModel.stream(system: system, messages: messages, options: options, onText: onText) }
         let (bytes, resp) = try await session.bytes(for: request(system: system, messages: messages, tools: tools))
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard code == 200 else { var d = Data(); for try await b in bytes { d.append(b); if d.count > 20000 { break } }; throw FeatureError(API.errorText(code, d, host: resp.url?.host)) }
@@ -149,13 +167,14 @@ enum AppleModel {
         for (r, s) in t.reversed() { if n + s.count > limit, !out.isEmpty { out.insert("(earlier messages left out)", at: 0); break }; out.insert("\(r): \(s)", at: 0); n += s.count }
         return out.joined(separator: "\n\n") + "\n\nAssistant:"
     }
-    static func stream(system: String, messages: [JSONValue], onText: @escaping @MainActor (String) -> Void) async throws -> AITurn {
+    static func stream(system: String, messages: [JSONValue], options: AIOptions = .init(), onText: @escaping @MainActor (String) -> Void) async throws -> AITurn {
         if messages.contains(where: { $0["content"]?.array?.contains { $0["type"]?.string != "text" } == true }) { throw FeatureError("Apple's on-device model cannot look at pictures here. Choose another provider.") }
         #if canImport(FoundationModels)
         if #available(macOS 26, *) {
             let s = LanguageModelSession(instructions: system.isEmpty ? nil : system)
             var all = ""
-            do { for try await x in s.streamResponse(to: prompt(messages)) { let c = x.content; if c.count > all.count, c.hasPrefix(all) { let d = String(c.dropFirst(all.count)); await onText(d) }; all = c } }
+            let g = GenerationOptions(temperature: options.temperature, maximumResponseTokens: options.maxTokens)
+            do { for try await x in s.streamResponse(to: prompt(messages), options: g) { let c = x.content; if c.count > all.count, c.hasPrefix(all) { let d = String(c.dropFirst(all.count)); await onText(d) }; all = c } }
             catch let e as LanguageModelSession.GenerationError { if case .exceededContextWindowSize = e { throw FeatureError("This is too long for the model on this Mac") }; throw e }
             return AITurn(message: ["role": "assistant", "content": .string(all)], text: all)
         }

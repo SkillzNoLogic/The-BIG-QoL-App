@@ -4,6 +4,11 @@ import QoLCore
 struct RGB: Equatable { var r = 1.0, g = 1.0, b = 1.0
     static func * (a: RGB, b: RGB) -> RGB { RGB(r: a.r * b.r, g: a.g * b.g, b: a.b * b.b) }
     static func * (a: RGB, k: Double) -> RGB { RGB(r: a.r * k, g: a.g * k, b: a.b * k) }
+    /// Part of the way from neutral to `self`: 0 is neutral, 1 is `self`.
+    func strength(_ s: Double) -> RGB {
+        let k = min(max(s, 0), 1)
+        return RGB(r: 1 + (r - 1) * k, g: 1 + (g - 1) * k, b: 1 + (b - 1) * k)
+    }
 }
 
 enum ColorTemperature {

@@ -117,21 +117,38 @@ struct Tweak: Identifiable {
     }
 }
 
+/// Which tweaks a list shows.
+enum TweakFilter: String, Codable, CaseIterable, Identifiable, Sendable {
+    case all = "All", changed = "Changed by me"
+    var id: String { rawValue }
+    func shows(_ t: Tweak, originals: [String: TweakEngine.Original]) -> Bool { self == .all || originals[t.id] != nil }
+}
+
 /// A feature page that is only tweaks. Observes the feature so that its switches follow the on/off state.
 struct TweakPage: View {
     @ObservedObject var feature: Feature; let engine: TweakEngine
-    var body: some View { TweakList(engine: engine).disabled(!feature.isRunning) }
+    var compact = false
+    var filter = TweakFilter.all
+    var onChange: ((Tweak) -> Void)? = nil
+    var body: some View { TweakList(engine: engine, compact: compact, filter: filter, onChange: onChange).disabled(!feature.isRunning) }
 }
 struct TweakList: View {
     @ObservedObject var engine: TweakEngine
+    /// Hides each tweak's description.
+    var compact = false
+    var filter = TweakFilter.all
+    /// Called after a switch was changed successfully.
+    var onChange: ((Tweak) -> Void)? = nil
     var body: some View {
-        let groups = engine.tweaks.reduce(into: [String]()) { if !$0.contains($1.group) { $0.append($1.group) } }
+        let shown = engine.tweaks.filter { filter.shows($0, originals: engine.originals) }
+        let groups = shown.reduce(into: [String]()) { if !$0.contains($1.group) { $0.append($1.group) } }
+        if shown.isEmpty { Text(filter == .changed ? "No switch has been changed by this app." : "Nothing to show.").foregroundStyle(.secondary) }
         ForEach(groups, id: \.self) { g in
             SettingsGroup(g) {
-                ForEach(engine.tweaks.filter { $0.group == g }) { t in
-                    SettingsRow(t.title, detail: "\(t.detail) Takes effect \(t.effect.rawValue).") {
-                        Toggle(t.title, isOn: Binding(get: { engine.isOn(t) }, set: { engine.set(t, $0) })).toggleStyle(.switch)
-                    }
+                ForEach(shown.filter { $0.group == g }) { t in
+                    SettingsRow(t.title, detail: compact ? nil : "\(t.detail) Takes effect \(t.effect.rawValue).") {
+                        Toggle(t.title, isOn: Binding(get: { engine.isOn(t) }, set: { if engine.set(t, $0) { onChange?(t) } })).toggleStyle(.switch)
+                    }.help(compact ? "\(t.detail) Takes effect \(t.effect.rawValue)." : "")
                 }
             }
         }

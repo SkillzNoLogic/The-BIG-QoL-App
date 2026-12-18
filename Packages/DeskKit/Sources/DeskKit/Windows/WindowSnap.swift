@@ -9,12 +9,29 @@ final class WindowSnapFeature: Feature {
     @Setting("window-snap.almost") var almost = 0.9
     @Setting("window-snap.ignored") var ignored: [String] = []
     @Setting("window-snap.disableSystemTiling") var disableSystemTiling = false
+    @Setting("window-snap.separateOuterGap") var separateOuterGap = false
+    @Setting("window-snap.outerGap") var outerGap = 0.0
+    @Setting("window-snap.cycleOrder") var cycleOrder = SnapCycle.halfTwoThirdsThird
+    @Setting("window-snap.edgeSize") var edgeSize = 6.0
+    @Setting("window-snap.cornerSize") var cornerSize = 140.0
+    @Setting("window-snap.cornerZones") var cornerZones = true
+    @Setting("window-snap.topEdge") var topEdge = SnapTopEdge.maximize
+    @Setting("window-snap.bottomEdge") var bottomEdge = SnapBottomEdge.thirds
+    @Setting("window-snap.dragModifier") var dragModifier = HoldKey.none
+    @Setting("window-snap.showPreview") var showPreview = true
+    @Setting("window-snap.previewColor") var previewColor = RGBA.accent
+    @Setting("window-snap.previewFill") var previewFill = 0.22
+    @Setting("window-snap.previewRadius") var previewRadius = 12.0
+    @Setting("window-snap.toasts") var toasts = true
+    @Setting("window-snap.sound") var sound = SoundChoice.none
 
     private var memory = SnapMemory()
     private var taps: UUID?
     private var drag: Drag?
     private var overlay: FloatingPanel?
     private let prefs = PrefRecorder("window-snap.originals")
+    /// Internal state, not options: survives "Reset to defaults".
+    override var keysKeptOnReset: Set<String> { [prefs.storageKey] }
     private static let systemTiling = ["EnableTilingByEdgeDrag", "EnableTopTilingByEdgeDrag"].map { PrefKey("com.apple.WindowManager", $0) }
 
     private struct Drag {
@@ -45,7 +62,10 @@ final class WindowSnapFeature: Feature {
     func applySystemTiling() {
         if disableSystemTiling { Self.systemTiling.forEach { prefs.set($0, false) } } else { prefs.restoreAll() }
     }
-    private var engine: SnapEngine { SnapEngine(gap: gap, almostFraction: almost) }
+    var engine: SnapEngine {
+        SnapEngine(gap: gap, almostFraction: almost, outer: separateOuterGap ? outerGap : nil, sizes: cycleOrder.sizes)
+    }
+    private func say(_ text: String, _ icon: String) { Notify.toast(toasts, text, icon: icon) }
 
     // MARK: Commands
 
@@ -57,7 +77,7 @@ final class WindowSnapFeature: Feature {
     }
 
     func perform(_ action: SnapAction) {
-        guard let pid = Focus.frontPID else { Toast.show("No window is focused", icon: "macwindow"); return }
+        guard let pid = Focus.frontPID else { say("No window is focused", "macwindow"); return }
         if let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier, ignored.contains(id) { return }
         let screens = Screens.current()
         background({ () -> (AXWindow, CGWindowID, CGRect, Bool)? in
@@ -65,8 +85,8 @@ final class WindowSnapFeature: Feature {
             return (w, w.id ?? CGWindowID(truncatingIfNeeded: CFHash(w.element)), f, w.isFullScreen)
         }) { [weak self] found in
             guard let self, isRunning else { return }
-            guard let (w, id, frame, full) = found else { Toast.show("This app has no window to move", icon: "macwindow"); return }
-            if full { Toast.show("Leave full screen first", icon: "macwindow"); return }
+            guard let (w, id, frame, full) = found else { say("This app has no window to move", "macwindow"); return }
+            if full { say("Leave full screen first", "macwindow"); return }
             apply(action, to: w, id: id, frame: frame, screens: screens, on: nil)
         }
     }
@@ -76,14 +96,15 @@ final class WindowSnapFeature: Feature {
         var target: CGRect?, step = 0, final = screen, stored = action
         switch action {
         case .restore:
-            guard let o = memory.original(id) else { Toast.show("Nothing to restore", icon: "arrow.uturn.backward"); return }
+            guard let o = memory.original(id) else { say("Nothing to restore", "arrow.uturn.backward"); return }
             memory.forget(id)
             let home = SnapMath.screen(for: o, in: screens) ?? screen
+            sound.play()
             move(w, to: SnapMath.clamp(o, to: home.visible), visible: home.visible) { _ in }
             return
         case .nextDisplay, .previousDisplay:
             guard let n = SnapMath.neighbour(of: screen, in: screens, offset: action == .nextDisplay ? 1 : -1) else {
-                Toast.show("Only one display", icon: "display"); return
+                say("Only one display", "display"); return
             }
             final = n
             if let e = memory.snapped(id, current: frame) {
@@ -92,10 +113,11 @@ final class WindowSnapFeature: Feature {
             }
             target = target ?? SnapMath.transfer(frame, from: screen.visible, to: n.visible)
         default:
-            step = cycling && forced == nil ? memory.step(id, action, current: frame, screen: screen.id) : 0
+            step = cycling && forced == nil ? memory.step(id, action, current: frame, screen: screen.id, count: engine.sizes.count) : 0
             target = engine.rect(action, in: screen.visible, step: step, current: frame)
         }
         guard let target else { return }
+        sound.play()
         move(w, to: target, visible: final.visible) { [weak self] result in
             self?.memory.record(id, stored, step: step, before: frame, result: result ?? target, screen: final.id)
         }
@@ -130,7 +152,7 @@ final class WindowSnapFeature: Feature {
                 if b.size != d.window.bounds.size { drag = nil; return }
             }
             if d.moving {
-                let zone = SnapEngine.dropZone(e.location, screens: Screens.current())
+                let zone = dragModifier.isHeld(e.flags) ? dropZone(e.location, screens: Screens.current()) : nil
                 if zone?.0 != d.target?.0 || zone?.1.id != d.target?.1.id { d.target = zone; preview(zone) }
             }
             drag = d
@@ -148,9 +170,15 @@ final class WindowSnapFeature: Feature {
         }
     }
 
+    func dropZone(_ p: CGPoint, screens: [ScreenInfo]) -> (SnapAction, ScreenInfo)? {
+        SnapEngine.dropZone(p, screens: screens, edge: max(1, edgeSize), corner: cornerSize, top: topEdge, bottom: bottomEdge, corners: cornerZones)
+    }
+
     private func preview(_ zone: (SnapAction, ScreenInfo)?) {
-        guard let (a, s) = zone, let r = engine.rect(a, in: s.visible) else { hideOverlay(); return }
-        let p = overlay ?? FloatingPanel(size: r.size, level: .floating, clickThrough: true) { SnapPreview() }
+        guard showPreview, let (a, s) = zone, let r = engine.rect(a, in: s.visible)
+        else { hideOverlay(); return }
+        let style = SnapPreview(color: previewColor, fill: previewFill, radius: previewRadius)
+        let p = overlay ?? FloatingPanel(size: r.size, level: .floating, clickThrough: true) { style }
         overlay = p
         p.setFrame(Screens.cocoa(r), display: true)
         p.orderFrontRegardless()
@@ -161,9 +189,10 @@ final class WindowSnapFeature: Feature {
 }
 
 struct SnapPreview: View {
+    var color = RGBA.accent, fill = 0.22, radius = 12.0
     var body: some View {
-        RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.opacity(0.22))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor.opacity(0.8), lineWidth: 2)).padding(4)
+        RoundedRectangle(cornerRadius: radius).fill(color.with(alpha: fill).color)
+            .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(color.with(alpha: 0.8).color, lineWidth: 2)).padding(4)
     }
 }
 
@@ -171,19 +200,40 @@ struct WindowSnapSettings: View {
     @ObservedObject var f: WindowSnapFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SettingsGroup("Snapping") {
-                SettingsRow("Drag to screen edges", detail: "Edges give halves, corners quarters, the top maximizes, the bottom thirds.") {
-                    Toggle("Drag to screen edges", isOn: $f.dragToEdge).toggleStyle(.switch)
-                }
-                SettingsRow("Repeat to change size", detail: "Pressing the same shortcut again steps through ½, ⅔ and ⅓.") {
-                    Toggle("Repeat to change size", isOn: $f.cycling).toggleStyle(.switch)
-                }
-                SettingsRow("Turn off macOS edge tiling", detail: "Avoids two previews when you drag. Put back when you turn this off.") {
-                    Toggle("Turn off macOS edge tiling", isOn: $f.disableSystemTiling).toggleStyle(.switch)
+            SettingsGroup("Layout", footer: "Gaps apply to every snapped half, third and quarter.") {
+                SliderRow("Gap between windows", value: $f.gap, in: 0...40) { "\(Int($0)) pt" }
+                ToggleRow("Different gap at screen edges", detail: "Use its own margin between windows and the display edge.", isOn: $f.separateOuterGap)
+                if f.separateOuterGap { SliderRow("Screen edge margin", value: $f.outerGap, in: 0...60) { "\(Int($0)) pt" } }
+                SliderRow("Almost maximize", value: $f.almost, in: 0.6...0.98) { "\(Int($0 * 100))%" }
+            }
+            SettingsGroup("Shortcuts behaviour") {
+                ToggleRow("Repeat to change size", detail: "Pressing the same shortcut again steps through sizes.", isOn: $f.cycling)
+                if f.cycling { ChoiceRow("Size order", value: $f.cycleOrder, options: SnapCycle.allCases, label: \.title) }
+            }
+            SettingsGroup("Dragging", footer: "Edges give halves, corners quarters. Choose what the top and bottom edges do.") {
+                ToggleRow("Drag to screen edges", isOn: $f.dragToEdge)
+                if f.dragToEdge {
+                    ChoiceRow("Only while holding", detail: "Require a key while dragging, so ordinary drags never snap.", value: $f.dragModifier, options: HoldKey.allCases, label: \.title)
+                    ChoiceRow("Top edge", value: $f.topEdge, options: SnapTopEdge.allCases, label: \.title)
+                    ChoiceRow("Bottom edge", value: $f.bottomEdge, options: SnapBottomEdge.allCases, label: \.title)
+                    ToggleRow("Corners give quarters", isOn: $f.cornerZones)
+                    if f.cornerZones { SliderRow("Corner size", value: $f.cornerSize, in: 40...400) { "\(Int($0)) pt" } }
+                    SliderRow("Edge sensitivity", value: $f.edgeSize, in: 1...40) { "\(Int($0)) pt" }
+                    ToggleRow("Turn off macOS edge tiling", detail: "Avoids two previews when you drag. Put back when you turn this off.", isOn: $f.disableSystemTiling)
                         .onChange(of: f.disableSystemTiling) { if f.isRunning { f.applySystemTiling() } }
                 }
-                SliderRow("Gap between windows", value: $f.gap, in: 0...40) { "\(Int($0)) pt" }
-                SliderRow("Almost maximize", value: $f.almost, in: 0.6...0.98) { "\(Int($0 * 100))%" }
+            }
+            SettingsGroup("Appearance", footer: "The preview shows where a dragged window will land.") {
+                ToggleRow("Show drop preview", isOn: $f.showPreview)
+                if f.showPreview {
+                    ColorRow("Preview colour", value: $f.previewColor, supportsOpacity: false)
+                    SliderRow("Preview fill", value: $f.previewFill, in: 0...0.8) { "\(Int($0 * 100))%" }
+                    SliderRow("Corner radius", value: $f.previewRadius, in: 0...30) { "\(Int($0)) pt" }
+                }
+            }
+            SettingsGroup("Feedback") {
+                ToggleRow("Show messages", detail: "For example \u{201C}Nothing to restore\u{201D} or \u{201C}Only one display\u{201D}.", isOn: $f.toasts)
+                SoundRow("Sound when snapping", value: $f.sound)
             }
             SettingsGroup("Shortcuts", footer: "Change any of these on the Shortcuts page.") {
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {

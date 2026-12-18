@@ -56,17 +56,17 @@ struct AlertMonitor {
         if let b = s.battery, !b.onAC { v[.battery] = Double(b.percent) }
         return v
     }
-    static func valueText(_ k: StatsAlert.Kind, _ v: Double) -> String {
+    static func valueText(_ k: StatsAlert.Kind, _ v: Double, unit: TempUnit = .celsius) -> String {
         switch k {
         case .cpu, .battery: "\(Int(v.rounded()))%"
-        case .temperature: "\(Int(v.rounded())) °C"
+        case .temperature: unit.text(v)
         case .memory: v >= 4 ? "Critical" : v >= 2 ? "High" : "Normal"
         case .disk: v < 10 ? String(format: "%.1f GB", v) : "\(Int(v.rounded())) GB"
         }
     }
     static func durationText(_ s: TimeInterval) -> String { s <= 0 ? "right away" : s < 60 ? "\(Int(s)) s" : "\(Int((s / 60).rounded())) min" }
-    static func message(_ r: StatsAlert, value v: Double) -> (title: String, body: String) {
-        let held = r.duration > 0 ? " for \(durationText(r.duration))" : "", now = valueText(r.kind, v), limit = valueText(r.kind, r.threshold)
+    static func message(_ r: StatsAlert, value v: Double, unit: TempUnit = .celsius) -> (title: String, body: String) {
+        let held = r.duration > 0 ? " for \(durationText(r.duration))" : "", now = valueText(r.kind, v, unit: unit), limit = valueText(r.kind, r.threshold, unit: unit)
         switch r.kind {
         case .cpu: return ("Processor busy", "Processor load has been at or above \(limit)\(held). Now \(now).")
         case .temperature: return ("Mac is running hot", "Processor temperature has been at or above \(limit)\(held). Now \(now).")
@@ -107,7 +107,7 @@ struct AlertsTile: View {
             if !f.alertRules.contains(where: \.on) { Text("No alerts turned on").font(.caption).foregroundStyle(.secondary) }
             else if f.activeAlerts.isEmpty { Text("All readings normal").font(.caption).foregroundStyle(.secondary) }
             ForEach(StatsAlert.Kind.allCases.filter { f.activeAlerts[$0] != nil }, id: \.self) { k in
-                HStack(spacing: 4) { Image(systemName: k.icon).frame(width: 14); Text(k.title).lineLimit(1); Spacer(minLength: 2); Text(AlertMonitor.valueText(k, f.activeAlerts[k] ?? 0)).monospacedDigit() }.font(.caption)
+                HStack(spacing: 4) { Image(systemName: k.icon).frame(width: 14); Text(k.title).lineLimit(1); Spacer(minLength: 2); Text(AlertMonitor.valueText(k, f.activeAlerts[k] ?? 0, unit: f.unit)).monospacedDigit() }.font(.caption)
             }
         }.padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
@@ -123,7 +123,7 @@ struct AlertSettings: View {
                     if r.kind == .memory {
                         SettingsRow("Alert at") { Picker("Alert at", selection: bind(r.kind, \.threshold)) { Text("High").tag(2.0); Text("Critical").tag(4.0) }.fixedSize() }
                     } else {
-                        SliderRow("Alert \(r.kind.below ? "below" : "above")", value: bind(r.kind, \.threshold), in: r.kind.range) { AlertMonitor.valueText(r.kind, $0) }
+                        SliderRow("Alert \(r.kind.below ? "below" : "above")", value: bind(r.kind, \.threshold), in: r.kind.range) { AlertMonitor.valueText(r.kind, $0, unit: f.unit) }
                     }
                     SliderRow("For at least", value: Binding(get: { r.duration / 60 }, set: { v in f.update(r.kind) { $0.duration = (v * 2).rounded() * 30 } }), in: 0...30) { AlertMonitor.durationText($0 * 60) }
                 }
@@ -132,8 +132,8 @@ struct AlertSettings: View {
         }
     }
     private func detail(_ r: StatsAlert) -> String {
-        let v = f.activeAlerts[r.kind].map { "Now: " + AlertMonitor.valueText(r.kind, $0) }
-        return r.on ? [r.kind.below ? "below" : "at or above", AlertMonitor.valueText(r.kind, r.threshold), r.duration > 0 ? "for \(AlertMonitor.durationText(r.duration))" : nil, v.map { "· " + $0 }].compactMap { $0 }.joined(separator: " ") : "Off"
+        let v = f.activeAlerts[r.kind].map { "Now: " + AlertMonitor.valueText(r.kind, $0, unit: f.unit) }
+        return r.on ? [r.kind.below ? "below" : "at or above", AlertMonitor.valueText(r.kind, r.threshold, unit: f.unit), r.duration > 0 ? "for \(AlertMonitor.durationText(r.duration))" : nil, v.map { "· " + $0 }].compactMap { $0 }.joined(separator: " ") : "Off"
     }
     private func bind<T>(_ k: StatsAlert.Kind, _ p: WritableKeyPath<StatsAlert, T>) -> Binding<T> {
         Binding(get: { f.alertRules.first { $0.kind == k }![keyPath: p] }, set: { v in f.update(k) { $0[keyPath: p] = v } })

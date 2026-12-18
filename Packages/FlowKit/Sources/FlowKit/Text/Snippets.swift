@@ -8,7 +8,8 @@ struct Snippet: Codable, Identifiable, Equatable { var id = UUID(); var name: St
 enum SnippetTemplate {
     struct Output: Equatable { var text: String; var moveLeft: Int }
     /// {date} {time} {datetime} {weekday} {clipboard} {uuid} {cursor}; {date:yyyy-MM-dd}; {date+3d} with d, w, m, y. Unknown names stay as typed.
-    static func expand(_ t: String, now: Date = Date(), clipboard: () -> String, locale: Locale = .current, calendar: Calendar = .current) -> Output {
+    /// `dateFormat` and `timeFormat`, when set, replace the system styles of plain {date}, {time} and {datetime}.
+    static func expand(_ t: String, now: Date = Date(), clipboard: () -> String, locale: Locale = .current, calendar: Calendar = .current, dateFormat: String = "", timeFormat: String = "") -> Output {
         var out = "", cursor: Int?, rest = t[...]
         while let m = rest.firstMatch(of: /\{([a-z]+)([+-]\d{1,4}[dwmyh])?(?::([^{}]+))?\}/) {
             out += rest[..<m.range.lowerBound]
@@ -20,7 +21,10 @@ enum SnippetTemplate {
             }
             func formatted(_ date: DateFormatter.Style, _ time: DateFormatter.Style) -> String {
                 let f = DateFormatter(); f.locale = locale; f.calendar = calendar; f.timeZone = calendar.timeZone
-                if let p = m.3 { f.dateFormat = String(p) } else { f.dateStyle = date; f.timeStyle = time }
+                let custom = [date == .none ? "" : dateFormat, time == .none ? "" : timeFormat].filter { !$0.isEmpty }
+                if let p = m.3 { f.dateFormat = String(p) }
+                else if !custom.isEmpty, custom.count == [date, time].filter({ $0 != .none }).count { f.dateFormat = custom.joined(separator: " ") }
+                else { f.dateStyle = date; f.timeStyle = time }
                 return f.string(from: d)
             }
             switch m.1 {
@@ -45,11 +49,12 @@ struct SnippetMatcher {
     private let limit = 48
     mutating func reset() { buffer = "" }
     mutating func backspace() { if !buffer.isEmpty { buffer.removeLast() } }
-    mutating func type(_ s: String, _ snippets: [Snippet], wordBoundary: Bool) -> Snippet? {
+    mutating func type(_ s: String, _ snippets: [Snippet], wordBoundary: Bool, caseSensitive: Bool = true) -> Snippet? {
         buffer += s
         if buffer.count > limit { buffer = String(buffer.suffix(limit)) }
+        let typed = caseSensitive ? buffer : buffer.lowercased()
         // The longest trigger wins, so that ";addr2" is not cut short by ";addr".
-        let hit = snippets.filter { $0.enabled && $0.trigger.count > 1 && buffer.hasSuffix($0.trigger) }.max { $0.trigger.count < $1.trigger.count }
+        let hit = snippets.filter { $0.enabled && $0.trigger.count > 1 && typed.hasSuffix(caseSensitive ? $0.trigger : $0.trigger.lowercased()) }.max { $0.trigger.count < $1.trigger.count }
         guard let hit else { return nil }
         if wordBoundary, let before = buffer.dropLast(hit.trigger.count).last, before.isLetter || before.isNumber { return nil }
         reset(); return hit
@@ -59,6 +64,12 @@ struct SnippetMatcher {
 @MainActor final class SnippetsFeature: Feature {
     @Setting("snippets.wordBoundary") var wordBoundary = true
     @Setting("snippets.excludedApps") var excludedApps: [String] = ["com.apple.Terminal", "com.googlecode.iterm2"]
+    @Setting("snippets.caseSensitive") var caseSensitive = true
+    @Setting("snippets.delay") var delay = 30.0
+    @Setting("snippets.sound") var sound = false
+    @Setting("snippets.dateFormat") var dateFormat = ""
+    @Setting("snippets.timeFormat") var timeFormat = ""
+    @Setting("snippets.inLauncher") var inLauncher = true
     @Published var snippets: [Snippet] = [] { didSet { if loaded { store.save(snippets) } } }
     private var loaded = false
     private let store = JSONStore<[Snippet]>("snippets.json")
@@ -92,16 +103,18 @@ struct SnippetMatcher {
         var n = 0, chars = [UniChar](repeating: 0, count: 8)
         e.keyboardGetUnicodeString(maxStringLength: 8, actualStringLength: &n, unicodeString: &chars)
         guard n > 0 else { return .pass }
-        guard let s = matcher.type(String(utf16CodeUnits: chars, count: n), snippets, wordBoundary: wordBoundary) else { return .pass }
+        guard let s = matcher.type(String(utf16CodeUnits: chars, count: n), snippets, wordBoundary: wordBoundary, caseSensitive: caseSensitive) else { return .pass }
         // The last key never reaches the app, so one character fewer has to be removed.
         insert(s, deleting: s.trigger.count - 1)
         return .consume
     }
     func insert(_ s: Snippet, deleting: Int = 0) {
-        let o = SnippetTemplate.expand(s.text, clipboard: { NSPasteboard.general.string(forType: .string) ?? "" })
+        let o = SnippetTemplate.expand(s.text, clipboard: { NSPasteboard.general.string(forType: .string) ?? "" }, dateFormat: dateFormat.trimmed, timeFormat: timeFormat.trimmed)
+        let wait = Int(delay.clamped(to: 0...500))
+        if sound, !Settings.isTesting { NSSound(named: "Tink")?.play() }
         Task {
             for _ in 0..<deleting { Synth.key(CGKeyCode(kVK_Delete)) }
-            if deleting > 0 { try? await Task.sleep(for: .milliseconds(30)) }
+            if deleting > 0 { try? await Task.sleep(for: .milliseconds(wait)) }
             await TextBridge.insert(o.text, moveLeft: o.moveLeft)
         }
     }
@@ -144,8 +157,16 @@ struct SnippetSettings: View {
             }
             SettingsGroup("Behaviour") {
                 Toggle("Only at the start of a word", isOn: $f.wordBoundary)
+                SettingsRow("Match upper and lower case exactly", detail: "Off: “;HI” also expands “;hi”.") { Toggle("", isOn: $f.caseSensitive) }
+                Toggle("Play a sound when a snippet expands", isOn: $f.sound)
+                Toggle("Offer snippets in the launcher", isOn: $f.inLauncher)
+                SliderRow("Pause before typing", value: $f.delay, in: 0...300) { "\(Int($0)) ms" }
                 ForEach(f.excludedApps, id: \.self) { id in SettingsRow("Off in \(NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.deletingPathExtension().lastPathComponent ?? id)") { Button("Remove") { f.excludedApps.removeAll { $0 == id } } } }
                 Button("Turn Off in Another App…") { if let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier, !f.excludedApps.contains(id) { f.excludedApps.append(id) } }
+            }
+            SettingsGroup("Formats", footer: "Patterns like yyyy-MM-dd or HH:mm. Leave empty for your Mac's own format. {date:…} in a snippet always wins.") {
+                SettingsRow("{date}", detail: "Today: " + SnippetTemplate.expand("{date}", clipboard: { "" }, dateFormat: f.dateFormat.trimmed).text) { TextField("System", text: $f.dateFormat).textFieldStyle(.roundedBorder).frame(width: 150) }
+                SettingsRow("{time}", detail: "Now: " + SnippetTemplate.expand("{time}", clipboard: { "" }, timeFormat: f.timeFormat.trimmed).text) { TextField("System", text: $f.timeFormat).textFieldStyle(.roundedBorder).frame(width: 150) }
             }
         }
     }

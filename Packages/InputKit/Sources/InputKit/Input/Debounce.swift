@@ -26,7 +26,7 @@ enum EventClock {
 /// Nothing is ever delayed: a press either passes at once or is dropped. Pure.
 struct BounceFilter {
     /// Clicks are measured from the previous release of the button, keys from the previous press of the key.
-    enum Reference { case release, press }
+    enum Reference: String, Codable, CaseIterable { case release, press }
     var reference: Reference
     private var lastPress: [Int: Double] = [:], lastRelease: [Int: Double] = [:]
     private var down = Set<Int>()
@@ -68,8 +68,12 @@ final class ClickFilter: Feature {
     static let buttonNames = ["Left", "Right", "Middle", "Back (button 4)", "Forward (button 5)"]
     /// Milliseconds per Quartz button number 0…4; 0 means off for that button.
     @Setting("click-filter.windows") var windows: [Int] = [40, 40, 40, 40, 40]
+    /// Measure from the previous release (catches chatter on press) or the previous press.
+    @Setting("click-filter.reference") var reference = BounceFilter.Reference.release { didSet { filter = BounceFilter(reference: reference) } }
+    @Setting("click-filter.notify") var notify = false
+    @Setting("click-filter.sound") var sound = FeedbackSound.none
     @Published private(set) var dropped = 0
-    private var filter = BounceFilter(reference: .release)
+    private lazy var filter = BounceFilter(reference: reference)
     private var token: UUID?
     /// Replaced in tests.
     var clock: (CGEvent) -> Double = EventClock.seconds
@@ -81,7 +85,7 @@ final class ClickFilter: Feature {
             limitations: "A press that arrives sooner after the release of the same button than the time you set is dropped with its release. Real double-clicks are far slower and pass. A worn switch that briefly lets go while you hold or drag cannot be repaired without delaying every release, so that is not attempted. Mice whose driver turns buttons into keys are not affected."))
     }
     override func start() throws {
-        filter.reset()
+        filter = BounceFilter(reference: reference)
         token = try EventHub.shared.add([.leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp, .rightMouseDragged,
                                          .otherMouseDown, .otherMouseUp, .otherMouseDragged], priority: 1000) { [weak self] t, e in self?.handle(t, e) ?? .pass }
     }
@@ -100,6 +104,7 @@ final class ClickFilter: Feature {
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
             guard filter.press(b, at: clock(e), window: window(for: b), allowed: !self.leaveAlone()) else { return .pass }
             dropped = filter.dropped
+            if notify || sound != .none { Feedback.later(sound: sound, toast: notify ? "Ignored an extra \(Self.buttonNames[min(b, 4)].lowercased()) click" : nil, icon: "cursorarrow.click.badge.clock") }
             return .consume
         case .leftMouseUp, .rightMouseUp, .otherMouseUp:
             return filter.release(b, at: clock(e)) ? .consume : .pass
@@ -131,6 +136,15 @@ private struct ClickFilterView: View {
             }
             if f.isRunning { Text("Extra clicks ignored since this was turned on: \(f.dropped)").font(.caption).foregroundStyle(.secondary) }
         }
+        SettingsGroup("Advanced", footer: "From the release suits switches that chatter when pressed. From the press also catches a release that bounces, but a very fast double-click may be taken for chatter.") {
+            SettingsRow("Measure the time from") {
+                Picker("Measure the time from", selection: $f.reference) { Text("Release").tag(BounceFilter.Reference.release); Text("Press").tag(BounceFilter.Reference.press) }.pickerStyle(.segmented).frame(width: 150)
+            }
+        }
+        SettingsGroup("Feedback") {
+            ToggleRow(title: "Tell me when a click is ignored", isOn: $f.notify)
+            SoundRow(title: "Sound", sound: $f.sound)
+        }
         LeaveAloneSection()
     }
 }
@@ -144,6 +158,12 @@ final class KeyDebounce: Feature {
     @Setting("key-debounce.window") var windowMs = 40.0
     /// Key codes that are never filtered.
     @Setting("key-debounce.exceptions") var exceptions: [Int] = []
+    /// Whether the list holds the keys that are never filtered, or the only keys that are.
+    enum Mode: String, Codable, CaseIterable { case allExcept, onlyListed }
+    @Setting("key-debounce.mode") var mode = Mode.allExcept
+    @Setting("key-debounce.apps") var apps = AppFilter()
+    @Setting("key-debounce.notify") var notify = false
+    @Setting("key-debounce.sound") var sound = FeedbackSound.none
     @Published var learning = false
     @Published private(set) var dropped = 0
     private var filter = BounceFilter(reference: .press)
@@ -174,12 +194,15 @@ final class KeyDebounce: Feature {
                 if !exceptions.contains(k) { exceptions.append(k) }
                 return .consume
             }
-            guard filter.press(k, at: clock(e), window: windowMs / 1000, allowed: !self.exceptions.contains(k)) else { return .pass }
+            guard filter.press(k, at: clock(e), window: windowMs / 1000, allowed: self.filters(k) && self.apps.allowsFrontmost()) else { return .pass }
             dropped = filter.dropped
+            if notify || sound != .none { Feedback.later(sound: sound, toast: notify ? "Ignored a repeated \(Hotkey.name(k))" : nil, icon: "keyboard.badge.ellipsis") }
             return .consume
         }
         return filter.release(k, at: clock(e)) ? .consume : .pass
     }
+    /// Whether this key is filtered at all, by the list.
+    func filters(_ k: Int) -> Bool { mode == .allExcept ? !exceptions.contains(k) : exceptions.contains(k) }
     override var settingsView: AnyView? { AnyView(KeyDebounceView(f: self)) }
 }
 
@@ -190,13 +213,21 @@ private struct KeyDebounceView: View {
             SliderRow("Ignore repeats within", value: $f.windowMs, in: 10...120) { "\(Int($0.rounded())) ms" }
             if f.isRunning { Text("Presses ignored since this was turned on: \(f.dropped)").font(.caption).foregroundStyle(.secondary) }
         }
-        SettingsGroup("Never filter") {
-            if f.exceptions.isEmpty { Text("No keys").font(.caption).foregroundStyle(.secondary) }
+        SettingsGroup("Keys", footer: f.mode == .onlyListed ? "Only the keys listed are filtered, for example the one key that chatters." : "Every key is filtered except those listed.") {
+            SettingsRow("Filter") {
+                Picker("Filter", selection: $f.mode) { Text("Every key except these").tag(KeyDebounce.Mode.allExcept); Text("Only these keys").tag(KeyDebounce.Mode.onlyListed) }.frame(width: 200)
+            }
+            if f.exceptions.isEmpty { Text(f.mode == .onlyListed ? "No keys: nothing is filtered." : "No keys").font(.caption).foregroundStyle(f.mode == .onlyListed ? .orange : .secondary) }
             ForEach(f.exceptions, id: \.self) { k in
                 HStack { Text(Hotkey.name(k)); Spacer(); RemoveButton("Remove \(Hotkey.name(k))") { f.exceptions.removeAll { $0 == k } } }
             }
             Button(f.learning ? "Press a key… (click to cancel)" : "Add Key") { f.learning.toggle() }.disabled(!f.isRunning)
             if !f.isRunning { Text("Turn the feature on to add a key.").font(.caption).foregroundStyle(.secondary) }
         }
+        SettingsGroup("Feedback") {
+            ToggleRow(title: "Tell me when a press is ignored", isOn: $f.notify)
+            SoundRow(title: "Sound", sound: $f.sound)
+        }
+        AppFilterSection(footer: "For example, leave games alone, where quick repeats are deliberate. The frontmost app counts.", filter: $f.apps)
     }
 }

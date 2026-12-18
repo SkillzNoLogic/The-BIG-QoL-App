@@ -29,12 +29,19 @@ struct RemovalDetector {
 }
 
 @MainActor final class AppUninstaller: Feature {
+    /// State and data, not options: "Reset to defaults" leaves these alone.
+    override var keysKeptOnReset: Set<String> { ["app-uninstaller.sort"] }
     @Setting("app-uninstaller.watch") var watchRemovals = true
+    @Setting("app-uninstaller.include-system") var includeSystem = true
+    @Setting("app-uninstaller.preselect") var preselect = true
+    @Setting("app-uninstaller.include-maybe") var includeMaybe = true
+    @Setting("app-uninstaller.sort") var sort = "Name"
+    @Setting("app-uninstaller.protected") var protected: [String] = []
+    @Setting("app-uninstaller.grace") var grace = 15.0
     @Published var apps: [InstalledApp] = []
     @Published var loading = false
     @Published var target: AppIdentity?
     @Published var search = ""
-    @Published var sort = "Name"
     @Published var message: String?
     let review = ReviewModel(trasher: AppUninstaller.appFirst { SafeFiles.trash($0) }), orphans = ReviewModel()
     private let window = CareWindow()
@@ -74,9 +81,9 @@ struct RemovalDetector {
             while !Task.isCancelled {
                 let now = await Task.detached(priority: .utility) { AppInventory.apps().compactMap(AppInventory.basics) }.value
                 guard !Task.isCancelled, let self, var d = self.detector else { return }
-                let gone = d.update(present: now.map { a in d.known[a.path].map { k in k.bundleID == a.bundleID && k.version == a.version ? k : a } ?? a }, now: Date(), grace: 15)
+                let gone = d.update(present: now.map { a in d.known[a.path].map { k in k.bundleID == a.bundleID && k.version == a.version ? k : a } ?? a }, now: Date(), grace: max(5, self.grace))
                 self.detector = d
-                for a in gone where !a.isApple { self.offerLeftovers(a) }
+                for a in gone where Self.refusal(a, protected: self.protected) == nil { self.offerLeftovers(a) }
                 if !d.isWaiting { return }
                 try? await Task.sleep(for: .seconds(8))
             }
@@ -85,8 +92,9 @@ struct RemovalDetector {
     private func offerLeftovers(_ a: AppIdentity) {
         // Moved somewhere else (another disk, say)? Then it is still installed.
         if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: a.bundleID), !u.path.contains("/.Trash"), !u.path.contains("/.Trashes"), DiskScan.exists(u) { return }
+        let sc = scanner
         Task { [weak self] in
-            let found = await Task.detached(priority: .userInitiated) { AppUninstaller.find(a, includeApp: false) }.value
+            let found = await Task.detached(priority: .userInitiated) { AppUninstaller.find(a, includeApp: false, scanner: sc) }.value
             guard let self, self.isRunning, !found.items.isEmpty else { return }
             let size = found.items.reduce(Int64(0)) { $0 + $1.size }.fileSize
             guard confirm("\(a.name) was removed. Look at what it left behind?", "\(found.items.count) files and folders (\(size)) seem to belong to it. You can review them before anything is removed.", button: "Review", destructive: false) else { return }
@@ -104,7 +112,7 @@ struct RemovalDetector {
         let r = scanner.leftovers(LeftoverMatcher(a, others: others))
         guard includeApp else { return r }
         let s = DiskScan.summary(a.url)
-        return ([CareItem(url: a.url, group: "App", why: "The app itself, version \(a.version).", size: s.bytes, modified: s.newest, preselected: true)] + r.items, r.notes)
+        return ([CareItem(url: a.url, group: "App", why: "The app itself, version \(a.version).", size: s.bytes, modified: s.newest, preselected: scanner.preselectSure)] + r.items, r.notes)
     }
 
     /// The app goes first. When it cannot be removed its files stay too: an app without its data is worse than either.
@@ -124,22 +132,26 @@ struct RemovalDetector {
     func choose(_ url: URL) {
         message = nil
         guard let a = AppInventory.basics(url) else { message = "\(url.lastPathComponent) is not an app."; return }
-        if let r = Self.refusal(a) { message = r; return }
+        if let r = Self.refusal(a, protected: protected) { message = r; return }
         target = a; includesApp = true; review.reset()
+        let sc = scanner
         review.scan("Looking for files of \(a.name)…") {
-            AppUninstaller.find(AppInventory.full(url) ?? a, includeApp: true)
+            AppUninstaller.find(AppInventory.full(url) ?? a, includeApp: true, scanner: sc)
         }
     }
+    /// The leftover scanner with the user's scope and ticking choices.
+    var scanner: LeftoverScanner { var s = LeftoverScanner(); s.includeSystem = includeSystem; s.preselectSure = preselect; s.includeMaybe = includeMaybe; return s }
 
-    nonisolated static func refusal(_ a: AppIdentity) -> String? {
+    nonisolated static func refusal(_ a: AppIdentity, protected: [String] = []) -> String? {
         if a.isApple { return "\(a.name) is made by Apple and is not removed by this app." }
         if a.bundleID == Bundle.main.bundleIdentifier || a.bundleID == "com.skillznologic.bigqol" { return "This app cannot uninstall itself." }
+        if protected.contains(where: { $0.caseInsensitiveCompare(a.bundleID) == .orderedSame }) { return "\(a.name) is on your protected list." }
         return nil
     }
     /// Quit the app, unload its launch agents. Anything that goes wrong stops the removal.
     private func prepareRemoval(_ items: [CareItem]) async -> String? {
         guard let t = target else { return "No app chosen." }
-        if let r = Self.refusal(t) { return r }
+        if let r = Self.refusal(t, protected: protected) { return r }
         let removingApp = items.contains { $0.url == t.url }
         if includesApp, !removingApp, DiskScan.exists(t.url), !confirm("Keep \(t.name) but remove its files?", "The app stays installed and will start as if new: settings and data in the ticked files are gone.", button: "Remove Files") { return "Cancelled." }
         let running = NSWorkspace.shared.runningApplications.filter { $0.bundleIdentifier == t.bundleID || $0.bundleURL?.path.hasPrefix(t.path + "/") == true }
@@ -212,8 +224,17 @@ struct UninstallerView: View {
                 HStack { Text("Files named after apps that are no longer installed."); Spacer(); Button("Find Leftovers") { f.scanOrphans() }.disabled(!f.isRunning) }
                 ReviewList(model: f.orphans, empty: "No leftovers found.", confirmTitle: "Move these leftovers to the Trash?")
             }
-            SettingsGroup("Options") {
+            SettingsGroup("When an app is removed") {
                 SettingsRow("Offer to remove leftovers", detail: "When you drag an app from Applications to the Trash.") { Toggle("Offer to remove leftovers", isOn: Binding(get: { f.watchRemovals }, set: f.setWatch)).toggleStyle(.switch) }
+                SliderRow("Wait before calling it removed", value: $f.grace, in: 5...120) { "\(Int($0)) s" }.disabled(!f.watchRemovals)
+            }
+            SettingsGroup("What to look for", footer: "Applies to the next search. Uncertain files are never ticked for you.") {
+                SettingsRow("Look in /Library too", detail: "Files for all users. macOS may refuse to move them; then use Finder with your password.") { Toggle("Look in /Library too", isOn: $f.includeSystem).toggleStyle(.switch) }
+                SettingsRow("List uncertain matches", detail: "Files that start with the app's id but could belong to a related app.") { Toggle("List uncertain matches", isOn: $f.includeMaybe).toggleStyle(.switch) }
+                SettingsRow("Tick files that surely belong to the app", detail: "Off: nothing is ticked, the app itself included.") { Toggle("Tick files that surely belong to the app", isOn: $f.preselect).toggleStyle(.switch) }
+            }
+            SettingsGroup("Protected apps", footer: "Never uninstalled from here, and never offered for leftover removal. Enter a bundle id or choose an app.") {
+                ListEditor(items: $f.protected, placeholder: "Bundle id, e.g. com.vendor.app", apps: true)
             }
         }
     }

@@ -22,7 +22,7 @@ struct QuitGuard: Equatable {
 
     /// Which guarded shortcut a key press is, if any. `chars` ignores modifiers. ⇧ and ⌃ variants are never touched:
     /// ⇧⌘Q is Log Out and ⌃⌘Q Lock Screen.
-    static func classify(chars: String?, flags: CGEventFlags, guardClose: Bool, mode: Mode) -> (key: Key, extra: Bool)? {
+    static func classify(chars: String?, flags: CGEventFlags, guardClose: Bool, mode: Mode, guardQuit: Bool = true) -> (key: Key, extra: Bool)? {
         let m = flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift])
         let extra: Bool
         switch m {
@@ -31,7 +31,7 @@ struct QuitGuard: Equatable {
         default: return nil
         }
         switch chars?.lowercased() {
-        case "q": return (.quit, extra)
+        case "q" where guardQuit: return (.quit, extra)
         case "w" where guardClose: return (.close, extra)
         default: return nil
         }
@@ -88,6 +88,13 @@ final class QuitGuardFeature: Feature {
     @Setting("quit-guard.guardClose") var guardClose = false
     @Setting("quit-guard.hud") var showHUD = true
     @Setting("quit-guard.excluded") var excluded: [String] = []
+    @Setting("quit-guard.guardQuit") var guardQuit = true
+    @Setting("quit-guard.scope") var scope = AppScope.allExcept
+    @Setting("quit-guard.included") var included: [String] = []
+    @Setting("quit-guard.position") var hudPosition = PanelPosition.bottom
+    @Setting("quit-guard.display") var hudDisplay = DisplayChoice.mouse
+    @Setting("quit-guard.ring") var ringColor = RGBA.accent
+    @Setting("quit-guard.sound") var sound = SoundChoice.none
     private var tap: UUID?
     private var logic = QuitGuard(mode: .hold, delay: 0.6)
     private var active: (pid: pid_t, name: String, code: CGKeyCode)?
@@ -123,9 +130,9 @@ final class QuitGuardFeature: Feature {
         case .keyDown:
             // Cheap checks first: almost every key press ends here.
             guard e.flags.contains(.maskCommand),
-                  let k = QuitGuard.classify(chars: NSEvent(cgEvent: e)?.charactersIgnoringModifiers, flags: e.flags, guardClose: guardClose, mode: mode),
+                  let k = QuitGuard.classify(chars: NSEvent(cgEvent: e)?.charactersIgnoringModifiers, flags: e.flags, guardClose: guardClose, mode: mode, guardQuit: guardQuit),
                   let app = NSWorkspace.shared.frontmostApplication, app.activationPolicy == .regular,
-                  !excluded.contains(app.bundleIdentifier ?? "") else { return .pass }
+                  isGuarded(app.bundleIdentifier) else { return .pass }
             let code = CGKeyCode(e.getIntegerValueField(.keyboardEventKeycode))
             if active?.pid != app.processIdentifier || active?.code != code { logic.reset() }
             logic.mode = mode
@@ -136,6 +143,10 @@ final class QuitGuardFeature: Feature {
             return r.consume ? .consume : .pass
         default: return .pass
         }
+    }
+
+    func isGuarded(_ bundleID: String?) -> Bool {
+        scope == .allExcept ? !excluded.contains(bundleID ?? "") : included.contains(bundleID ?? "")
     }
 
     private func apply(_ effect: QuitGuard.Effect) {
@@ -156,6 +167,7 @@ final class QuitGuardFeature: Feature {
             timer?.invalidate(); timer = nil; hideHUD()
         case .fire:
             timer?.invalidate(); timer = nil; hideHUD()
+            sound.play()
             if let a = active { Synth.key(a.code, flags: .maskCommand) } // tagged: passes our own handler
         }
     }
@@ -172,8 +184,9 @@ final class QuitGuardFeature: Feature {
         hideHUD()
         guard showHUD, !Settings.isTesting else { return }
         let size = CGSize(width: 380, height: 56)
-        let p = FloatingPanel(size: size, level: .statusBar, clickThrough: true) { QuitGuardHUD(text: text, duration: progress) }
-        if let f = NSScreen.underMouse?.visibleFrame { p.setFrameOrigin(CGPoint(x: f.midX - size.width / 2, y: f.minY + 90)) }
+        let ring = ringColor
+        let p = FloatingPanel(size: size, level: .statusBar, clickThrough: true) { QuitGuardHUD(text: text, duration: progress, ring: ring) }
+        if let f = hudDisplay.screen?.visibleFrame { p.setFrameOrigin(hudPosition.origin(for: size, in: f, margin: 90)) }
         p.orderFrontRegardless(); hud = p
         if let hideAfter {
             let t = Timer(timeInterval: hideAfter, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.hideHUD() } }
@@ -187,13 +200,14 @@ final class QuitGuardFeature: Feature {
 
 struct QuitGuardHUD: View {
     let text: String, duration: TimeInterval?
+    var ring = RGBA.accent
     @State private var filled = false
     var body: some View {
         HStack(spacing: 10) {
             if let duration {
                 ZStack {
                     Circle().stroke(.secondary.opacity(0.3), lineWidth: 3)
-                    Circle().trim(from: 0, to: filled ? 1 : 0).stroke(Color.accentColor, style: StrokeStyle(lineWidth: 3, lineCap: .round)).rotationEffect(.degrees(-90))
+                    Circle().trim(from: 0, to: filled ? 1 : 0).stroke(ring.color, style: StrokeStyle(lineWidth: 3, lineCap: .round)).rotationEffect(.degrees(-90))
                 }
                 .frame(width: 18, height: 18).accessibilityHidden(true)
                 .onAppear { withAnimation(.linear(duration: duration)) { filled = true } }
@@ -219,13 +233,25 @@ struct QuitGuardSettings: View {
                 case .doublePress: SliderRow("Second press within", value: $f.doubleMs, in: 200...1500) { "\(Int($0)) ms" }
                 case .modifier: EmptyView()
                 }
-                SettingsRow("Also guard ⌘W", detail: "Closing windows and tabs. Off at first because ⌘W is pressed far more often.") {
-                    Toggle("Also guard ⌘W", isOn: $f.guardClose).toggleStyle(.switch)
-                }
-                SettingsRow("Show a hint") { Toggle("Show a hint", isOn: $f.showHUD).toggleStyle(.switch) }
+                ToggleRow("Guard ⌘Q", isOn: $f.guardQuit)
+                ToggleRow("Also guard ⌘W", detail: "Closing windows and tabs. Off at first because ⌘W is pressed far more often.", isOn: $f.guardClose)
+                SoundRow("Sound when it goes through", value: $f.sound)
             }
-            AppListEditor("Not guarded", apps: $f.excluded, empty: "Every app is guarded",
-                          footer: "Every app is guarded unless it is listed here: an accidental ⌘Q costs the most in the app you did not think of. Add apps you quit often on purpose.")
+            SettingsGroup("Hint") {
+                ToggleRow("Show a hint", isOn: $f.showHUD)
+                if f.showHUD {
+                    ChoiceRow("Position", value: $f.hudPosition, options: PanelPosition.allCases, label: \.title)
+                    ChoiceRow("Display", value: $f.hudDisplay, options: DisplayChoice.allCases, label: \.title)
+                    ColorRow("Progress colour", value: $f.ringColor, supportsOpacity: false)
+                }
+            }
+            SettingsGroup("Apps") { ChoiceRow("Applies to", value: $f.scope, options: AppScope.allCases, label: \.title) }
+            if f.scope == .allExcept {
+                AppListEditor("Not guarded", apps: $f.excluded, empty: "Every app is guarded",
+                              footer: "Every app is guarded unless it is listed here: an accidental ⌘Q costs the most in the app you did not think of. Add apps you quit often on purpose.")
+            } else {
+                AppListEditor("Guarded apps", apps: $f.included, empty: "No apps yet: nothing is guarded")
+            }
         }
     }
     private var footer: String {

@@ -72,7 +72,7 @@ import CoreImage
     func testColors() {
         let c = CodableColor(r: 1, g: 0.5, b: 0); XCTAssertEqual(ColorFormat.hex.string(c), "#FF8000"); XCTAssertEqual(ColorFormat.rgb.string(c), "rgb(255, 128, 0)"); XCTAssertEqual(ColorFormat.hsl.string(c), "hsl(30, 100%, 50%)"); XCTAssertEqual(ColorFormat.swiftUI.string(c), "Color(red: 1.000, green: 0.500, blue: 0.000)")
         XCTAssertEqual(ColorFormat.hsl.string(CodableColor(r: 0.5, g: 0.5, b: 0.5)), "hsl(0, 0%, 50%)"); XCTAssertEqual(ColorFormat.hsl.string(CodableColor(r: 1, g: 0, b: 0.001)), "hsl(0, 100%, 50%)"); XCTAssertEqual(ColorFormat.hex.string(CodableColor(r: 1.2, g: -0.1, b: 0)), "#FF0000")
-        let f = ColorPickerTool(); f.history = []; for i in 0..<40 { f.remember(CodableColor(r: Double(i) / 40, g: 0, b: 0)) }; XCTAssertEqual(f.history.count, ColorPickerTool.limit); f.remember(f.history[5]); XCTAssertEqual(Set(f.history).count, f.history.count); f.history = []
+        let f = ColorPickerTool(); f.history = []; for i in 0..<40 { f.remember(CodableColor(r: Double(i) / 40, g: 0, b: 0)) }; XCTAssertEqual(f.history.count, ColorPickerTool.defaultLimit); f.remember(f.history[5]); XCTAssertEqual(Set(f.history).count, f.history.count); f.history = []
     }
     func testMeasurement() {
         let m = Measurement.make(.zero, CGPoint(x: 30, y: 40), straight: false); XCTAssertEqual(m.text(scale: 1), "30 × 40  ↗ 50 pt"); XCTAssertEqual(m.text(scale: 2), "30 × 40  ↗ 50 pt  ·  60 × 80 px"); XCTAssertEqual(Measurement.make(.zero, CGPoint(x: 30, y: 4), straight: true).end, CGPoint(x: 30, y: 0))

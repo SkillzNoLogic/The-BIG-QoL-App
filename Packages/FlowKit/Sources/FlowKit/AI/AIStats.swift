@@ -110,16 +110,29 @@ struct UsageSummary: Equatable {
     @Published private(set) var credits: (left: Double, used: Double)?
     @Published private(set) var creditError: String?
     @Published private(set) var loaded = false
-    @Published var days = 7 { didSet { summary = UsageSummary(records, days: days) } }
+    @Setting("ai-stats.period") var days = 7 { didSet { summarise() } }
+    @Setting("ai-stats.interval") var interval = 120.0
+    @Setting("ai-stats.credits") var checkCredits = true
+    @Setting("ai-stats.ignored") var ignored: [String] = [] { didSet { summarise() } }
+    @Setting("ai-stats.costAlert") var costAlert = 0.0
+    @Setting("ai-stats.showCost") var showCost = true
+    static let tools = ["Claude Code", "Codex", "OpenCode"]
+    private var alerted: String?
     private let scanner = UsageScanner(), home: URL; private var task: Task<Void, Never>?
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser) { self.home = home; super.init(FeatureInfo(id: "ai-stats", title: "AI Usage", summary: "Counts the tokens Claude Code, Codex and OpenCode used on this Mac and shows your OpenRouter credit. Contacts openrouter.ai only if you added its key in AI Chat.", icon: "gauge.with.dots.needle.50percent", category: .ai, keywords: ["tokens", "cost", "claude code", "codex", "opencode", "credits"], limitations: "Only counters, model names and times are read from the logs, never messages. The cost is what Claude models would cost at API list prices, not what a subscription charges. Other models are counted without a price. Subscription limits are not available to apps. OpenCode is read from its database (version 1.2 and later) without changing it. Copilot CLI and Cursor are not counted: Cursor keeps no token counts on this Mac, and Copilot CLI keeps them in an undocumented form.")) }
-    override func start() throws { if !Settings.isTesting { task = poll(every: 120) { [weak self] in await self?.refresh() } } }
+    override func start() throws { if !Settings.isTesting { task = poll(every: interval.clamped(to: 30...3600)) { [weak self] in await self?.refresh() } } }
+    private func summarise() { summary = UsageSummary(Self.counted(records, ignoring: ignored), days: days) }
+    static func counted(_ r: [UsageRecord], ignoring: [String]) -> [UsageRecord] { ignoring.isEmpty ? r : r.filter { !ignoring.contains($0.tool) } }
+    /// True once per day when today's estimated cost passes the limit (0 = off).
+    static func shouldAlert(cost: Double, limit: Double, day: String, last: String?) -> Bool { limit > 0 && cost >= limit && day != last }
     override func stop() { task?.cancel(); task = nil; records = []; summary = UsageSummary(); credits = nil; loaded = false }
     static func credits(_ v: JSONValue) -> (left: Double, used: Double)? { guard let c = v["data"]?["total_credits"]?.double, let u = v["data"]?["total_usage"]?.double else { return nil }; return (c - u, u) }
     func refresh() async {
         let since = Calendar.current.date(byAdding: .day, value: -30, to: Calendar.current.startOfDay(for: Date()))!, r = await scanner.scan(home: home, since: since)
-        guard !Task.isCancelled else { return }; records = r; summary = UsageSummary(r, days: days); loaded = true
-        guard let k = Keychain.get(AIProvider.openrouter.keyName) else { credits = nil; creditError = nil; return }
+        guard !Task.isCancelled else { return }; records = r; summarise(); loaded = true
+        let today = Dates.dayKey(Date())
+        if Self.shouldAlert(cost: summary.todayCost, limit: costAlert, day: today, last: alerted) { alerted = today; Toast.show("AI use today is about \(summary.todayCost.formatted(.currency(code: "USD")))", icon: "gauge.with.dots.needle.67percent") }
+        guard checkCredits, let k = Keychain.get(AIProvider.openrouter.keyName) else { credits = nil; creditError = nil; return }
         do { credits = Self.credits(try await API.value(URL(string: "https://openrouter.ai/api/v1/credits")!, headers: ["Authorization": "Bearer \(k)"])); creditError = nil } catch { if !(error is CancellationError) { creditError = error.localizedDescription } }
     }
     override var notchWidgets: [NotchWidget] { [NotchWidget(id: "ai-stats.today", title: "AI Usage", icon: "gauge.with.dots.needle.50percent", size: .medium) { AIStatsWidget(f: self) }] }
@@ -131,7 +144,7 @@ struct AIStatsWidget: View {
     var body: some View {
         if !f.loaded { EmptyState("Counting…", "gauge.with.dots.needle.50percent") }
         else { VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) { Text(UsageSummary.tokens(f.summary.today.total)).font(.title3.weight(.semibold)); Text("tokens today").font(.caption).foregroundStyle(.secondary); Spacer(); if f.summary.todayCost > 0 { Text("≈ \(f.summary.todayCost.formatted(.currency(code: "USD")))").font(.caption) } }
+            HStack(alignment: .firstTextBaseline) { Text(UsageSummary.tokens(f.summary.today.total)).font(.title3.weight(.semibold)); Text("tokens today").font(.caption).foregroundStyle(.secondary); Spacer(); if f.showCost, f.summary.todayCost > 0 { Text("≈ \(f.summary.todayCost.formatted(.currency(code: "USD")))").font(.caption) } }
             Bars(values: f.summary.days).frame(height: 30)
             HStack { Text(f.summary.rows.first.map { "Most used: \($0.model)" } ?? "No use in \(f.days) days").lineLimit(1); Spacer(); if let c = f.credits { Text("OpenRouter \(c.left.formatted(.currency(code: "USD"))) left") } }.font(.caption2).foregroundStyle(.secondary)
         }.padding(8) }
@@ -140,13 +153,24 @@ struct AIStatsWidget: View {
 struct AIStatsView: View {
     @ObservedObject var f: AIStatsFeature
     var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
         SettingsGroup("Usage", footer: "Cost at Anthropic's API list prices\(f.summary.unpriced ? "; models marked “–” have no known price" : "").") {
             Picker("Period", selection: $f.days) { Text("Today").tag(1); Text("7 Days").tag(7); Text("30 Days").tag(30) }.pickerStyle(.segmented).labelsHidden()
             if f.summary.rows.isEmpty { Text(!f.isRunning ? "Turn on to count tokens." : f.loaded ? "No use in this period." : "Counting…").foregroundStyle(.secondary) }
-            ForEach(f.summary.rows) { r in HStack { VStack(alignment: .leading) { Text(r.model); Text("\(r.tool) · \(UsageSummary.tokens(r.use.input + r.use.cacheWrite5m + r.use.cacheWrite1h)) in, \(UsageSummary.tokens(r.use.cacheRead)) cached, \(UsageSummary.tokens(r.use.output)) out").font(.caption).foregroundStyle(.secondary) }; Spacer(); Text(r.cost.map { $0.formatted(.currency(code: "USD")) } ?? "–").monospacedDigit() } }
-            if f.summary.cost > 0 { Divider(); HStack { Text("Total").fontWeight(.semibold); Spacer(); Text(f.summary.cost.formatted(.currency(code: "USD"))).monospacedDigit() } }
+            ForEach(f.summary.rows) { r in HStack { VStack(alignment: .leading) { Text(r.model); Text("\(r.tool) · \(UsageSummary.tokens(r.use.input + r.use.cacheWrite5m + r.use.cacheWrite1h)) in, \(UsageSummary.tokens(r.use.cacheRead)) cached, \(UsageSummary.tokens(r.use.output)) out").font(.caption).foregroundStyle(.secondary) }; Spacer(); if f.showCost { Text(r.cost.map { $0.formatted(.currency(code: "USD")) } ?? "–").monospacedDigit() } } }
+            if f.showCost, f.summary.cost > 0 { Divider(); HStack { Text("Total").fontWeight(.semibold); Spacer(); Text(f.summary.cost.formatted(.currency(code: "USD"))).monospacedDigit() } }
             if let c = f.credits { SettingsRow("OpenRouter credit", detail: "\(c.used.formatted(.currency(code: "USD"))) used in total") { Text(c.left.formatted(.currency(code: "USD"))) } }
             if let e = f.creditError { ErrorLine(e) }
+        }
+        SettingsGroup("Counting", footer: "A new interval applies the next time the feature starts.") {
+            ForEach(AIStatsFeature.tools, id: \.self) { t in Toggle("Count \(t)", isOn: Binding(get: { !f.ignored.contains(t) }, set: { on in f.ignored.removeAll { $0 == t }; if !on { f.ignored.append(t) } })) }
+            SettingsRow("Check every") { Picker("", selection: $f.interval) { Text("1 minute").tag(60.0); Text("2 minutes").tag(120.0); Text("5 minutes").tag(300.0); Text("15 minutes").tag(900.0) }.frame(width: 120) }
+            SettingsRow("Ask OpenRouter for the credit left", detail: "Contacts openrouter.ai with your key from AI Chat.") { Toggle("", isOn: $f.checkCredits) }
+        }
+        SettingsGroup("Cost") {
+            Toggle("Show estimated cost", isOn: $f.showCost)
+            SliderRow("Message when a day costs over", value: $f.costAlert, in: 0...200) { $0 < 1 ? "Off" : "$\(Int($0))" }
+        }
         }
     }
 }

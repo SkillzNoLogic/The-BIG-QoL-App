@@ -27,13 +27,13 @@ enum BarPlacement {
         }
         return CGPoint(x: visible.maxX - bar.width - gap, y: visible.minY + gap)
     }
-    static func edge(_ e: QuickBarFeature.Edge, bar: CGSize, visible v: CGRect, cursor: CGPoint) -> CGPoint {
+    static func edge(_ e: QuickBarFeature.Edge, bar: CGSize, visible v: CGRect, cursor: CGPoint, margin m: CGFloat = 6) -> CGPoint {
         var p: CGPoint
         switch e {
-        case .left: p = CGPoint(x: v.minX + 6, y: v.midY - bar.height / 2)
-        case .right: p = CGPoint(x: v.maxX - bar.width - 6, y: v.midY - bar.height / 2)
-        case .top: p = CGPoint(x: v.midX - bar.width / 2, y: v.maxY - bar.height - 6)
-        case .bottom: p = CGPoint(x: v.midX - bar.width / 2, y: v.minY + 6)
+        case .left: p = CGPoint(x: v.minX + m, y: v.midY - bar.height / 2)
+        case .right: p = CGPoint(x: v.maxX - bar.width - m, y: v.midY - bar.height / 2)
+        case .top: p = CGPoint(x: v.midX - bar.width / 2, y: v.maxY - bar.height - m)
+        case .bottom: p = CGPoint(x: v.midX - bar.width / 2, y: v.minY + m)
         case .cursor: p = CGPoint(x: cursor.x - bar.width / 2, y: cursor.y - bar.height / 2)
         }
         p.x = max(v.minX + 2, min(p.x, v.maxX - bar.width - 2)); p.y = max(v.minY + 2, min(p.y, v.maxY - bar.height - 2))
@@ -41,11 +41,54 @@ enum BarPlacement {
     }
 }
 
+enum WidgetPlacement: String, CaseIterable, Codable, Identifiable {
+    case besideDock, topLeft, topRight, bottomLeft, bottomRight
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .besideDock: "Beside the Dock"; case .topLeft: "Top left"; case .topRight: "Top right"
+        case .bottomLeft: "Bottom left"; case .bottomRight: "Bottom right"
+        }
+    }
+    var corner: PanelPosition? {
+        switch self { case .besideDock: nil; case .topLeft: .topLeft; case .topRight: .topRight; case .bottomLeft: .bottomLeft; case .bottomRight: .bottomRight }
+    }
+}
+
+enum ClockStyle: String, CaseIterable, Codable, Identifiable {
+    case system, twelve, twentyFour
+    var id: String { rawValue }
+    var title: String { switch self { case .system: "As in System Settings"; case .twelve: "12-hour"; case .twentyFour: "24-hour" } }
+    func string(_ d: Date, seconds: Bool, date: Bool) -> String {
+        var t: String
+        switch self {
+        case .system: t = d.formatted(date: .omitted, time: seconds ? .standard : .shortened)
+        case .twelve, .twentyFour:
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.dateFormat = (self == .twelve ? "h:mm" : "HH:mm") + (seconds ? ":ss" : "") + (self == .twelve ? " a" : "")
+            t = f.string(from: d)
+        }
+        if date { t = d.formatted(.dateTime.weekday(.abbreviated).day()) + "  " + t }
+        return t
+    }
+}
+
 final class DockWidgetsFeature: Feature {
+    nonisolated static let defaultOrder = ["clock", "battery", "cpu"]
     @Setting("dock-widgets.clock") var clock = true
     @Setting("dock-widgets.seconds") var seconds = false
     @Setting("dock-widgets.battery") var battery = true
     @Setting("dock-widgets.cpu") var cpu = true
+    @Setting("dock-widgets.order") var order = DockWidgetsFeature.defaultOrder
+    @Setting("dock-widgets.clockStyle") var clockStyle = ClockStyle.system
+    @Setting("dock-widgets.date") var showDate = false
+    @Setting("dock-widgets.placement") var placement = WidgetPlacement.besideDock
+    @Setting("dock-widgets.fontSize") var fontSize = 12.0
+    @Setting("dock-widgets.opacity") var opacity = 1.0
+    @Setting("dock-widgets.cpuWarn") var cpuWarn = 0.0
+    @Setting("dock-widgets.batteryWarn") var batteryWarn = 0.0
+    @Setting("dock-widgets.fullScreen") var showInFullScreen = false
     @Published private(set) var load: Double?
     @Published private(set) var power = PowerInfo()
     private var last: CPULoad.Ticks?
@@ -68,7 +111,22 @@ final class DockWidgetsFeature: Feature {
         place()
     }
     override func stop() { timer?.invalidate(); timer = nil; observers.removeAll(); panel?.orderOut(nil); panel = nil; last = nil; load = nil }
-    private var size: CGSize { CGSize(width: (clock ? (seconds ? 92 : 72) : 0) + (battery && power.level != nil ? 72 : 0) + (cpu ? 72 : 0) + 16, height: 34) }
+    private var size: CGSize {
+        let k = fontSize / 12
+        let clockWidth: CGFloat = (seconds ? 92 : 72) + (clockStyle == .twelve ? 18 : 0) + (showDate ? 62 : 0)
+        let w = (clock ? clockWidth : 0) + (battery && power.level != nil ? 72 : 0) + (cpu ? 72 : 0)
+        return CGSize(width: (w * k + 16).rounded(), height: (34 * max(1, k * 0.9)).rounded())
+    }
+    /// Shown widgets in the user's order; unknown or missing names fall back to the default order.
+    nonisolated static func arranged(_ order: [String]) -> [String] {
+        var seen = Set<String>()
+        return (order + defaultOrder).filter { defaultOrder.contains($0) && seen.insert($0).inserted }
+    }
+    func move(_ name: String, by d: Int) {
+        var o = Self.arranged(order)
+        guard let i = o.firstIndex(of: name), o.indices.contains(i + d) else { return }
+        o.swapAt(i, i + d); order = o
+    }
 
     private func tick() {
         if cpu, let n = CPULoad.read() { if let l = last { load = CPULoad.percent(l, n) ?? load }; last = n }
@@ -81,7 +139,8 @@ final class DockWidgetsFeature: Feature {
         guard let panel, let s = NSScreen.screens.first(where: { $0.frame.intersects(panel.frame) }) ?? NSScreen.screens.first else { return }
         let f = SnapMath.flip(s.frame, primaryHeight: Screens.primaryHeight)
         let covered = NSWorkspace.shared.frontmostApplication.map { WindowList.coversDisplay(pid: $0.processIdentifier, windows: WindowList.all(), displays: [f]) } ?? false
-        if covered || !(clock || cpu || battery) { panel.orderOut(nil) } else if !panel.isVisible { panel.orderFrontRegardless() }
+        panel.alphaValue = opacity
+        if (covered && !showInFullScreen) || !(clock || cpu || battery) { panel.orderOut(nil) } else if !panel.isVisible { panel.orderFrontRegardless() }
     }
     func place() {
         background({ DockAX.read()?.list }) { [weak self] dock in
@@ -89,7 +148,12 @@ final class DockWidgetsFeature: Feature {
             let d = dock.map(Screens.cocoa)
             guard let s = d.flatMap({ d in NSScreen.screens.first { $0.frame.contains(d.center) } }) ?? NSScreen.screens.first else { return }
             panel.setContentSize(size)
-            panel.setFrameOrigin(BarPlacement.besideDock(bar: size, dock: d, screen: s.frame, visible: s.visibleFrame))
+            if let corner = placement.corner {
+                let screen = NSScreen.screens.first ?? s
+                panel.setFrameOrigin(corner.origin(for: size, in: screen.visibleFrame, margin: 12))
+            } else {
+                panel.setFrameOrigin(BarPlacement.besideDock(bar: size, dock: d, screen: s.frame, visible: s.visibleFrame))
+            }
             updateVisibility()
         }
     }
@@ -100,31 +164,71 @@ struct DockWidgetBar: View {
     @ObservedObject var f: DockWidgetsFeature
     var body: some View {
         HStack(spacing: 12) {
-            if f.clock {
-                TimelineView(.periodic(from: .now, by: f.seconds ? 1 : 10)) { c in
-                    Text(c.date.formatted(date: .omitted, time: f.seconds ? .standard : .shortened)).fontWeight(.medium)
-                }
-            }
-            if f.battery, let l = f.power.level {
-                Label("\(l)%", systemImage: f.power.onBattery ? (l > 60 ? "battery.75percent" : l > 25 ? "battery.50percent" : "battery.25percent") : "battery.100percent.bolt")
-            }
-            if f.cpu { Label(f.load.map { "\(Int($0.rounded()))%" } ?? "–", systemImage: "cpu").accessibilityLabel("Processor load") }
+            ForEach(DockWidgetsFeature.arranged(f.order), id: \.self) { widget($0) }
         }
-        .font(.system(size: 12)).monospacedDigit().lineLimit(1).fixedSize()
+        .font(.system(size: f.fontSize)).monospacedDigit().lineLimit(1).fixedSize()
         .padding(.horizontal, 8).frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.regularMaterial, in: .rect(cornerRadius: 10)).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
+    }
+    @ViewBuilder private func widget(_ name: String) -> some View {
+        switch name {
+        case "clock" where f.clock:
+            TimelineView(.periodic(from: .now, by: f.seconds ? 1 : 10)) { c in
+                Text(f.clockStyle.string(c.date, seconds: f.seconds, date: f.showDate)).fontWeight(.medium)
+            }
+        case "battery" where f.battery:
+            if let l = f.power.level {
+                Label("\(l)%", systemImage: f.power.onBattery ? (l > 60 ? "battery.75percent" : l > 25 ? "battery.50percent" : "battery.25percent") : "battery.100percent.bolt")
+                    .foregroundStyle(f.batteryWarn > 0 && f.power.onBattery && Double(l) <= f.batteryWarn ? Color.red : Color.primary)
+            }
+        case "cpu" where f.cpu:
+            Label(f.load.map { "\(Int($0.rounded()))%" } ?? "–", systemImage: "cpu").accessibilityLabel("Processor load")
+                .foregroundStyle(f.cpuWarn > 0 && (f.load ?? 0) >= f.cpuWarn ? Color.red : Color.primary)
+        default: EmptyView()
+        }
     }
 }
 
 struct DockWidgetSettings: View {
     @ObservedObject var f: DockWidgetsFeature
+    private func title(_ n: String) -> String { ["clock": "Clock", "battery": "Battery", "cpu": "Processor load"][n] ?? n }
     var body: some View {
-        SettingsGroup("Show") {
-            SettingsRow("Clock") { Toggle("Clock", isOn: $f.clock).toggleStyle(.switch) }
-            if f.clock { SettingsRow("Seconds") { Toggle("Seconds", isOn: $f.seconds).toggleStyle(.switch) } }
-            SettingsRow("Battery") { Toggle("Battery", isOn: $f.battery).toggleStyle(.switch) }
-            SettingsRow("Processor load") { Toggle("Processor load", isOn: $f.cpu).toggleStyle(.switch) }
-        }.onChange(of: [f.clock, f.seconds, f.battery, f.cpu]) { f.place() }
+        VStack(alignment: .leading, spacing: 16) {
+            SettingsGroup("Show", footer: "Use the arrows to change the order.") {
+                let o = DockWidgetsFeature.arranged(f.order)
+                ForEach(Array(o.enumerated()), id: \.element) { i, n in
+                    HStack {
+                        Button { f.move(n, by: -1) } label: { Image(systemName: "arrow.up") }.buttonStyle(.plain).disabled(i == 0).accessibilityLabel("Move \(title(n)) up")
+                        Button { f.move(n, by: 1) } label: { Image(systemName: "arrow.down") }.buttonStyle(.plain).disabled(i == o.count - 1).accessibilityLabel("Move \(title(n)) down")
+                        switch n {
+                        case "clock": ToggleRow("Clock", isOn: $f.clock)
+                        case "battery": ToggleRow("Battery", isOn: $f.battery)
+                        default: ToggleRow("Processor load", isOn: $f.cpu)
+                        }
+                    }
+                }
+            }
+            if f.clock {
+                SettingsGroup("Clock") {
+                    ChoiceRow("Format", value: $f.clockStyle, options: ClockStyle.allCases, label: \.title)
+                    ToggleRow("Seconds", isOn: $f.seconds)
+                    ToggleRow("Day and date", isOn: $f.showDate)
+                }
+            }
+            SettingsGroup("Warnings", footer: "Turns the value red. 0 turns a warning off.") {
+                SliderRow("Processor above", value: $f.cpuWarn, in: 0...100) { $0 < 1 ? "Off" : "\(Int($0))%" }
+                SliderRow("Battery at or below", value: $f.batteryWarn, in: 0...50) { $0 < 1 ? "Off" : "\(Int($0))%" }
+            }
+            SettingsGroup("Appearance") {
+                ChoiceRow("Position", value: $f.placement, options: WidgetPlacement.allCases, label: \.title)
+                SliderRow("Text size", value: $f.fontSize, in: 9...20) { "\(Int($0)) pt" }
+                SliderRow("Opacity", value: $f.opacity, in: 0.3...1) { "\(Int($0 * 100))%" }
+                ToggleRow("Show over full-screen apps", isOn: $f.showInFullScreen)
+            }
+        }
+        .onChange(of: [f.clock, f.seconds, f.battery, f.cpu, f.showDate, f.showInFullScreen]) { f.place() }
+        .onChange(of: f.placement) { f.place() }.onChange(of: f.fontSize) { f.place() }.onChange(of: f.clockStyle) { f.place() }
+        .onChange(of: f.opacity) { f.place() }
     }
 }
 
@@ -137,6 +241,15 @@ final class QuickBarFeature: Feature {
     @Setting("quick-bar.edge") var edge = Edge.cursor
     @Setting("quick-bar.pinned") var alwaysVisible = false
     @Setting("quick-bar.size") var iconSize = 44.0
+    @Setting("quick-bar.display") var display = DisplayChoice.mouse
+    @Setting("quick-bar.labels") var showLabels = false
+    @Setting("quick-bar.magnify") var magnify = 1.12
+    @Setting("quick-bar.radius") var cornerRadius = 16.0
+    @Setting("quick-bar.margin") var edgeMargin = 6.0
+    @Setting("quick-bar.leaveCursor") var leaveDelayCursor = 0.4
+    @Setting("quick-bar.leaveEdge") var leaveDelayEdge = 2.0
+    @Setting("quick-bar.closeOnOpen") var closeOnOpen = true
+    @Setting("quick-bar.toasts") var toasts = true
     private var panel: FloatingPanel?, timer: Timer?, shownAt: TimeInterval = 0, observers = Observers()
 
     init() {
@@ -156,12 +269,13 @@ final class QuickBarFeature: Feature {
 
     func show() {
         hide()
-        guard let s = NSScreen.underMouse else { return }
+        guard let s = display.screen else { return }
         let vertical = edge == .left || edge == .right
-        let long = CGFloat(max(items.count, 1)) * (iconSize + 10) + 14, short = iconSize + 20
+        let wide = showLabels ? max(iconSize, 64) : iconSize, tall = iconSize + (showLabels ? 16 : 0)
+        let long = CGFloat(max(items.count, 1)) * ((vertical ? tall : wide) + 10) + 14, short = (vertical ? wide : tall) + 20
         let size = items.isEmpty ? CGSize(width: 240, height: 56) : vertical ? CGSize(width: short, height: min(long, s.visibleFrame.height)) : CGSize(width: min(long, s.visibleFrame.width), height: short)
         let p = FloatingPanel.clickable(size: size, level: .floating) { QuickBarView(f: self, vertical: vertical) }
-        p.setFrameOrigin(BarPlacement.edge(edge, bar: size, visible: s.visibleFrame, cursor: NSEvent.mouseLocation))
+        p.setFrameOrigin(BarPlacement.edge(edge, bar: size, visible: s.visibleFrame, cursor: NSEvent.mouseLocation, margin: edgeMargin))
         p.orderFrontRegardless(); panel = p
         shownAt = ProcessInfo.processInfo.systemUptime
         if !alwaysVisible || edge == .cursor { timer = every(0.15) { [weak self] in self?.hideWhenLeft() } }
@@ -169,13 +283,13 @@ final class QuickBarFeature: Feature {
     private func hideWhenLeft() {
         guard let panel else { return }
         let p = NSEvent.mouseLocation, t = ProcessInfo.processInfo.systemUptime, inside = panel.frame.insetBy(dx: -30, dy: -30).contains(p)
-        if inside { shownAt = t } else if t - shownAt > (edge == .cursor ? 0.4 : 2) { hide() }
+        if inside { shownAt = t } else if t - shownAt > (edge == .cursor ? leaveDelayCursor : leaveDelayEdge) { hide() }
     }
     private func hide() { timer?.invalidate(); timer = nil; panel?.orderOut(nil); panel = nil }
     func open(_ path: String) {
-        if !alwaysVisible || edge == .cursor { hide() }
+        if closeOnOpen, !alwaysVisible || edge == .cursor { hide() }
         guard !Settings.isTesting else { return }
-        if !NSWorkspace.shared.open(URL(fileURLWithPath: path)) { Toast.show("Could not open \((path as NSString).lastPathComponent)", icon: "exclamationmark.triangle") }
+        if !NSWorkspace.shared.open(URL(fileURLWithPath: path)) { Notify.toast(toasts, "Could not open \((path as NSString).lastPathComponent)", icon: "exclamationmark.triangle") }
     }
     func add() {
         let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = true; p.allowsMultipleSelection = true; p.directoryURL = URL(fileURLWithPath: "/Applications"); p.prompt = "Add"
@@ -201,13 +315,16 @@ struct QuickBarView: View {
             ForEach(f.items, id: \.self) { path in
                 let name = FileManager.default.displayName(atPath: path)
                 Button { f.open(path) } label: {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: path)).resizable().frame(width: f.iconSize, height: f.iconSize).scaleEffect(hovered == path ? 1.12 : 1)
+                    VStack(spacing: 2) {
+                        Image(nsImage: NSWorkspace.shared.icon(forFile: path)).resizable().frame(width: f.iconSize, height: f.iconSize).scaleEffect(hovered == path ? f.magnify : 1)
+                        if f.showLabels { Text(name).font(.caption2).lineLimit(1).truncationMode(.middle).frame(width: max(f.iconSize, 64)) }
+                    }
                 }.buttonStyle(.plain).onHover { hovered = $0 ? path : nil }.help(name).accessibilityLabel(name)
             }
         }
         .animation(.easeOut(duration: 0.12), value: hovered)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.regularMaterial, in: .rect(cornerRadius: 16)).overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.separator))
+        .background(.regularMaterial, in: .rect(cornerRadius: f.cornerRadius)).overlay(RoundedRectangle(cornerRadius: f.cornerRadius).strokeBorder(.separator))
     }
 }
 
@@ -230,8 +347,21 @@ struct QuickBarSettings: View {
             SettingsGroup("Position") {
                 SettingsRow("Appears") { Picker("Appears", selection: $f.edge) { ForEach(QuickBarFeature.Edge.allCases, id: \.self) { Text($0.title).tag($0) } }.fixedSize() }
                 if f.edge != .cursor { SettingsRow("Always visible") { Toggle("Always visible", isOn: $f.alwaysVisible).toggleStyle(.switch) } }
-                SliderRow("Icon size", value: $f.iconSize, in: 24...80) { "\(Int($0)) pt" }
+                ChoiceRow("Display", value: $f.display, options: DisplayChoice.allCases, label: \.title)
+                if f.edge != .cursor { SliderRow("Distance from the edge", value: $f.edgeMargin, in: 0...60) { "\(Int($0)) pt" } }
             }.onChange(of: f.edge) { f.refresh() }.onChange(of: f.alwaysVisible) { f.refresh() }
+            SettingsGroup("Appearance") {
+                SliderRow("Icon size", value: $f.iconSize, in: 24...80) { "\(Int($0)) pt" }
+                SliderRow("Grow on hover", value: $f.magnify, in: 1...1.5) { $0 < 1.01 ? "Off" : "\(Int(($0 - 1) * 100 + 0.5))%" }
+                ToggleRow("Names under icons", isOn: $f.showLabels)
+                SliderRow("Corner radius", value: $f.cornerRadius, in: 0...30) { "\(Int($0)) pt" }
+            }.onChange(of: f.showLabels) { f.refresh() }.onChange(of: f.iconSize) { f.refresh() }
+            SettingsGroup("Behaviour") {
+                SliderRow("Hide after leaving (pointer)", value: $f.leaveDelayCursor, in: 0.1...3) { String(format: "%.1f s", $0) }
+                SliderRow("Hide after leaving (edge)", value: $f.leaveDelayEdge, in: 0.2...10) { String(format: "%.1f s", $0) }
+                ToggleRow("Close after opening something", isOn: $f.closeOnOpen)
+                ToggleRow("Show messages", isOn: $f.toasts)
+            }
         }
     }
 }

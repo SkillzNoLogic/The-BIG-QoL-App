@@ -13,10 +13,10 @@ struct SwitcherModel: Equatable {
     var sticky: Bool
     var columns = 4
 
-    init(items: [WindowItem], sticky: Bool = false, backwards: Bool = false, frontID: CGWindowID? = nil) {
+    init(items: [WindowItem], sticky: Bool = false, backwards: Bool = false, frontID: CGWindowID? = nil, startOnCurrent: Bool = false) {
         self.items = items; self.sticky = sticky
         // The current window is first in the list, so start on the next one.
-        let onFront = frontID == nil || items.first?.id == frontID
+        let onFront = !startOnCurrent && (frontID == nil || items.first?.id == frontID)
         selectedID = backwards ? items.last?.id : (onFront && items.count > 1 ? items[1].id : items.first?.id)
     }
 
@@ -83,5 +83,35 @@ struct SwitcherModel: Equatable {
     }
     mutating func toggleMinimized(_ id: CGWindowID) {
         if let i = items.firstIndex(where: { $0.id == id }) { items[i].minimized.toggle() }
+    }
+}
+
+/// Order of the switcher's windows.
+enum SwitcherOrder: String, CaseIterable, Codable, Identifiable {
+    case recent, groupedByApp, appName, title
+    var id: String { rawValue }
+    var title: String {
+        switch self { case .recent: "Most recently used"; case .groupedByApp: "Grouped by app"; case .appName: "App name"; case .title: "Window title" }
+    }
+    /// `items` arrive front to back. Stable: equal keys keep that order.
+    func apply(_ items: [WindowItem]) -> [WindowItem] {
+        switch self {
+        case .recent: return items
+        case .groupedByApp:
+            var rank: [pid_t: Int] = [:]
+            for i in items where rank[i.pid] == nil { rank[i.pid] = rank.count }
+            return items.enumerated().sorted { (rank[$0.element.pid]!, $0.offset) < (rank[$1.element.pid]!, $1.offset) }.map(\.element)
+        case .appName:
+            return items.enumerated().sorted { a, b in
+                let c = a.element.app.localizedStandardCompare(b.element.app)
+                return c == .orderedSame ? a.offset < b.offset : c == .orderedAscending
+            }.map(\.element)
+        case .title:
+            func t(_ i: WindowItem) -> String { i.title.isEmpty ? i.app : i.title }
+            return items.enumerated().sorted { a, b in
+                let c = t(a.element).localizedStandardCompare(t(b.element))
+                return c == .orderedSame ? a.offset < b.offset : c == .orderedAscending
+            }.map(\.element)
+        }
     }
 }

@@ -105,7 +105,9 @@ struct SystemPrefStore: PrefStore {
 /// Changes system preferences and remembers what was there before, across launches.
 final class PrefRecorder {
     private struct Original: Codable { var key: PrefKey; var plist: Data? }
-    private let storageKey: String, store: PrefStore
+    /// Where the values from before the first change are kept: internal state, kept by "Reset to defaults".
+    let storageKey: String
+    private let store: PrefStore
     private var originals: [Original]
     init(_ storageKey: String, store: PrefStore = SystemPrefStore()) {
         self.storageKey = storageKey; self.store = store

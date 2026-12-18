@@ -22,6 +22,17 @@ enum ShotMath {
         let x = snap(r.minX - screen.minX), y = snap(screen.maxY - r.maxY)
         return CGRect(x: x, y: y, width: snap(r.maxX - screen.minX) - x, height: snap(screen.maxY - r.minY) - y)
     }
+    /// The picture at one pixel per point, as on a non-Retina display. Unchanged when it already is.
+    static func atOneX(_ s: Shot) -> Shot {
+        guard s.scale > 1 else { return s }
+        let w = max(1, Int((CGFloat(s.image.width) / s.scale).rounded())), h = max(1, Int((CGFloat(s.image.height) / s.scale).rounded()))
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: s.image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return s }
+        ctx.interpolationQuality = .high
+        ctx.draw(s.image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let i = ctx.makeImage() else { return s }
+        return Shot(image: i, scale: 1, date: s.date)
+    }
 }
 
 @MainActor enum Shooter {
@@ -64,11 +75,11 @@ enum ImageFile {
         case png, jpg, heic
         var type: UTType { switch self { case .png: .png; case .jpg: .jpeg; case .heic: .heic } }
     }
-    static func data(_ s: Shot, _ f: Format) -> Data? {
+    static func data(_ s: Shot, _ f: Format, quality: Double = 0.9) -> Data? {
         let d = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(d, f.type.identifier as CFString, 1, nil) else { return nil }
         // The resolution makes Retina pictures open at their real size.
-        let p: [CFString: Any] = [kCGImagePropertyDPIWidth: 72 * s.scale, kCGImagePropertyDPIHeight: 72 * s.scale, kCGImageDestinationLossyCompressionQuality: 0.9]
+        let p: [CFString: Any] = [kCGImagePropertyDPIWidth: 72 * s.scale, kCGImagePropertyDPIHeight: 72 * s.scale, kCGImageDestinationLossyCompressionQuality: min(max(quality, 0.1), 1)]
         CGImageDestinationAddImage(dest, s.image, p as CFDictionary)
         return CGImageDestinationFinalize(dest) ? d as Data : nil
     }
@@ -77,8 +88,8 @@ enum ImageFile {
         let p = prefix.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
         return (p.isEmpty ? "Screenshot" : p) + " " + f.string(from: date)
     }
-    static func write(_ s: Shot, _ f: Format, to folder: URL, prefix: String = "Screenshot") throws -> URL {
-        guard let d = data(s, f) else { throw FeatureError("The picture could not be encoded.") }
+    static func write(_ s: Shot, _ f: Format, to folder: URL, prefix: String = "Screenshot", quality: Double = 0.9) throws -> URL {
+        guard let d = data(s, f, quality: quality) else { throw FeatureError("The picture could not be encoded.") }
         let u = FinderFiles.uniqueURL(in: folder, base: name(prefix, s.date), ext: f.rawValue) { FileManager.default.fileExists(atPath: $0.path) }
         try d.write(to: u, options: .withoutOverwriting); return u
     }

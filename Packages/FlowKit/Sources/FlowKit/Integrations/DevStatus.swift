@@ -31,28 +31,53 @@ struct XcodeBuild: Identifiable, Equatable, Sendable {
     }
 }
 @MainActor final class XcodeBuildsFeature: Feature {
+    /// Where the build logs are: kept when the options are reset.
+    override var keysKeptOnReset: Set<String> { ["xcode-builds.folder"] }
     @Setting("xcode-builds.notify") var notify = true
     @Setting("xcode-builds.folder") var folder = ""
+    @Setting("xcode-builds.onlyFailures") var onlyFailures = false
+    @Setting("xcode-builds.minDuration") var minDuration = 0.0
+    @Setting("xcode-builds.failureSound") var failureSound = ""
+    @Setting("xcode-builds.interval") var interval = 10.0
+    @Setting("xcode-builds.widgetCount") var widgetCount = 4
+    /// Whether a finished build is worth a message under the user's rules.
+    static func announces(_ b: XcodeBuild, onlyFailures: Bool, minDuration: Double) -> Bool { (!onlyFailures || b.status == .failed) && b.duration >= minDuration }
     @Published private(set) var builds: [XcodeBuild] = []
     private var task: Task<Void, Never>?, first = true, stamp = ""
     init() { super.init(FeatureInfo(id: "xcode-builds", title: "Xcode Builds", summary: "Shows the result, duration and error count of your latest Xcode builds from the logs on this Mac.", icon: "hammer", category: .integrations, keywords: ["ci", "build", "developer"], limitations: "Builds appear when they finish; Xcode does not publish progress. Builds with a custom -derivedDataPath are not seen.")) }
     var root: URL { URL(fileURLWithPath: folder.isEmpty ? NSHomeDirectory() + "/Library/Developer/Xcode/DerivedData" : folder) }
-    override func start() throws { first = true; stamp = ""; if !Settings.isTesting { task = poll(every: 10) { [weak self] in await self?.refresh() } } }
+    override func start() throws { first = true; stamp = ""; if !Settings.isTesting { task = poll(every: interval.clamped(to: 3...300)) { [weak self] in await self?.refresh() } } }
     override func stop() { task?.cancel(); task = nil; builds = [] }
     func refresh() async {
         let r = root, old = stamp
         let (s, b) = await Task.detached(priority: .utility) { () -> (String, [XcodeBuild]?) in let s = XcodeBuild.stamp(r); return (s, s == old ? nil : XcodeBuild.scan(r)) }.value
         guard let b, !Task.isCancelled else { return }; stamp = s
         guard b != builds else { return }
-        if !first, notify, let n = b.first, n.id != builds.first?.id { Toast.show("\(n.scheme): \(n.status.rawValue)\(n.errors > 0 ? ", \(n.errors) errors" : "") in \(Dates.duration(n.duration))", icon: n.status == .failed ? "xmark.octagon" : "hammer") }
+        if !first, let n = b.first, n.id != builds.first?.id, n.status == .failed, !failureSound.isEmpty { NSSound(named: failureSound)?.play() }
+        if !first, notify, let n = b.first, n.id != builds.first?.id, Self.announces(n, onlyFailures: onlyFailures, minDuration: minDuration) { Toast.show("\(n.scheme): \(n.status.rawValue)\(n.errors > 0 ? ", \(n.errors) errors" : "") in \(Dates.duration(n.duration))", icon: n.status == .failed ? "xmark.octagon" : "hammer") }
         first = false; builds = b
     }
-    override var notchWidgets: [NotchWidget] { [NotchWidget(id: "xcode-builds.recent", title: "Builds", icon: "hammer", size: .medium) { BuildsView(f: self, limit: 4) }] }
+    override var notchWidgets: [NotchWidget] { [NotchWidget(id: "xcode-builds.recent", title: "Builds", icon: "hammer", size: .medium) { BuildsView(f: self, limit: self.widgetCount.clamped(to: 1...4)) }] }
     override var commands: [QoLCommand] { [QoLCommand(id: "xcode-builds.last", title: "Show Last Xcode Build", icon: "hammer") { [weak self] in if let b = self?.builds.first { Toast.show("\(b.scheme): \(b.status.rawValue), \(b.errors) errors, \(Dates.ago(b.end))", icon: "hammer") } else { Toast.show("No builds found", icon: "hammer") } }] }
     override var settingsView: AnyView? { AnyView(VStack(alignment: .leading, spacing: 18) { XcodeSettings(f: self); SettingsGroup("Recent") { BuildsView(f: self, limit: 12).frame(minHeight: 60) } }) }
 }
 struct XcodeSettings: View { @ObservedObject var f: XcodeBuildsFeature
-    var body: some View { SettingsGroup { Toggle("Show a message when a build finishes", isOn: $f.notify); SettingsRow("Derived data", detail: f.root.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { HStack { Button("Choose…") { if let u = pickFiles(folders: true, multiple: false).first { f.folder = u.path } }; if !f.folder.isEmpty { Button("Reset") { f.folder = "" } } } } } } }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Messages") {
+                Toggle("Show a message when a build finishes", isOn: $f.notify)
+                Toggle("Only for failed builds", isOn: $f.onlyFailures).disabled(!f.notify)
+                SliderRow("Only for builds longer than", value: $f.minDuration, in: 0...600) { $0 < 1 ? "Any" : Dates.duration($0) }.disabled(!f.notify)
+                SettingsRow("Sound when a build fails") { Picker("", selection: $f.failureSound) { Text("None").tag(""); ForEach(["Basso", "Funk", "Sosumi", "Bottle"], id: \.self) { Text($0).tag($0) } }.frame(width: 120).onChange(of: f.failureSound) { if !f.failureSound.isEmpty { NSSound(named: f.failureSound)?.play() } } }
+            }
+            SettingsGroup("Logs") {
+                SettingsRow("Derived data", detail: f.root.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { HStack { Button("Choose…") { if let u = pickFiles(folders: true, multiple: false).first { f.folder = u.path } }; if !f.folder.isEmpty { Button("Reset") { f.folder = "" } } } }
+                SettingsRow("Check every", detail: "Applies the next time the feature starts.") { Picker("", selection: $f.interval) { ForEach([5.0, 10, 30, 60], id: \.self) { Text("\(Int($0)) s") } }.frame(width: 90) }
+                SettingsRow("Builds in the notch") { Stepper("\(f.widgetCount)", value: $f.widgetCount, in: 1...4) }
+            }
+        }
+    }
+}
 struct BuildsView: View {
     @ObservedObject var f: XcodeBuildsFeature; let limit: Int
     var body: some View {
@@ -102,9 +127,21 @@ enum GitHubAPI {
     static func validRepo(_ s: String) -> Bool { s.wholeMatch(of: /[A-Za-z0-9-]+\/[A-Za-z0-9._-]+/) != nil }
 }
 @MainActor final class GitHubFeature: Feature {
+    /// The user's repositories: kept when the options are reset.
+    override var keysKeptOnReset: Set<String> { ["github.repos"] }
     static let key = "github.token"
     @Setting("github.repos") var repos: [String] = []
     @Setting("github.interval") var interval = 5.0
+    @Setting("github.showMine") var showMine = true
+    @Setting("github.showReviews") var showReviews = true
+    @Setting("github.showDrafts") var showDrafts = true
+    @Setting("github.runsPerRepo") var runsPerRepo = 5
+    @Setting("github.notifyReviews") var notifyReviews = false
+    private var seenReviews: Set<String>?
+    /// Pull requests the user wants to see.
+    var shownPRs: [GitHubAPI.PR] { prs.filter { ($0.mine ? showMine : showReviews) && (showDrafts || !$0.draft) } }
+    /// Review requests not seen before; nothing on the first load.
+    static func newReviews(_ prs: [GitHubAPI.PR], seen: Set<String>?) -> [GitHubAPI.PR] { guard let seen else { return [] }; return prs.filter { !$0.mine && !seen.contains($0.id) } }
     @Published private(set) var prs: [GitHubAPI.PR] = []
     @Published private(set) var notes: [GitHubAPI.Note] = []
     @Published private(set) var runs: [GitHubAPI.Run] = []
@@ -114,14 +151,16 @@ enum GitHubAPI {
     private var task: Task<Void, Never>?
     init() { super.init(FeatureInfo(id: "github", title: "GitHub", summary: "Your pull requests with their checks, review requests, notifications and workflow runs. Contacts api.github.com.", icon: "arrow.triangle.pull", category: .integrations, keywords: ["pull request", "ci", "actions"], limitations: "Needs a personal access token. GitHub offers notifications only to classic tokens with the notifications scope; fine-grained tokens show everything else.")) }
     override func start() throws { if !Settings.isTesting { task = Task { [weak self] in while !Task.isCancelled, let self { await self.refresh(); try? await Task.sleep(for: .seconds(max(1, self.interval) * 60)) } } } }
-    override func stop() { task?.cancel(); task = nil; prs = []; notes = []; runs = []; loaded = false }
+    override func stop() { task?.cancel(); task = nil; prs = []; notes = []; runs = []; loaded = false; seenReviews = nil }
     func refresh() async {
         guard let t = Keychain.get(Self.key) else { error = "Add an access token in settings"; return }
         let h = GitHubAPI.headers(t)
-        do { prs = try GitHubAPI.prs(await API.value(URL(string: "https://api.github.com/graphql")!, method: "POST", headers: h, json: ["query": .string(GitHubAPI.query)])); error = nil } catch { if !(error is CancellationError) { self.error = error.localizedDescription } }
+        do { prs = try GitHubAPI.prs(await API.value(URL(string: "https://api.github.com/graphql")!, method: "POST", headers: h, json: ["query": .string(GitHubAPI.query)])); error = nil
+            if notifyReviews { for p in Self.newReviews(prs, seen: seenReviews) { Toast.show("Review requested: \(p.title)", icon: "arrow.triangle.pull") } }
+            seenReviews = Set(prs.filter { !$0.mine }.map(\.id)) } catch { if !(error is CancellationError) { self.error = error.localizedDescription } }
         do { notes = GitHubAPI.notes(try await API.value(URL(string: "https://api.github.com/notifications?per_page=30")!, headers: h)); noteProblem = nil } catch { notes = []; noteProblem = "Notifications need a classic token with the notifications scope" }
         var all: [GitHubAPI.Run] = []
-        for r in repos where GitHubAPI.validRepo(r) { if let v = try? await API.value(URL(string: "https://api.github.com/repos/\(r)/actions/runs?per_page=5")!, headers: h) { all += GitHubAPI.runs(v, repo: r) } }
+        for r in repos where GitHubAPI.validRepo(r) { if let v = try? await API.value(URL(string: "https://api.github.com/repos/\(r)/actions/runs?per_page=\(runsPerRepo.clamped(to: 1...20))")!, headers: h) { all += GitHubAPI.runs(v, repo: r) } }
         if !Task.isCancelled { runs = all.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }; loaded = true }
     }
     override var notchWidgets: [NotchWidget] { [NotchWidget(id: "github.overview", title: "GitHub", icon: "arrow.triangle.pull", size: .page) { GitHubView(f: self) }] }
@@ -140,7 +179,7 @@ struct GitHubView: View {
         VStack(alignment: .leading, spacing: 4) {
             if let e = f.error { ErrorLine(e) }
             HStack(alignment: .top, spacing: 12) {
-                column("Pull requests", f.prs.map { p in (p.id, AnyView(StatusDot(s: p.checks)), "\(p.mine ? "" : "Review: ")\(p.title)", "\(p.repo) #\(p.number)\(p.draft ? " draft" : "")", p.url) }, f.error != nil ? "Not available" : f.loaded ? "No open pull requests" : "Loading…")
+                column("Pull requests", f.shownPRs.map { p in (p.id, AnyView(StatusDot(s: p.checks)), "\(p.mine ? "" : "Review: ")\(p.title)", "\(p.repo) #\(p.number)\(p.draft ? " draft" : "")", p.url) }, f.error != nil ? "Not available" : f.loaded ? "No open pull requests" : "Loading…")
                 column("Notifications", f.notes.map { n in (n.id, AnyView(Image(systemName: "bell")), n.title, "\(n.repo) · \(n.reason)", n.url) }, f.noteProblem ?? (f.error != nil ? "Not available" : f.loaded ? "All read" : "Loading…"))
                 if !f.repos.isEmpty { column("Workflows", f.runs.map { r in (r.id, AnyView(StatusDot(s: r.status)), r.name, r.repo, r.url) }, "No runs") }
             }
@@ -162,7 +201,14 @@ struct GitHubSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             SettingsGroup("Account") { KeyField(title: "Access token", key: GitHubFeature.key, detail: "Scopes: repo (or public_repo) and notifications") { Task { await f.refresh() } }; SliderRow("Refresh", value: $f.interval, in: 1...60) { "\(Int($0)) min" }; if let e = f.error { ErrorLine(e) } }
+            SettingsGroup("Pull requests") {
+                Toggle("Show my pull requests", isOn: $f.showMine)
+                Toggle("Show review requests", isOn: $f.showReviews)
+                Toggle("Show drafts", isOn: $f.showDrafts)
+                Toggle("Show a message for each new review request", isOn: $f.notifyReviews)
+            }
             SettingsGroup("Workflow runs", footer: "Repositories as owner/name.") {
+                SettingsRow("Runs per repository") { Stepper("\(f.runsPerRepo)", value: $f.runsPerRepo, in: 1...20) }
                 ForEach(f.repos, id: \.self) { r in SettingsRow(r) { Button("Remove") { f.repos.removeAll { $0 == r } } } }
                 HStack { TextField("owner/name", text: $repo).textFieldStyle(.roundedBorder); Button("Add") { f.repos.append(repo); repo = ""; Task { await f.refresh() } }.disabled(!GitHubAPI.validRepo(repo) || f.repos.contains(repo)) }
             }
@@ -174,6 +220,7 @@ struct GitHubSettings: View {
 
 enum LinearAPI {
     static let url = URL(string: "https://api.linear.app/graphql")!
+    static func query(first n: Int) -> String { query.replacingOccurrences(of: "assignedIssues(first: 50,", with: "assignedIssues(first: \(min(max(n, 1), 250)),") }
     static let query = """
     query { viewer { assignedIssues(first: 50, orderBy: updatedAt, filter: { state: { type: { nin: ["completed", "canceled"] } } }) { nodes { id identifier title url priorityLabel state { name } } } } notifications(first: 30) { nodes { id type readAt createdAt ... on IssueNotification { issue { identifier title url } } } } teams(first: 50) { nodes { id name key states { nodes { id type position } } } } }
     """
@@ -191,8 +238,14 @@ enum LinearAPI {
     static func complete(_ id: String, state: String) -> JSONValue { ["query": "mutation($id: String!, $state: String!) { issueUpdate(id: $id, input: { stateId: $state }) { success } }", "variables": ["id": .string(id), "state": .string(state)]] }
 }
 @MainActor final class LinearFeature: Feature {
+    /// Account connection: kept when the options are reset.
+    override var keysKeptOnReset: Set<String> { ["linear.team"] }
     static let key = "linear.key"
     @Setting("linear.team") var team = ""
+    @Setting("linear.interval") var interval = 300.0
+    @Setting("linear.showNotifications") var showNotifications = true
+    @Setting("linear.maxIssues") var maxIssues = 50
+    @Setting("linear.defaultPriority") var defaultPriority = ""
     @Published private(set) var issues: [TaskRow] = []
     @Published private(set) var unread: [TaskRow] = []
     @Published private(set) var teams: [LinearAPI.Team] = []
@@ -200,14 +253,15 @@ enum LinearAPI {
     @Published private(set) var error: String?
     private var task: Task<Void, Never>?
     init() { super.init(FeatureInfo(id: "linear", title: "Linear", summary: "Your assigned issues and unread notifications; adds and completes issues. Contacts api.linear.app.", icon: "line.3.horizontal.decrease.circle", category: .integrations, keywords: ["issues", "tasks"], limitations: "Needs a personal API key from Linear → Settings → Security & access.")) }
-    override func start() throws { if !Settings.isTesting { task = poll(every: 300) { [weak self] in await self?.refresh() } } }
+    override func start() throws { if !Settings.isTesting { task = poll(every: interval.clamped(to: 60...3600)) { [weak self] in await self?.refresh() } } }
     override func stop() { task?.cancel(); task = nil; issues = []; unread = []; loaded = false }
     private func call(_ j: JSONValue) async throws -> JSONValue {
         guard let k = Keychain.get(Self.key) else { throw FeatureError("Add an API key in settings") }
         let v = try await API.value(LinearAPI.url, method: "POST", headers: ["Authorization": k], json: j); try LinearAPI.check(v); return v
     }
-    func refresh() async { do { let v = try await call(["query": .string(LinearAPI.query)]); issues = LinearAPI.issues(v); unread = LinearAPI.unread(v); teams = LinearAPI.teams(v); if !teams.contains(where: { $0.id == team }) { team = teams.first?.id ?? "" }; error = nil; loaded = true } catch { if !(error is CancellationError) { self.error = error.localizedDescription } } }
-    func add(_ s: String) { let t = team; guard !t.isEmpty else { error = "Choose a team in settings"; return }; Task { do { _ = try await call(LinearAPI.create(QuickTask(s), team: t)); Toast.show("Added to Linear"); await refresh() } catch { self.error = error.localizedDescription } } }
+    func refresh() async { do { let v = try await call(["query": .string(LinearAPI.query(first: maxIssues))]); issues = LinearAPI.issues(v); unread = LinearAPI.unread(v); teams = LinearAPI.teams(v); if !teams.contains(where: { $0.id == team }) { team = teams.first?.id ?? "" }; error = nil; loaded = true } catch { if !(error is CancellationError) { self.error = error.localizedDescription } } }
+    func add(_ s: String) { let t = team; guard !t.isEmpty else { error = "Choose a team in settings"; return }; var q = QuickTask(s); if q.priority == nil, !defaultPriority.isEmpty { q.priority = defaultPriority }; let item = q
+        Task { do { _ = try await call(LinearAPI.create(item, team: t)); Toast.show("Added to Linear"); await refresh() } catch { self.error = error.localizedDescription } } }
     func complete(_ r: TaskRow) {
         let key = r.detail.split(separator: "-").first.map(String.init)
         guard let s = teams.first(where: { $0.key == key })?.done else { error = "This team has no completed state"; return }
@@ -217,8 +271,19 @@ enum LinearAPI {
     override var notchWidgets: [NotchWidget] { [NotchWidget(id: "linear.issues", title: "Linear", icon: "line.3.horizontal.decrease.circle", size: .medium) { LinearWidget(f: self) }] }
     override var settingsView: AnyView? { AnyView(LinearSettings(f: self)) }
 }
-struct LinearWidget: View { @ObservedObject var f: LinearFeature; var body: some View { TaskList(rows: f.unread.map { TaskRow(id: "n" + $0.id, title: "● " + $0.title, detail: $0.detail, url: $0.url) } + f.issues, error: f.error, empty: "No open issues", loaded: f.loaded, complete: { if !$0.id.hasPrefix("n") || f.issues.contains($0) { f.complete($0) } else if let u = $0.url { NSWorkspace.shared.open(u) } }, add: f.add) } }
+struct LinearWidget: View { @ObservedObject var f: LinearFeature; var body: some View { TaskList(rows: (f.showNotifications ? f.unread : []).map { TaskRow(id: "n" + $0.id, title: "● " + $0.title, detail: $0.detail, url: $0.url) } + f.issues, error: f.error, empty: "No open issues", loaded: f.loaded, complete: { if !$0.id.hasPrefix("n") || f.issues.contains($0) { f.complete($0) } else if let u = $0.url { NSWorkspace.shared.open(u) } }, add: f.add) } }
 struct LinearSettings: View { @ObservedObject var f: LinearFeature
-    var body: some View { SettingsGroup("Account") { KeyField(title: "API key", key: LinearFeature.key) { Task { await f.refresh() } }
-        if !f.teams.isEmpty { SettingsRow("New issues go to") { Picker("Team", selection: $f.team) { ForEach(f.teams) { Text($0.name).tag($0.id) } }.frame(width: 180) } }
-        if let e = f.error { ErrorLine(e) } } } }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Account") { KeyField(title: "API key", key: LinearFeature.key) { Task { await f.refresh() } }
+                if !f.teams.isEmpty { SettingsRow("New issues go to") { Picker("Team", selection: $f.team) { ForEach(f.teams) { Text($0.name).tag($0.id) } }.frame(width: 180) } }
+                if let e = f.error { ErrorLine(e) } }
+            SettingsGroup("Issues", footer: "Type !high or similar in a new issue to choose its priority yourself.") {
+                SettingsRow("Priority of new issues") { Picker("", selection: $f.defaultPriority) { Text("None").tag(""); ForEach(["low", "medium", "high", "urgent"], id: \.self) { Text($0.capitalized).tag($0) } }.frame(width: 120) }
+                SettingsRow("Assigned issues listed") { Stepper("\(f.maxIssues)", value: $f.maxIssues, in: 10...250, step: 10) }
+                Toggle("Show unread notifications", isOn: $f.showNotifications)
+                SettingsRow("Check every", detail: "Applies the next time the feature starts.") { Picker("", selection: $f.interval) { Text("1 minute").tag(60.0); Text("5 minutes").tag(300.0); Text("15 minutes").tag(900.0); Text("1 hour").tag(3600.0) }.frame(width: 120) }
+            }
+        }
+    }
+}

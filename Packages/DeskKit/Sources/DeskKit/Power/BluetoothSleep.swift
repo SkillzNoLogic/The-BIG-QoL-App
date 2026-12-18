@@ -48,6 +48,12 @@ enum BluetoothPower {
 
 final class BluetoothSleepFeature: Feature {
     private nonisolated static let storageKey = "bluetooth-sleep.flow"
+    /// Internal state, not options: survives "Reset to defaults".
+    override var keysKeptOnReset: Set<String> { [Self.storageKey] }
+    @Setting("bluetooth-sleep.wakeDelay") var wakeDelay = 1.0
+    @Setting("bluetooth-sleep.onlyOnBattery") var onlyOnBattery = false
+    @Setting("bluetooth-sleep.displaySleep") var displaySleep = false
+    @Setting("bluetooth-sleep.toasts") var toasts = false
     @Published private(set) var lastEvent: String?
     @Published private(set) var bluetoothOn: Bool?
     private var observers = Observers()
@@ -69,7 +75,11 @@ final class BluetoothSleepFeature: Feature {
             throw FeatureError("This version of macOS no longer offers the Bluetooth power switch this feature uses.")
         }
         observers.workspace(NSWorkspace.willSleepNotification) { [weak self] _ in self?.willSleep() }
-        observers.workspace(NSWorkspace.didWakeNotification) { [weak self] _ in self?.didWake(delay: 1) }
+        observers.workspace(NSWorkspace.didWakeNotification) { [weak self] _ in self?.didWake(delay: self?.wakeDelay ?? 1) }
+        if displaySleep {
+            observers.workspace(NSWorkspace.screensDidSleepNotification) { [weak self] _ in self?.willSleep() }
+            observers.workspace(NSWorkspace.screensDidWakeNotification) { [weak self] _ in self?.didWake(delay: self?.wakeDelay ?? 1) }
+        }
         didWake(delay: 0) // left off by a previous run that never saw the wake
     }
     override func stop() {
@@ -80,6 +90,7 @@ final class BluetoothSleepFeature: Feature {
 
     private func willSleep() {
         // Sleep waits for nothing: decide and switch in one go on our own queue.
+        if onlyOnBattery, !PowerInfo.current().onBattery { return }
         queue.async { [weak self] in
             guard let self else { return }
             guard flow.willSleep(isOn: BluetoothPower.isOn()) else { return }
@@ -90,7 +101,7 @@ final class BluetoothSleepFeature: Feature {
     }
     /// The controller needs a moment after waking before it accepts commands.
     private func didWake(delay: TimeInterval) {
-        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+        queue.asyncAfter(deadline: .now() + max(0, delay)) { [weak self] in
             guard let self else { return }
             guard flow.restore(isOn: BluetoothPower.isOn()) else { Settings.save(flow, Self.storageKey); return }
             var ok = BluetoothPower.set(true)
@@ -106,6 +117,7 @@ final class BluetoothSleepFeature: Feature {
             MainActor.assumeIsolated {
                 self?.lastEvent = "\(text) at \(Date().formatted(date: .omitted, time: .shortened))"; self?.bluetoothOn = on
                 if error { Toast.show(text, icon: "exclamationmark.triangle") }
+                else if self?.toasts == true { Toast.show(text, icon: "antenna.radiowaves.left.and.right") }
             }
         }
     }
@@ -116,9 +128,17 @@ final class BluetoothSleepFeature: Feature {
 struct BluetoothSleepSettings: View {
     @ObservedObject var f: BluetoothSleepFeature
     var body: some View {
-        SettingsGroup(footer: "Bluetooth is only turned back on if this feature turned it off. Bluetooth keyboards and mice cannot wake the Mac while it sleeps.") {
-            SettingsRow("Bluetooth now") { Text(f.bluetoothOn.map { $0 ? "On" : "Off" } ?? "Unknown").foregroundStyle(.secondary) }
-            SettingsRow("Last sleep or wake") { Text(f.lastEvent ?? "Nothing yet").foregroundStyle(.secondary) }
+        VStack(alignment: .leading, spacing: 16) {
+            SettingsGroup(footer: "Bluetooth is only turned back on if this feature turned it off. Bluetooth keyboards and mice cannot wake the Mac while it sleeps.") {
+                SettingsRow("Bluetooth now") { Text(f.bluetoothOn.map { $0 ? "On" : "Off" } ?? "Unknown").foregroundStyle(.secondary) }
+                SettingsRow("Last sleep or wake") { Text(f.lastEvent ?? "Nothing yet").foregroundStyle(.secondary) }
+            }
+            SettingsGroup("Behaviour", footer: "The display option takes effect the next time the feature starts.") {
+                ToggleRow("Only on battery", detail: "On the power adapter Bluetooth stays on during sleep.", isOn: $f.onlyOnBattery)
+                ToggleRow("Also when only the displays sleep", isOn: $f.displaySleep)
+                SliderRow("Wait after waking", value: $f.wakeDelay, in: 0...10) { String(format: "%.1f s", $0) }
+                ToggleRow("Tell me each time", detail: "Failures are always shown.", isOn: $f.toasts)
+            }
         }.onAppear { f.refresh() }
     }
 }

@@ -71,11 +71,19 @@ enum URLCleaner {
     }
 
     /// The cleaned address, or the input unchanged (byte for byte) when nothing applies. Only http(s) links are touched.
-    static func clean(_ s: String, rules: [URLRule] = defaultRules) -> String {
+    struct Options: Equatable, Sendable {
+        /// Drops "#…" too. Off by default: some sites keep their state there.
+        var stripFragment = false
+        /// Turns http:// into https://.
+        var upgradeHTTPS = false
+    }
+    static func clean(_ s: String, rules: [URLRule] = defaultRules, options o: Options = .init()) -> String {
         guard var c = URLComponents(string: s), let sc = c.scheme?.lowercased(), ["http", "https"].contains(sc), let host = c.host?.lowercased(), !host.isEmpty else { return s }
         let active = rules.filter { $0.enabled && $0.applies(to: host) }
-        guard !active.isEmpty else { return s }
+        guard !active.isEmpty || o != Options() else { return s }
         var changed = false
+        if o.upgradeHTTPS, sc == "http" { c.scheme = "https"; changed = true }
+        if o.stripFragment, c.percentEncodedFragment != nil { c.percentEncodedFragment = nil; changed = true }
         if active.contains(where: { $0.rewrite == .amazonProduct }), let id = amazonProductID(c.percentEncodedPath) {
             let path = "/dp/" + id
             if c.percentEncodedPath != path || c.percentEncodedQuery != nil || c.percentEncodedFragment != nil {
@@ -116,7 +124,7 @@ enum URLCleaner {
     }
 
     /// Cleans every link inside a piece of text. Trailing punctuation is not part of a link.
-    static func cleanText(_ text: String, rules: [URLRule] = defaultRules) -> (text: String, count: Int) {
+    static func cleanText(_ text: String, rules: [URLRule] = defaultRules, options: Options = .init()) -> (text: String, count: Int) {
         var out = "", count = 0, rest = Substring(text)
         while let r = rest.range(of: #"https?://[^\s<>"'`]+"#, options: [.regularExpression, .caseInsensitive]) {
             out += rest[..<r.lowerBound]
@@ -127,7 +135,7 @@ enum URLCleaner {
                 if last == ")", link.filter({ $0 == "(" }).count >= link.filter({ $0 == ")" }).count { break }
                 tail = String(last) + tail; link = link.dropLast()
             }
-            let c = clean(String(link), rules: rules)
+            let c = clean(String(link), rules: rules, options: options)
             if c != String(link) { count += 1 }
             out += c + tail
             rest = rest[r.upperBound...]
@@ -180,7 +188,7 @@ struct AutoCleanGuard: Equatable {
     mutating func begin(changeCount: Int) { seen = changeCount; lastWrite = nil }
     mutating func wrote(changeCount: Int) { lastWrite = changeCount }
 
-    mutating func decide(changeCount: Int, itemCount: Int, types: [String], text: String?, rules: [URLRule], busy: Bool = false) -> Decision {
+    mutating func decide(changeCount: Int, itemCount: Int, types: [String], text: String?, rules: [URLRule], options: URLCleaner.Options = .init(), busy: Bool = false) -> Decision {
         guard changeCount != seen else { return .skip(.unchanged) }
         seen = changeCount
         if changeCount == lastWrite { return .skip(.ownWrite) }
@@ -191,7 +199,7 @@ struct AutoCleanGuard: Equatable {
         guard itemCount == 1 else { return .skip(.notSingleItem) }
         guard t.isSubset(of: URLPasteboard.linkTypes) else { return .skip(.notOnlyALink) }
         guard let text, let url = URLCleaner.singleURL(text) else { return .skip(.notAURL) }
-        let c = URLCleaner.clean(url, rules: rules)
+        let c = URLCleaner.clean(url, rules: rules, options: options)
         return c == url ? .skip(.alreadyClean) : .clean(from: url, to: c)
     }
 }

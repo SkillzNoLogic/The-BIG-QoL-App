@@ -88,8 +88,19 @@ final class Refresher {
 
 @MainActor
 final class WeatherFeature: Feature {
+    /// Reset to defaults keeps these. The chosen city.
+    override var keysKeptOnReset: Set<String> { ["weather.place"] }
     @Setting("weather.place") private(set) var place: WeatherPlace? = nil
     @Setting("weather.fahrenheit") var fahrenheit = Locale.current.measurementSystem == .us
+    @Setting("weather.wind") private(set) var wind = WindUnit.automatic
+    @Setting("weather.refresh") private(set) var refreshMinutes = 20.0
+    @Setting("weather.hours") var hours = 8
+    @Setting("weather.days") var days = 5
+    @Setting("weather.feels") var showFeels = true
+    @Setting("weather.showWind") var showWind = true
+    @Setting("weather.humidity") var showHumidity = true
+    @Setting("weather.tileRange") var tileRange = true
+    @Setting("weather.clock") var clock = ClockFormat.system
     @Published private(set) var forecast: Forecast?
     @Published private(set) var updated: Date?
     @Published private(set) var problem: String?
@@ -97,18 +108,23 @@ final class WeatherFeature: Feature {
     private var task: Task<Void, Never>?
 
     init() { super.init(FeatureInfo(id: "weather", title: "Weather", summary: "Forecast for a city you choose. Contacts open-meteo.com; your location is not read.", icon: "cloud.sun", category: .notch, keywords: ["forecast", "temperature", "rain"])) }
-    override func start() throws { refresher.start(every: 1200) { [weak self] in self?.refresh() } }
+    override func start() throws { refresher.start(every: refreshMinutes.clamped(5...180) * 60) { [weak self] in self?.refresh() } }
+    override func settingsDidReset() { forecast = nil }
+    func setRefresh(_ m: Double) { refreshMinutes = m; if isRunning { try? start() } }
+    func setFahrenheit(_ on: Bool) { fahrenheit = on; forecast = nil; refresh() }
+    func setWind(_ w: WindUnit) { wind = w; forecast = nil; refresh() }
     override func stop() { refresher.stop(); task?.cancel(); task = nil; forecast = nil; updated = nil; problem = nil }
 
-    static func url(_ p: WeatherPlace, fahrenheit: Bool) -> URL? {
+    static func url(_ p: WeatherPlace, fahrenheit: Bool, wind: WindUnit = .automatic) -> URL? {
         var c = URLComponents(string: "https://api.open-meteo.com/v1/forecast")
         c?.queryItems = [("latitude", "\(p.latitude)"), ("longitude", "\(p.longitude)"), ("current", "temperature_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,relative_humidity_2m"), ("hourly", "temperature_2m,weather_code"),
                          ("daily", "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"), ("timezone", "auto"), ("forecast_days", "6")].map { URLQueryItem(name: $0, value: $1) }
-            + (fahrenheit ? [URLQueryItem(name: "temperature_unit", value: "fahrenheit"), URLQueryItem(name: "wind_speed_unit", value: "mph")] : [])
+            + (fahrenheit ? [URLQueryItem(name: "temperature_unit", value: "fahrenheit")] : [])
+            + (wind.parameter(fahrenheit: fahrenheit).map { [URLQueryItem(name: "wind_speed_unit", value: $0)] } ?? [])
         return c?.url
     }
     func refresh() {
-        guard let p = place, let u = Self.url(p, fahrenheit: fahrenheit), !Settings.isTesting else { return }
+        guard let p = place, let u = Self.url(p, fahrenheit: fahrenheit, wind: wind), !Settings.isTesting else { return }
         task?.cancel()
         task = Task {
             do { let f = try Forecast.decode(await HTTP.data(u)); guard !Task.isCancelled else { return }; forecast = f; updated = .now; problem = nil }
@@ -126,12 +142,49 @@ final class WeatherFeature: Feature {
     override var notchWidgets: [NotchWidget] {
         [NotchWidget(id: "weather.tile", title: "Weather", icon: "cloud.sun.fill", size: .small) { WeatherTile(f: self) }, NotchWidget(id: "weather.page", title: "Weather", icon: "cloud.sun.fill", size: .page) { WeatherPage(f: self) }]
     }
-    override var settingsView: AnyView? {
-        AnyView(Observing(self) { f in SettingsGroup("Weather", footer: "Weather data by Open-Meteo.com (CC BY 4.0)") {
-            SettingsRow("City") { Text(f.place.map { "\($0.name), \($0.region)" } ?? "None").foregroundStyle(.secondary) }
-            PlaceSearch(f: f, dark: false)
-            SettingsRow("Fahrenheit") { Toggle("", isOn: Binding(get: { f.fahrenheit }, set: { f.fahrenheit = $0; f.forecast = nil; f.refresh() })).toggleStyle(.switch) }
-        } })
+    override var settingsView: AnyView? { AnyView(WeatherSettings(f: self)) }
+}
+
+/// Unit of the wind speed. Automatic is km/h, or mph with Fahrenheit, as before.
+enum WindUnit: String, Codable, CaseIterable, Identifiable {
+    case automatic, kmh, ms, mph, kn
+    var id: String { rawValue }
+    var title: String { switch self { case .automatic: "Automatic"; case .kmh: "km/h"; case .ms: "m/s"; case .mph: "mph"; case .kn: "Knots" } }
+    /// Open-Meteo's `wind_speed_unit`, nil for its default (km/h).
+    func parameter(fahrenheit: Bool) -> String? {
+        switch self {
+        case .automatic: fahrenheit ? "mph" : nil
+        case .kmh: nil
+        default: rawValue
+        }
+    }
+}
+
+private struct WeatherSettings: View {
+    @ObservedObject var f: WeatherFeature
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Place", footer: "Weather data by Open-Meteo.com (CC BY 4.0)") {
+                SettingsRow("City") { Text(f.place.map { "\($0.name), \($0.region)" } ?? "None").foregroundStyle(.secondary) }
+                PlaceSearch(f: f, dark: false)
+            }
+            SettingsGroup("Units") {
+                SettingsRow("Fahrenheit") { Toggle("", isOn: Binding(get: { f.fahrenheit }, set: f.setFahrenheit)).toggleStyle(.switch) }
+                ChoiceRow("Wind", WindUnit.allCases, selection: Binding(get: { f.wind }, set: f.setWind)) { $0.title }
+                ChoiceRow("Times", ClockFormat.allCases, selection: $f.clock) { $0.title }
+            }
+            SettingsGroup("Content") {
+                StepperRow("Hours on the Weather tab", value: $f.hours, in: 4...10)
+                StepperRow("Days on the Weather tab", value: $f.days, in: 3...5)
+                SwitchRow("Feels like", isOn: $f.showFeels)
+                SwitchRow("Wind", isOn: $f.showWind)
+                SwitchRow("Humidity", isOn: $f.showHumidity)
+                SwitchRow("Today's high and low on the widget", isOn: $f.tileRange)
+            }
+            SettingsGroup("Updates") {
+                SliderRow("Refresh every", value: Binding(get: { f.refreshMinutes }, set: f.setRefresh), in: 10...120) { "\(Int($0)) min" }
+            }
+        }
     }
 }
 
@@ -172,7 +225,7 @@ struct WeatherTile: View {
                 HStack(alignment: .top) { Text("\(Int(w.temperature.rounded()))°").notchNumber(34); Spacer(); WeatherIcon(code: w.code, day: w.isDay, size: 22).padding(.top, 5) }
                 Spacer(minLength: 0)
                 Text(Forecast.describe(w.code, day: w.isDay).text).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                HStack(spacing: 4) { Text(p.name).lineLimit(1); if let d = w.days.first { Text("\(Int(d.high.rounded()))° / \(Int(d.low.rounded()))°").monospacedDigit().fixedSize() } }.notchCaption()
+                HStack(spacing: 4) { Text(p.name).lineLimit(1); if f.tileRange, let d = w.days.first { Text("\(Int(d.high.rounded()))° / \(Int(d.low.rounded()))°").monospacedDigit().fixedSize() } }.notchCaption()
             }
         } else if f.place == nil { EmptyHint(icon: "location.magnifyingglass", title: "Choose a city") }
         else if let p = f.problem { EmptyHint(icon: "wifi.exclamationmark", title: "No forecast").help(p) } else { ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity) }
@@ -189,20 +242,22 @@ struct WeatherPage: View {
                     Text(Forecast.describe(w.code, day: w.isDay).text).font(.system(size: 13, weight: .medium))
                     Spacer()
                     VStack(alignment: .leading, spacing: 3) {
-                        Label("Feels like \(Int(w.feels.rounded()))°", systemImage: "thermometer.medium"); Label("\(Int(w.wind.rounded())) \(w.windUnit)", systemImage: "wind"); Label("\(Int(w.humidity))% humidity", systemImage: "humidity")
+                        if f.showFeels { Label("Feels like \(Int(w.feels.rounded()))°", systemImage: "thermometer.medium") }
+                        if f.showWind { Label("\(Int(w.wind.rounded())) \(w.windUnit)", systemImage: "wind") }
+                        if f.showHumidity { Label("\(Int(w.humidity))% humidity", systemImage: "humidity") }
                     }.notchCaption()
                     Spacer()
-                    if let problem = f.problem { Text("Not updated: \(problem)").font(.system(size: 9.5)).foregroundStyle(Ink.orange).lineLimit(1) } else if let u = f.updated { Text("Open-Meteo · \(u.formatted(.dateTime.hour().minute()))").font(.system(size: 9.5)).foregroundStyle(Ink.tertiary) }
+                    if let problem = f.problem { Text("Not updated: \(problem)").font(.system(size: 9.5)).foregroundStyle(Ink.orange).lineLimit(1) } else if let u = f.updated { Text("Open-Meteo · \(f.clock.time(u))").font(.system(size: 9.5)).foregroundStyle(Ink.tertiary) }
                 }.frame(width: 168, alignment: .leading)
                 VStack(spacing: 12) {
                     HStack(spacing: 0) {
-                        ForEach(w.upcoming(8, .now), id: \.time) { h in
-                            VStack(spacing: 6) { Text(h.time.formatted(hour(w.zone))).font(.system(size: 10)).foregroundStyle(Ink.secondary); WeatherIcon(code: h.code, day: day(h.time, w.zone), size: 15).frame(height: 18); Text("\(Int(h.temperature.rounded()))°").font(.system(size: 12, weight: .semibold, design: .rounded)) }.frame(maxWidth: .infinity)
+                        ForEach(w.upcoming(f.hours.clamped(4...10), .now), id: \.time) { h in
+                            VStack(spacing: 6) { Text(f.clock == .system ? h.time.formatted(hour(w.zone)) : f.clock.hour(h.time, zone: w.zone)).font(.system(size: 10)).foregroundStyle(Ink.secondary); WeatherIcon(code: h.code, day: day(h.time, w.zone), size: 15).frame(height: 18); Text("\(Int(h.temperature.rounded()))°").font(.system(size: 12, weight: .semibold, design: .rounded)) }.frame(maxWidth: .infinity)
                         }
                     }.padding(.vertical, 8).notchCard(14)
                     let lo = w.days.map(\.low).min() ?? 0, hi = w.days.map(\.high).max() ?? 1
                     VStack(spacing: 7) {
-                        ForEach(w.days.prefix(5), id: \.date) { d in
+                        ForEach(w.days.prefix(f.days.clamped(3...5)), id: \.date) { d in
                             HStack(spacing: 8) {
                                 Text(d.date.formatted(weekday(w.zone))).font(.system(size: 11.5, weight: .medium)).frame(width: 34, alignment: .leading)
                                 WeatherIcon(code: d.code, size: 12).frame(width: 20)

@@ -15,10 +15,16 @@ import QoLCore
     private let frames = DispatchQueue(label: "qol.desk.mirror")
     private var closed = false
 
-    init(_ item: WindowItem, opacity: Double, onClose: @escaping (WindowMirror) -> Void) {
-        self.item = item; self.opacity = opacity; self.onClose = onClose
+    struct Style {
+        var opacity = 1.0, maxWidth: CGFloat = 480, radius: CGFloat = 10, shadow = true, clickThrough = false, controls = true
+        var position = PanelPosition.topRight, display = DisplayChoice.mouse, toasts = true
+    }
+    let style: Style
+
+    init(_ item: WindowItem, style: Style, onClose: @escaping (WindowMirror) -> Void) {
+        self.item = item; self.opacity = style.opacity; self.style = style; self.onClose = onClose
         super.init()
-        layer.contentsGravity = .resizeAspect; layer.backgroundColor = .black; layer.cornerRadius = 10; layer.masksToBounds = true
+        layer.contentsGravity = .resizeAspect; layer.backgroundColor = .black; layer.cornerRadius = style.radius; layer.masksToBounds = true
     }
     func start(fps: Int) async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
@@ -33,15 +39,16 @@ import QoLCore
         try await s.startCapture()
         guard !closed else { try? await s.stopCapture(); return }
         stream = s
-        show(SnapMath.fit(w.frame.size, in: CGSize(width: 480, height: 360)))
+        show(SnapMath.fit(w.frame.size, in: CGSize(width: style.maxWidth, height: style.maxWidth * 0.75)))
     }
     private func show(_ size: CGSize) {
         guard size.width > 0 else { return }
         let p = FloatingPanel.clickable(size: size, level: .floating) { MirrorControls(m: self, layer: self.layer) }
-        p.styleMask.insert(.resizable); p.isMovableByWindowBackground = true; p.hasShadow = true
+        p.styleMask.insert(.resizable); p.isMovableByWindowBackground = true; p.hasShadow = style.shadow
         p.contentAspectRatio = size; p.minSize = CGSize(width: 160, height: 160 * size.height / size.width); p.alphaValue = opacity
-        if let v = NSScreen.underMouse?.visibleFrame { p.setFrameOrigin(CGPoint(x: v.maxX - size.width - 20, y: v.maxY - size.height - 20)) }
+        if let v = style.display.screen?.visibleFrame { p.setFrameOrigin(style.position.origin(for: size, in: v, margin: 20)) }
         p.orderFrontRegardless(); panel = p
+        if style.clickThrough { clickThrough = true }
     }
     func close() {
         guard !closed else { return }
@@ -65,7 +72,7 @@ import QoLCore
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
         DispatchQueue.main.async { [weak self] in
             guard let self, !closed else { return }
-            Toast.show("Pinned window closed", icon: "pin.slash"); close()
+            Notify.toast(style.toasts, "Pinned window closed", icon: "pin.slash"); close()
         }
     }
 }
@@ -92,7 +99,7 @@ struct MirrorControls: View {
     var body: some View {
         LayerHost(layer: layer)
             .overlay(alignment: .top) {
-                if hover {
+                if hover, m.style.controls {
                     HStack(spacing: 10) {
                         Button { m.close() } label: { Image(systemName: "xmark.circle.fill") }.accessibilityLabel("Unpin window")
                         Button { Focus.window(pid: m.item.pid, id: m.item.id) } label: { Image(systemName: "arrow.up.forward.app") }.accessibilityLabel("Go to window")
@@ -109,6 +116,14 @@ struct MirrorControls: View {
 final class WindowPinFeature: Feature {
     @Setting("window-pin.opacity") var opacity = 1.0
     @Setting("window-pin.fps") var fps = 30
+    @Setting("window-pin.maxWidth") var maxWidth = 480.0
+    @Setting("window-pin.position") var position = PanelPosition.topRight
+    @Setting("window-pin.display") var display = DisplayChoice.mouse
+    @Setting("window-pin.radius") var radius = 10.0
+    @Setting("window-pin.shadow") var shadow = true
+    @Setting("window-pin.clickThrough") var clickThrough = false
+    @Setting("window-pin.controls") var controls = true
+    @Setting("window-pin.toasts") var toasts = true
     @Published private(set) var mirrors: [WindowMirror] = []
     init() {
         super.init(FeatureInfo(
@@ -124,16 +139,18 @@ final class WindowPinFeature: Feature {
          QoLCommand(id: "window-pin.clear", title: "Unpin All Windows", subtitle: "Window", icon: "pin.slash") { [weak self] in self?.mirrors.forEach { $0.close() } }]
     }
     func toggle() {
-        guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid() else { Toast.show("No window is focused", icon: "pin"); return }
+        guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid() else { Notify.toast(toasts, "No window is focused", icon: "pin"); return }
         let pid = app.processIdentifier, name = app.localizedName ?? "", bundle = app.bundleIdentifier ?? ""
         background({ () -> WindowItem? in
             guard let w = AX.focusedWindow(pid), let id = w.id else { return nil }
             return WindowItem(id: id, pid: pid, app: name, bundleID: bundle, title: w.title)
         }) { [weak self] i in
             guard let self, isRunning else { return }
-            guard let i else { Toast.show("This app has no window to pin", icon: "pin"); return }
+            guard let i else { Notify.toast(toasts, "This app has no window to pin", icon: "pin"); return }
             if let m = mirrors.first(where: { $0.item.id == i.id }) { m.close(); return }
-            let m = WindowMirror(i, opacity: opacity) { [weak self] m in self?.mirrors.removeAll { $0 === m } }
+            let style = WindowMirror.Style(opacity: opacity, maxWidth: maxWidth, radius: radius, shadow: shadow, clickThrough: clickThrough,
+                                           controls: controls, position: position, display: display, toasts: toasts)
+            let m = WindowMirror(i, style: style) { [weak self] m in self?.mirrors.removeAll { $0 === m } }
             mirrors.append(m)
             Task { do { try await m.start(fps: self.fps) } catch { m.close(); Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") } }
         }
@@ -153,7 +170,17 @@ struct WindowPinSettings: View {
             }
             SettingsGroup("New pins") {
                 SliderRow("Opacity", value: $f.opacity, in: 0.2...1) { "\(Int($0 * 100))%" }
-                SettingsRow("Frames per second") { Picker("Frames per second", selection: $f.fps) { ForEach([10, 30, 60], id: \.self) { Text("\($0)").tag($0) } }.fixedSize() }
+                SettingsRow("Frames per second") { Picker("Frames per second", selection: $f.fps) { ForEach([5, 10, 15, 30, 60], id: \.self) { Text("\($0)").tag($0) } }.fixedSize() }
+                ToggleRow("Clicks pass through", detail: "Start new pins see-through for clicks. Unpin from the launcher or here.", isOn: $f.clickThrough)
+                ToggleRow("Controls on hover", isOn: $f.controls)
+            }
+            SettingsGroup("Appearance", footer: "Applies to windows pinned from now on.") {
+                SliderRow("Largest size", value: $f.maxWidth, in: 200...1200) { "\(Int($0)) pt" }
+                ChoiceRow("Position", value: $f.position, options: PanelPosition.allCases, label: \.title)
+                ChoiceRow("Display", value: $f.display, options: DisplayChoice.allCases, label: \.title)
+                SliderRow("Corner radius", value: $f.radius, in: 0...30) { "\(Int($0)) pt" }
+                ToggleRow("Shadow", isOn: $f.shadow)
+                ToggleRow("Show messages", isOn: $f.toasts)
             }
         }
     }

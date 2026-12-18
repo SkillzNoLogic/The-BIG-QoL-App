@@ -6,11 +6,15 @@ private let tapLimits = "Needs macOS permission to record system audio; nothing 
 /// Order of the mixer: pinned apps first, in the order the user gave them, whether or not they are playing;
 /// then every other app that plays or has its own level, by name. Pure.
 enum MixerList {
-    static func rows(apps: [AudioApp], pinned: [String], levels: [String: AppLevel], name: (String) -> String) -> [AudioApp] {
+    /// `showSilent`: apps with their own level stay while silent. `playingFirst`: playing apps come before silent ones.
+    static func rows(apps: [AudioApp], pinned: [String], levels: [String: AppLevel], name: (String) -> String, showSilent: Bool = true, playingFirst: Bool = false) -> [AudioApp] {
         let byID = Dictionary(apps.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let top = pinned.map { byID[$0] ?? AudioApp(id: $0, name: name($0), processes: [], isPlaying: false) }
-        let rest = apps.filter { !pinned.contains($0.id) && ($0.isPlaying || levels[$0.id] != nil) }
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        let rest = apps.filter { !pinned.contains($0.id) && ($0.isPlaying || (showSilent && levels[$0.id] != nil)) }
+            .sorted {
+                if playingFirst, $0.isPlaying != $1.isPlaying { return $0.isPlaying }
+                return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
         return top + rest
     }
     static func togglePin(_ pinned: [String], _ id: String) -> [String] { pinned.contains(id) ? pinned.filter { $0 != id } : pinned + [id] }
@@ -26,6 +30,14 @@ final class AppVolume: Feature {
     @Setting("app-volume.levels") var levels: [String: AppLevel] = [:] { didSet { if isRunning { AppAudio.shared.levels = levels } } }
     /// Bundle identifiers, in the order shown.
     @Setting("app-volume.pinned") var pinned: [String] = []
+    /// Change made by “Current App Louder/Quieter”.
+    @Setting("app-volume.step") var step = 0.1
+    /// Highest level the sliders reach: 1 (no boost), 1.5 or 2.
+    @Setting("app-volume.max") var maxLevel = DSPChain.maxLevel
+    @Setting("app-volume.toast") var toast = true
+    @Setting("app-volume.show-silent") var showSilent = true
+    @Setting("app-volume.playing-first") var playingFirst = false
+    var ceiling: Double { min(max(maxLevel, 1), DSPChain.maxLevel) }
 
     init() {
         super.init(FeatureInfo(id: "app-volume", title: "App Volume", summary: "Volume, mute and output device for each app, up to 200%, with favourite apps pinned on top.",
@@ -39,7 +51,7 @@ final class AppVolume: Feature {
     func move(_ id: String, by d: Int) { pinned = MixerList.move(pinned, id, by: d) }
     func set(_ id: String, _ f: (inout AppLevel) -> Void) {
         var l = level(id); f(&l)
-        l.volume = min(max(l.volume, 0), DSPChain.maxLevel)
+        l.volume = min(max(l.volume, 0), ceiling)
         if abs(l.volume - 1) < 0.015 { l.volume = 1 } // 100% must be reachable, because it frees the engine
         let new: AppLevel? = l.isDefault ? nil : l
         if levels[id] != new { levels[id] = new }
@@ -51,25 +63,42 @@ final class AppVolume: Feature {
         func step(_ d: Double) -> @MainActor () -> Void {
             front { [weak self] id, n in
                 guard let self else { return }
-                self.set(id) { $0.volume += d; if d > 0 { $0.muted = false } }
-                Toast.show("\(n) \(Int((self.level(id).volume * 100).rounded()))%", icon: "speaker.wave.2")
+                let k = d * self.step
+                self.set(id) { $0.volume += k; if k > 0 { $0.muted = false } }
+                Feedback.toast(self.toast, "\(n) \(Int((self.level(id).volume * 100).rounded()))%", icon: "speaker.wave.2")
             }
         }
         return [
             QoLCommand(id: "app-volume.mute-front", title: "Mute Current App", icon: "speaker.slash", keywords: ["silence"], run: front { [weak self] id, n in
                 guard let self else { return }
                 self.set(id) { $0.muted.toggle() }
-                Toast.show(self.level(id).muted ? "\(n) muted" : "\(n) unmuted", icon: self.level(id).muted ? "speaker.slash" : "speaker.wave.2")
+                Feedback.toast(self.toast, self.level(id).muted ? "\(n) muted" : "\(n) unmuted", icon: self.level(id).muted ? "speaker.slash" : "speaker.wave.2")
             }),
-            QoLCommand(id: "app-volume.up-front", title: "Current App Louder", icon: "speaker.plus", run: step(0.1)),
-            QoLCommand(id: "app-volume.down-front", title: "Current App Quieter", icon: "speaker.minus", run: step(-0.1)),
+            QoLCommand(id: "app-volume.up-front", title: "Current App Louder", icon: "speaker.plus", run: step(1)),
+            QoLCommand(id: "app-volume.down-front", title: "Current App Quieter", icon: "speaker.minus", run: step(-1)),
             QoLCommand(id: "app-volume.reset", title: "Reset App Volumes", icon: "arrow.counterclockwise") { [weak self] in self?.levels = [:] },
         ]
     }
     override var notchWidgets: [NotchWidget] {
         [NotchWidget(id: "app-volume.mixer", title: "Mixer", icon: "slider.vertical.3", size: .page) { [weak self] in if let self { ScrollView { MixerView(f: self, audio: .shared, system: .shared).padding(.horizontal, 4) } } }]
     }
-    override var settingsView: AnyView? { AnyView(SettingsGroup("Apps") { MixerView(f: self, audio: .shared, system: .shared) }) }
+    override var settingsView: AnyView? { AnyView(AppVolumeView(f: self)) }
+}
+
+private struct AppVolumeView: View {
+    @ObservedObject var f: AppVolume
+    var body: some View {
+        SettingsGroup("Apps") { MixerView(f: f, audio: .shared, system: .shared) }
+        SettingsGroup("List", footer: "Pinned apps always come first, in your order.") {
+            ToggleRow(title: "Keep silent apps with their own level", detail: "Off: only apps playing now, and pinned apps.", isOn: $f.showSilent)
+            ToggleRow(title: "Playing apps first", isOn: $f.playingFirst)
+        }
+        SettingsGroup("Behaviour", footer: "Above 100% a limiter keeps loud passages from clipping.") {
+            SettingsRow("Loudest level") { Picker("Loudest level", selection: $f.maxLevel) { Text("100%").tag(1.0); Text("150%").tag(1.5); Text("200%").tag(2.0) }.pickerStyle(.segmented).frame(width: 190) }
+            SliderRow("Louder and Quieter step", value: $f.step, in: 0.02...0.25) { "\(Int(($0 * 100).rounded()))%" }
+            ToggleRow(title: "Show the level after a shortcut", isOn: $f.toast)
+        }
+    }
 }
 
 struct AudioAccessBanner: View {
@@ -93,7 +122,7 @@ struct MixerView: View {
     @ObservedObject var system: AudioSystem
     /// Fixed list for previews and tests.
     var sample: [AudioApp]?
-    private var apps: [AudioApp] { MixerList.rows(apps: sample ?? audio.apps, pinned: f.pinned, levels: f.levels, name: AppNames.name) }
+    private var apps: [AudioApp] { MixerList.rows(apps: sample ?? audio.apps, pinned: f.pinned, levels: f.levels, name: AppNames.name, showSilent: f.showSilent, playingFirst: f.playingFirst) }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !f.isRunning, sample == nil { Text("Turn this on to see the apps that are playing sound.").foregroundStyle(.secondary) }
@@ -121,7 +150,7 @@ struct MixerView: View {
                 Text(a.name).lineLimit(1).frame(width: 110, alignment: .leading).foregroundStyle(a.isPlaying ? .primary : .secondary)
                 Button { f.set(a.id) { $0.muted.toggle() } } label: { Image(systemName: l.muted ? "speaker.slash.fill" : "speaker.wave.2.fill").frame(width: 20) }
                     .buttonStyle(.plain).foregroundStyle(l.muted ? .red : .secondary).accessibilityLabel(l.muted ? "Unmute \(a.name)" : "Mute \(a.name)")
-                Slider(value: Binding(get: { l.volume }, set: { v in f.set(a.id) { $0.volume = v; $0.muted = false } }), in: 0...DSPChain.maxLevel)
+                Slider(value: Binding(get: { l.volume }, set: { v in f.set(a.id) { $0.volume = v; $0.muted = false } }), in: 0...max(f.ceiling, l.volume))
                     .accessibilityLabel("\(a.name) volume").opacity(l.muted ? 0.5 : 1)
                 Text("\(Int((l.volume * 100).rounded()))%").monospacedDigit().frame(width: 44, alignment: .trailing).foregroundStyle(l.volume > 1 ? .orange : .secondary)
                 Menu {
@@ -142,31 +171,44 @@ final class DynamicSound: Feature {
     @Setting("dynamic-sound.evening") var evening = 0.6 { didSet { push() } }
     @Setting("dynamic-sound.bass") var bass = 0.0 { didSet { push() } }
     @Setting("dynamic-sound.voice") var voice = 0.0 { didSet { push() } }
+    @Setting("dynamic-sound.bass-hz") var bassHz = 110.0 { didSet { push() } }
+    @Setting("dynamic-sound.voice-hz") var voiceHz = 2600.0 { didSet { push() } }
+    /// Overall level before the limiter, in dB.
+    @Setting("dynamic-sound.preamp") var preamp = 0.0 { didSet { push() } }
+    @Setting("dynamic-sound.apps") var apps = AppFilter() { didSet { push() } }
 
     init() {
         super.init(FeatureInfo(id: "dynamic-sound", title: "Dynamic Sound", summary: "Evens out loud and quiet passages, with optional bass and voice boost.",
             icon: "waveform.path.ecg", category: .audio, maturity: .beta, keywords: ["loudness", "compressor", "equalizer", "bass", "voice", "night mode"], limitations: tapLimits))
     }
-    var params: AudioParams { AudioParams(gain: 1, evening: Float(evening), bassDB: Float(bass), voiceDB: Float(voice)) }
-    private func push() { if isRunning { AppAudio.shared.dynamic = params } }
-    override func start() throws { AppAudio.shared.dynamic = params }
-    override func stop() { AppAudio.shared.dynamic = nil }
+    var params: AudioParams {
+        AudioParams(gain: abs(preamp) < 0.05 ? 1 : Float(pow(10, preamp / 20)), evening: Float(evening), bassDB: Float(bass), voiceDB: Float(voice), bassHz: Float(bassHz), voiceHz: Float(voiceHz))
+    }
+    private func push() { if isRunning { AppAudio.shared.dynamicApps = apps; AppAudio.shared.dynamic = params } }
+    override func start() throws { AppAudio.shared.dynamicApps = apps; AppAudio.shared.dynamic = params }
+    override func stop() { AppAudio.shared.dynamic = nil; AppAudio.shared.dynamicApps = AppFilter() }
     override var settingsView: AnyView? { AnyView(DynamicSoundView(f: self, audio: .shared)) }
 }
 private struct DynamicSoundView: View {
     @ObservedObject var f: DynamicSound
     @ObservedObject var audio: AppAudio
     var body: some View {
-        SettingsGroup {
+        SettingsGroup("Sound") {
             if f.isRunning { AudioAccessBanner(audio: audio) }
             SliderRow("Even out loudness", value: $f.evening, in: 0...1) { "\(Int($0 * 100))%" }
             SliderRow("Bass", value: $f.bass, in: 0...12) { String(format: "+%.0f dB", $0) }
             SliderRow("Voice", value: $f.voice, in: 0...12) { String(format: "+%.0f dB", $0) }
+            SliderRow("Overall level", value: $f.preamp, in: -12...6) { abs($0) < 0.05 ? "0 dB" : String(format: "%+.1f dB", $0) }
             HStack {
                 Button("Night") { f.evening = 1; f.bass = 0; f.voice = 4 }
                 Button("Speech") { f.evening = 0.7; f.bass = 0; f.voice = 7 }
                 Button("Music") { f.evening = 0.2; f.bass = 5; f.voice = 0 }
             }
         }
+        SettingsGroup("Tuning", footer: "Where the bass and voice boosts take effect. Lower bass sounds deeper; voices are clearest around 2 to 3 kHz.") {
+            SliderRow("Bass below", value: $f.bassHz, in: 40...250) { "\(Int($0)) Hz" }
+            SliderRow("Voice around", value: $f.voiceHz, in: 800...5000) { String(format: "%.1f kHz", $0 / 1000) }
+        }
+        AppFilterSection(footer: "For example, leave music apps alone and even out only videos and calls.", filter: $f.apps)
     }
 }

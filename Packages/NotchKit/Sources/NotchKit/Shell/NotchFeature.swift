@@ -6,6 +6,8 @@ import QoLCore
 /// The notch itself. Owns one window controller per enabled display.
 @MainActor
 final class NotchFeature: Feature {
+    /// Reset to defaults keeps these. The widget order and folders are arranged by hand, not options.
+    override var keysKeptOnReset: Set<String> { ["notch.home", "notch.tabs", "notch.homeByDisplay", "notch.tabsByDisplay", "notch.folders"] }
     @Setting("notch.style") var style = NotchStyle.notch
     @Setting("notch.idle") var idle = IdleLook.automatic
     @Setting("notch.size") var size = NotchSize.regular
@@ -26,6 +28,24 @@ final class NotchFeature: Feature {
     @Setting("notch.tabsByDisplay") var tabsByDisplay: [String: Arrangement] = [:]
     /// Widgets stacked into folders on Home. Shared by every display.
     @Setting("notch.folders") var folders = Folders()
+    // Opening
+    @Setting("notch.clickOpens") var clickOpens = true
+    @Setting("notch.swipeOpens") var swipeOpens = true
+    /// Tab shown when the notch opens: "" keeps the last one, "home" or a page id.
+    @Setting("notch.defaultTab") var defaultTab = ""
+    /// 1 is the original speed; 2 is twice as fast.
+    @Setting("notch.speed") var speed = 1.0
+    // Look
+    @Setting("notch.background") var background = NotchBackground.solid
+    @Setting("notch.tint") var tint = Accent.blue
+    @Setting("notch.tintStrength") var tintStrength = 0.3
+    /// Darkness laid over the blur, 0...1.
+    @Setting("notch.glassDarkness") var glassDarkness = 0.55
+    /// Opacity of the shadow below the open notch; 0 turns it off.
+    @Setting("notch.shadow") var shadow = 0.45
+    @Setting("notch.edge") var edgeHighlight = true
+    @Setting("notch.headerClock") var headerClock = true
+    @Setting("notch.clockFormat") var clockFormat = ClockFormat.system
 
     /// Tests replace this with invented displays.
     var screenProvider: @MainActor () -> [ScreenInfo] = ScreenInfo.current
@@ -49,7 +69,7 @@ final class NotchFeature: Feature {
     }
 
     var machineConfig: NotchMachine.Config {
-        .init(peekOnHover: peekOnHover, expandOnHover: hoverExpands, hoverDelay: hoverDelay, closeDelay: closeDelay)
+        .init(peekOnHover: peekOnHover, expandOnHover: hoverExpands, hoverDelay: hoverDelay, closeDelay: closeDelay, openOnClick: clickOpens, openOnSwipe: swipeOpens)
     }
     func layout(for s: ScreenInfo) -> NotchLayout {
         NotchLayout(screen: s, style: style, idle: idle, size: size, cornerRadius: radius)
@@ -182,7 +202,7 @@ final class NotchFeature: Feature {
     }
     func open(tab: String? = nil) {
         guard let c = activeController else { return }
-        if let tab { c.display.tab = tab }
+        if let tab { c.display.tab = tab; c.tabChosen = true }
         c.send(.open)
     }
     /// For commands of other features in this module.

@@ -10,6 +10,14 @@ final class LyricsFeature: Feature {
     @Published private(set) var current: Int?
     @Setting("lyrics.offset") var offset = 0.0
     @Setting("lyrics.inNotch") var inNotch = true
+    @Setting("lyrics.notchColor") var notchColor = Accent.automatic
+    @Setting("lyrics.notchSize") var notchSize = 12.5
+    @Setting("lyrics.pageSize") var pageSize = 17.0
+    @Setting("lyrics.alignment") var alignment = LyricAlignment.leading
+    /// Clicking a line on the Lyrics tab jumps there in the song.
+    @Setting("lyrics.tapSeeks") var tapSeeks = true
+    /// Shows untimed lyrics when a song has no timed ones.
+    @Setting("lyrics.plain") var showPlain = true
     private var bag = Set<AnyCancellable>()
     private var task: Task<Void, Never>?
     private var timer: Timer?
@@ -108,10 +116,10 @@ final class LyricsFeature: Feature {
 
     private func notchRow() -> (CGSize, AnyView)? {
         guard inNotch, let i = current, lines.indices.contains(i), !lines[i].text.isEmpty else { return nil }
-        let text = lines[i].text, tint = player?.accent ?? .white
-        let w = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12.5, weight: .semibold)]).width + 8
-        return (CGSize(width: min(max(200, w), 420), height: 26), AnyView(
-            Text(text).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(tint).lineLimit(1).minimumScaleFactor(0.75)
+        let text = lines[i].text, tint = notchColor.color(player?.accent ?? .white), size = notchSize.clamped(9...18)
+        let w = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: .semibold)]).width + 8
+        return (CGSize(width: min(max(200, w), 420), height: (size * 2.08).rounded()), AnyView(
+            Text(text).font(.system(size: size, weight: .semibold)).foregroundStyle(tint).lineLimit(1).minimumScaleFactor(0.75)
                 .padding(.bottom, 6).id(i).transition(.push(from: .bottom).combined(with: .opacity))))
     }
 
@@ -126,12 +134,35 @@ private struct LyricsSettings: View {
     @ObservedObject var f: LyricsFeature
     @ObservedObject private var reg = FeatureRegistry.shared
     var body: some View {
-        SettingsGroup("Lyrics", footer: "Positive values show lines earlier. Lyrics come from lrclib.net, a free community library.") {
+        VStack(alignment: .leading, spacing: 18) {
             if NowPlayingFeature.shared == nil { Label("Turn on Now Playing to use lyrics.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
-            SettingsRow("Show the current line under the notch") { Toggle("", isOn: $f.inNotch).toggleStyle(.switch) }
-            SliderRow("Timing", value: $f.offset, in: -5...5) { String(format: "%+.1f s", $0) }
+            SettingsGroup("Under the notch") {
+                SwitchRow("Show the current line under the notch", isOn: $f.inNotch)
+                if f.inNotch {
+                    AccentRow("Colour", selection: $f.notchColor, automatic: NowPlayingFeature.shared?.accent ?? .white, automaticHelp: "Same as Now Playing")
+                    SliderRow("Text size", value: $f.notchSize, in: 10...16) { String(format: "%.1f pt", $0) }
+                }
+            }
+            SettingsGroup("Lyrics tab") {
+                SliderRow("Text size", value: $f.pageSize, in: 12...28) { "\(Int($0)) pt" }
+                ChoiceRow("Alignment", LyricAlignment.allCases, selection: $f.alignment) { $0.title }
+                SwitchRow("Click a line to jump there", isOn: $f.tapSeeks)
+                SwitchRow("Show lyrics without timing", detail: "Some songs only have plain text. Off shows nothing for them.", isOn: $f.showPlain)
+            }
+            SettingsGroup("Timing", footer: "Positive values show lines earlier. Lyrics come from lrclib.net, a free community library.") {
+                SliderRow("Timing", value: $f.offset, in: -5...5) { String(format: "%+.1f s", $0) }
+            }
         }
     }
+}
+
+enum LyricAlignment: String, Codable, CaseIterable, Identifiable {
+    case leading, center
+    var id: String { rawValue }
+    var title: String { self == .leading ? "Left" : "Centre" }
+    var horizontal: HorizontalAlignment { self == .leading ? .leading : .center }
+    var text: TextAlignment { self == .leading ? .leading : .center }
+    var frame: Alignment { self == .leading ? .leading : .center }
 }
 
 struct LyricsPage: View {
@@ -144,22 +175,23 @@ struct LyricsPage: View {
         case .instrumental: EmptyHint(icon: "pianokeys", title: "Instrumental")
         case .failed(let e):
             VStack(spacing: 8) { EmptyHint(icon: "wifi.exclamationmark", title: "Could not load lyrics", detail: e).fixedSize(horizontal: false, vertical: true); Button("Try again", action: f.retry).buttonStyle(PillButtonStyle()) }.frame(maxHeight: .infinity)
-        case .plain(let t): ScrollView { Text(t).font(.system(size: 14, weight: .medium)).foregroundStyle(Ink.secondary).multilineTextAlignment(.center).frame(maxWidth: .infinity) }.scrollIndicators(.never)
+        case .plain where !f.showPlain: EmptyHint(icon: "text.badge.xmark", title: "No timed lyrics", detail: "Turn on “Show lyrics without timing” to read the plain text.")
+        case .plain(let t): ScrollView { Text(t).font(.system(size: (f.pageSize * 0.82).rounded(), weight: .medium)).foregroundStyle(Ink.secondary).multilineTextAlignment(.center).frame(maxWidth: .infinity) }.scrollIndicators(.never)
         case .synced: synced
         }
     }
     private var synced: some View {
         ScrollViewReader { p in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 9) {
+                LazyVStack(alignment: f.alignment.horizontal, spacing: (f.pageSize * 0.53).rounded()) {
                     ForEach(Array(f.lines.enumerated()), id: \.offset) { i, l in
                         Button { f.jump(to: l) } label: {
-                            Text(l.text.isEmpty ? "♪" : l.text).font(.system(size: 17, weight: .bold)).multilineTextAlignment(.leading)
+                            Text(l.text.isEmpty ? "♪" : l.text).font(.system(size: f.pageSize, weight: .bold)).multilineTextAlignment(f.alignment.text)
                                 .foregroundStyle(i == f.current ? Ink.primary : i < (f.current ?? -1) ? Color.white.opacity(0.25) : Color.white.opacity(0.42))
-                                .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
-                        }.buttonStyle(.plain).id(i)
+                                .frame(maxWidth: .infinity, alignment: f.alignment.frame).contentShape(.rect)
+                        }.buttonStyle(.plain).allowsHitTesting(f.tapSeeks).id(i)
                     }
-                }.padding(.vertical, 90).padding(.trailing, 60)
+                }.padding(.vertical, 90).padding(.trailing, 60).padding(.leading, f.alignment == .center ? 60 : 0)
             }
             .scrollIndicators(.never)
             .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.22), .init(color: .black, location: 0.75), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))

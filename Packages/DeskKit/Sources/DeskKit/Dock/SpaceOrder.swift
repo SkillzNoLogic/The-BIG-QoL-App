@@ -21,7 +21,14 @@ enum SpaceOrder {
 
 final class FixedSpaceOrderFeature: Feature {
     private let prefs = PrefRecorder("fixed-space-order.originals")
+    /// Internal state, not options: survives "Reset to defaults".
+    override var keysKeptOnReset: Set<String> { [prefs.storageKey] }
     @Published private(set) var current = ""
+    @Setting("fixed-space-order.toasts") var toasts = true
+    @Setting("fixed-space-order.restartNow") var restartNow = true
+    @Setting("fixed-space-order.revertOnQuit") var revertOnQuit = false
+    @Setting("fixed-space-order.watch") var watch = false
+    private var timer: Timer?
 
     init() {
         super.init(FeatureInfo(
@@ -33,12 +40,21 @@ final class FixedSpaceOrderFeature: Feature {
     override func start() throws {
         if SpaceOrder.apply(prefs) { restartDock("Restarting the Dock to keep Spaces in order") }
         refresh()
+        // Something else (System Settings, a profile) may turn rearranging back on.
+        if watch { timer = every(60) { [weak self] in self?.reassert() } }
     }
     override func stop() {
-        if isBeingDisabled, SpaceOrder.revert(prefs) { restartDock("Restarting the Dock to put Spaces back") }
+        timer?.invalidate(); timer = nil
+        if isBeingDisabled || revertOnQuit, SpaceOrder.revert(prefs) { restartDock("Restarting the Dock to put Spaces back") }
+    }
+    private func reassert() {
+        guard prefs.current(SpaceOrder.key) as? Bool != false else { return }
+        if SpaceOrder.apply(prefs) { restartDock("Spaces were set to rearrange again: turned it back off") }
+        refresh()
     }
     private func restartDock(_ message: String) {
-        Toast.show(message, icon: "arrow.clockwise")
+        guard restartNow else { Notify.toast(toasts, "Saved. Takes effect the next time the Dock restarts or you log in", icon: "clock"); return }
+        Notify.toast(toasts, message, icon: "arrow.clockwise")
         DockProcess.restart()
     }
     func refresh() { current = SpaceOrder.describe(prefs.current(SpaceOrder.key)) }
@@ -49,8 +65,16 @@ final class FixedSpaceOrderFeature: Feature {
 struct FixedSpaceOrderSettings: View {
     @ObservedObject var f: FixedSpaceOrderFeature
     var body: some View {
-        SettingsGroup(footer: "Turning this on or off restarts the Dock once. Your previous setting is remembered and restored when you turn it off.") {
-            SettingsRow("Rearrange Spaces by recent use") { Text(f.current).foregroundStyle(.secondary) }
+        VStack(alignment: .leading, spacing: 16) {
+            SettingsGroup(footer: "Turning this on or off restarts the Dock once. Your previous setting is remembered and restored when you turn it off.") {
+                SettingsRow("Rearrange Spaces by recent use") { Text(f.current).foregroundStyle(.secondary) }
+            }
+            SettingsGroup("Behaviour", footer: "Changes here take effect the next time the feature starts.") {
+                ToggleRow("Restart the Dock right away", detail: "Off: the change waits until the Dock restarts or you log in.", isOn: $f.restartNow)
+                ToggleRow("Keep it off", detail: "Checks once a minute and turns rearranging off again if something switched it back on.", isOn: $f.watch)
+                ToggleRow("Put back when this app quits", detail: "Otherwise the setting stays while the app is closed.", isOn: $f.revertOnQuit)
+                ToggleRow("Show messages", isOn: $f.toasts)
+            }
         }.onAppear { f.refresh() }
     }
 }

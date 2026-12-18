@@ -61,7 +61,14 @@ enum DisplayID {
 
 final class WorkspacesFeature: Feature {
     @Setting("workspaces.layouts") var layouts: [SavedLayout] = []
+    /// Things the user made, not options: survive "Reset to defaults".
+    override var keysKeptOnReset: Set<String> { ["workspaces.layouts"] }
     @Setting("workspaces.auto") var autoRestore = true
+    @Setting("workspaces.settle") var settleDelay = 3.0
+    @Setting("workspaces.launchWait") var launchWait = 12.0
+    @Setting("workspaces.includeHidden") var includeHidden = false
+    @Setting("workspaces.ignored") var ignored: [String] = []
+    @Setting("workspaces.toasts") var toasts = true
     private var observers = Observers()
     private var known: [String] = []
     private var pending: DispatchWorkItem?
@@ -93,7 +100,7 @@ final class WorkspacesFeature: Feature {
             }
         }
         pending = w // displays come up one after another: wait until they settle
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: w)
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.5, settleDelay), execute: w)
     }
 
     override var commands: [QoLCommand] {
@@ -105,20 +112,21 @@ final class WorkspacesFeature: Feature {
 
     func save(name: String?, replacing old: SavedLayout? = nil) {
         let screens = Screens.current(), ids = Dictionary(screens.map { ($0.id, DisplayID.uuid($0.id)) }, uniquingKeysWith: { a, _ in a })
-        let apps = WindowCatalog.apps().filter { !$0.hidden }
+        let hidden = includeHidden, ignored = Set(ignored)
+        let apps = WindowCatalog.apps().filter { (hidden || !$0.hidden) && !ignored.contains($0.bundleID) }
         background({ WindowCatalog.load(apps).filter { !$0.minimized && !$0.otherSpace } }) { [weak self] items in
             guard let self else { return }
             let w = items.compactMap { i -> SavedWindow? in
                 guard let s = SnapMath.screen(for: i.bounds, in: screens), !i.bundleID.isEmpty else { return nil }
                 return SavedWindow(bundleID: i.bundleID, title: i.title, display: ids[s.id] ?? "", unit: LayoutMatch.unit(i.bounds, in: s.visible))
             }
-            guard !w.isEmpty else { Toast.show("No windows to save", icon: "rectangle.3.group"); return }
+            guard !w.isEmpty else { Notify.toast(toasts, "No windows to save", icon: "rectangle.3.group"); return }
             if let old, let n = layouts.firstIndex(where: { $0.id == old.id }) {
                 layouts[n].windows = w; layouts[n].displays = ids.values.sorted()
             } else {
                 layouts.append(SavedLayout(name: name?.isEmpty == false ? name! : "Layout \(layouts.count + 1)", displays: ids.values.sorted(), windows: w))
             }
-            Toast.show("Saved \(w.count) windows", icon: "rectangle.3.group")
+            Notify.toast(toasts, "Saved \(w.count) windows", icon: "rectangle.3.group")
         }
     }
 
@@ -131,15 +139,16 @@ final class WorkspacesFeature: Feature {
             NSWorkspace.shared.openApplication(at: u, configuration: c) { _, _ in }
         }
         // Apps that are still starting get their windows placed as they appear.
+        let tries = missing.isEmpty ? 1 : max(1, Int(launchWait.rounded()))
         Task { [weak self] in
             var placed = Set<Int>()
-            for attempt in 0..<(missing.isEmpty ? 1 : 12) {
+            for attempt in 0..<tries {
                 if attempt > 0 { try? await Task.sleep(for: .seconds(1)) }
                 guard let self, isRunning else { return }
                 placed = await place(l, skipping: placed)
                 if placed.count == l.windows.count { break }
             }
-            Toast.show("\(l.name): \(placed.count) of \(l.windows.count) windows placed", icon: "rectangle.3.group")
+            Notify.toast(self?.toasts ?? true, "\(l.name): \(placed.count) of \(l.windows.count) windows placed", icon: "rectangle.3.group")
         }
     }
     private func place(_ l: SavedLayout, skipping done: Set<Int>) async -> Set<Int> {
@@ -172,9 +181,13 @@ struct WorkspacesSettings: View {
                     TextField("Name", text: $name).textFieldStyle(.roundedBorder)
                     Button("Save") { f.save(name: name); name = "" }
                 }.disabled(!f.isRunning)
-                SettingsRow("Restore when displays change", detail: "Uses the newest layout saved with the same set of displays.") {
-                    Toggle("Restore when displays change", isOn: $f.autoRestore).toggleStyle(.switch)
-                }
+                ToggleRow("Include hidden apps", detail: "Also save the windows of apps hidden with ⌘H.", isOn: $f.includeHidden)
+            }
+            SettingsGroup("Restoring") {
+                ToggleRow("Restore when displays change", detail: "Uses the newest layout saved with the same set of displays.", isOn: $f.autoRestore)
+                if f.autoRestore { SliderRow("Wait for displays to settle", value: $f.settleDelay, in: 0.5...15) { String(format: "%.1f s", $0) } }
+                SliderRow("Wait for apps to open", value: $f.launchWait, in: 1...60) { "\(Int($0)) s" }
+                ToggleRow("Show messages", isOn: $f.toasts)
             }
             SettingsGroup("Layouts") {
                 if f.layouts.isEmpty { Text("No layouts saved yet").foregroundStyle(.secondary) }
@@ -195,6 +208,7 @@ struct WorkspacesSettings: View {
                     }
                 }
             }
+            AppListEditor("Never saved", apps: $f.ignored, footer: "Windows of these apps are left out of new layouts.")
         }
     }
 }

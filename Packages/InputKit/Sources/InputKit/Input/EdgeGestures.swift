@@ -98,8 +98,13 @@ final class EdgeGestures: Feature {
     @Setting("edge-gestures.step") var step = 0.05 { didSet { apply() } }
     /// Quarter steps for volume and brightness.
     @Setting("edge-gestures.fine") var fine = false
-    private var token: TouchHub.Token?
+    /// Slide the other way to increase.
+    @Setting("edge-gestures.reverse") var reverse = false
     /// At most this many steps act per delivery, so a flick cannot jump from silent to full.
+    @Setting("edge-gestures.max-steps") var maxSteps = 4
+    @Setting("edge-gestures.haptic") var haptic = false
+    @Setting("edge-gestures.apps") var apps = AppFilter()
+    private var token: TouchHub.Token?
     static let maxStepsPerFrame = 4
 
     init() {
@@ -121,7 +126,9 @@ final class EdgeGestures: Feature {
         TouchHub.shared.edgeConfig = c
     }
     func handle(_ s: EdgeStep) {
-        let n = min(abs(s.count), Self.maxStepsPerFrame), up = s.count > 0
+        let n = min(abs(s.count), max(maxSteps, 1)), up = (s.count > 0) != reverse
+        guard n > 0, actions[s.edge] != .none, apps.allowsFrontmost() else { return }
+        Feedback.haptic(haptic)
         for _ in 0..<n {
             switch actions[s.edge] {
             case .none: return
@@ -159,6 +166,14 @@ private struct EdgeGesturesView: View {
             SliderRow("Edge width", value: $f.zone, in: 0.04...0.15) { "\(Int(($0 * 100).rounded()))%" }
             SliderRow("Slide per step", value: $f.step, in: 0.02...0.12) { "\(Int(($0 * 100).rounded()))%" }
             SettingsRow("Fine volume and brightness", detail: "Quarter steps, as with ⌥⇧.") { Toggle("Fine steps", isOn: $f.fine).toggleStyle(.switch).labelsHidden() }
+            SettingsRow("Most steps per flick", detail: "Limits how far one quick flick can go.") {
+                Picker("Most steps per flick", selection: $f.maxSteps) { ForEach([1, 2, 4, 8, 16], id: \.self) { Text("\($0)").tag($0) } }.frame(width: 80)
+            }
         }
+        SettingsGroup("Behaviour") {
+            ToggleRow(title: "Reverse direction", detail: "Slide left or down to increase.", isOn: $f.reverse)
+            ToggleRow(title: "Haptic tap on every step", detail: "Force Touch trackpads only.", isOn: $f.haptic)
+        }
+        AppFilterSection(footer: "The frontmost app counts.", filter: $f.apps)
     }
 }

@@ -6,6 +6,8 @@ import QoLCore
 
 @MainActor
 final class FileShelfFeature: Feature {
+    /// Reset to defaults keeps these. Pinned and watched folders are the user's own lists.
+    override var keysKeptOnReset: Set<String> { ["file-shelf.pinned", "file-shelf.watched"] }
     @Setting("file-shelf.basket") var basketOnShake = true
     @Setting("file-shelf.removeAfterDrag") var removeAfterDrag = false
     @Setting("file-shelf.askClear") var askBeforeClear = true
@@ -13,6 +15,12 @@ final class FileShelfFeature: Feature {
     @Setting("file-shelf.pinned") var pinned: [ShelfFolder] = []
     /// Folders whose new files appear on the shelf or in the basket.
     @Setting("file-shelf.watched") var watched: [ShelfFolder] = []
+    @Setting("file-shelf.thumbSize") var thumbSize = ShelfThumb.medium
+    @Setting("file-shelf.sort") var sort = ShelfSort.oldest
+    @Setting("file-shelf.names") var showNames = true
+    @Setting("file-shelf.shake") var shakeSensitivity = ShakeSensitivity.normal
+    /// Shelf items listed in the chosen order.
+    var sortedItems: [ShelfItem] { sort.apply(store.items) }
     let store: ShelfStore
     private var monitors: [Any] = []
     private var shake = ShakeDetector()
@@ -54,6 +62,7 @@ final class FileShelfFeature: Feature {
 
     func updateShake() {
         monitors.forEach(NSEvent.removeMonitor); monitors = []
+        shake = shakeSensitivity.detector()
         guard basketOnShake, !Settings.isTesting else { return }
         // Delivered only while a button is down, so this is idle the rest of the time.
         if let m = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp], handler: { [weak self] e in
@@ -223,6 +232,8 @@ final class FileShelfFeature: Feature {
         store.remove(Set(all.map(\.id)))
     }
 
+    override func settingsDidReset() { if isRunning { updateShake() } }
+
     override var commands: [QoLCommand] {
         [QoLCommand(id: "file-shelf.show", title: "Show File Shelf", icon: "tray.full") { NotchFeature.show(tab: "file-shelf.page") },
          QoLCommand(id: "file-shelf.basket", title: "Show Drop Basket", icon: "basket") { [weak self] in self?.showBasket() },
@@ -260,12 +271,21 @@ private struct ShelfSettings: View {
     @ObservedObject var f: FileShelfFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SettingsGroup("File shelf") {
+            SettingsGroup("Appearance") {
+                ChoiceRow("Thumbnails", ShelfThumb.allCases, selection: $f.thumbSize) { $0.title }
+                SwitchRow("File names on the Shelf tab", isOn: $f.showNames)
+                ChoiceRow("Order", ShelfSort.allCases, selection: $f.sort, segmented: false) { $0.title }
+            }
+            SettingsGroup("Behaviour") {
                 SettingsRow("Show a basket when you shake the pointer while dragging files", detail: "Drop into it, then drag the files out again, share them or move them to the notch. It hides when empty.") {
                     Toggle("", isOn: $f.basketOnShake).toggleStyle(.switch).onChange(of: f.basketOnShake) { if f.isRunning { f.updateShake() } }
                 }
-                SettingsRow("Remove files from the shelf after dragging them out") { Toggle("", isOn: $f.removeAfterDrag).toggleStyle(.switch) }
-                SettingsRow("Ask before clearing items made by the shelf") { Toggle("", isOn: $f.askBeforeClear).toggleStyle(.switch) }
+                if f.basketOnShake {
+                    ChoiceRow("Shake needed", ShakeSensitivity.allCases, selection: $f.shakeSensitivity) { $0.title }
+                        .onChange(of: f.shakeSensitivity) { if f.isRunning { f.updateShake() } }
+                }
+                SwitchRow("Remove files from the shelf after dragging them out", isOn: $f.removeAfterDrag)
+                SwitchRow("Ask before clearing items made by the shelf", isOn: $f.askBeforeClear)
             }
             SettingsGroup("Pinned folders", footer: "Shown on the shelf and in the basket. Drop files on one to copy them there; click to open it.") {
                 ForEach(f.pinned) { p in
@@ -383,5 +403,50 @@ struct BasketView: View {
         .padding(12).background(Color(white: 0.09), in: .rect(cornerRadius: 22, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.14)))
         .environment(\.colorScheme, .dark).foregroundStyle(Ink.primary)
+    }
+}
+
+/// Size of the file previews on the Shelf tab.
+enum ShelfThumb: String, Codable, CaseIterable, Identifiable {
+    case small, medium, large
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+    var side: CGFloat { switch self { case .small: 38; case .medium: 50; case .large: 66 } }
+    /// Narrowest cell of the grid.
+    var cell: CGFloat { switch self { case .small: 72; case .medium: 88; case .large: 108 } }
+}
+
+/// Order of the files on the shelf. The stored order is the order they arrived in.
+enum ShelfSort: String, Codable, CaseIterable, Identifiable {
+    case oldest, newest, name, kind
+    var id: String { rawValue }
+    var title: String { switch self { case .oldest: "Oldest first"; case .newest: "Newest first"; case .name: "Name"; case .kind: "Kind" } }
+    func apply(_ items: [ShelfItem]) -> [ShelfItem] {
+        switch self {
+        case .oldest: items
+        case .newest: items.reversed()
+        case .name: items.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        case .kind:
+            items.enumerated().sorted { a, b in
+                let x = (a.element.name as NSString).pathExtension.lowercased(), y = (b.element.name as NSString).pathExtension.lowercased()
+                return x != y ? x < y : a.offset < b.offset
+            }.map(\.element)
+        }
+    }
+}
+
+/// How hard the pointer has to be shaken for the basket.
+enum ShakeSensitivity: String, Codable, CaseIterable, Identifiable {
+    case firm, normal, light
+    var id: String { rawValue }
+    var title: String { switch self { case .firm: "Firm"; case .normal: "Normal"; case .light: "Light" } }
+    func detector() -> ShakeDetector {
+        var d = ShakeDetector()
+        switch self {
+        case .firm: d.turns = 4; d.travel = 40
+        case .normal: break
+        case .light: d.turns = 2; d.travel = 24
+        }
+        return d
     }
 }

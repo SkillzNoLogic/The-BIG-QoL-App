@@ -29,10 +29,12 @@ struct MemoryStatus: Equatable, Sendable {
 /// Decides when automatic mode acts: only after the limit was exceeded several times in a row, then not again for a while.
 struct SwapPolicy {
     var limit: Int64, needed = 3, cooldown: TimeInterval = 1800
+    /// Critical memory pressure counts as over the limit even when swap is below it.
+    var onPressure = true
     private var over = 0, last = Date.distantPast
     init(limit: Int64) { self.limit = limit }
     mutating func shouldAct(_ m: MemoryStatus, now: Date) -> Bool {
-        over = m.swapUsed > limit || m.pressure >= 4 ? over + 1 : 0
+        over = m.swapUsed > limit || (onPressure && m.pressure >= 4) ? over + 1 : 0
         guard over >= needed, now.timeIntervalSince(last) >= cooldown else { return false }
         over = 0; last = now; return true
     }
@@ -47,6 +49,11 @@ struct SwapPolicy {
     @Setting("swap-cleaner.mode") var mode: Mode = .off
     @Setting("swap-cleaner.gigabytes") var gigabytes = 4.0
     @Setting("swap-cleaner.apps") var optIn: [OptIn] = []
+    @Setting("swap-cleaner.interval") var interval = 60.0
+    @Setting("swap-cleaner.needed") var needed = 3.0
+    @Setting("swap-cleaner.cooldown") var cooldown = 30.0
+    @Setting("swap-cleaner.pressure") var onPressure = true
+    @Setting("swap-cleaner.top") var topCount = 12.0
     @Published private(set) var status = MemoryStatus()
     @Published private(set) var top: [AppUsage] = []
     @Published private(set) var report: String?
@@ -59,13 +66,22 @@ struct SwapPolicy {
     override func start() throws { sync(); refresh() }
     override func stop() { ticker.stop(); top = []; window.close() }
     func setMode(_ m: Mode) { mode = m; if isRunning { sync() } }
+    func setInterval(_ s: Double) { interval = (s / 15).rounded() * 15; if isRunning { sync() } }
+    override func settingsDidReset() { policy = SwapPolicy(limit: Int64(gigabytes * 1e9)); configure(&policy) }
+    private func configure(_ p: inout SwapPolicy) { p.limit = Int64(gigabytes * 1e9); p.needed = max(1, Int(needed)); p.cooldown = max(5, cooldown) * 60; p.onPressure = onPressure }
     private func sync() {
-        policy = SwapPolicy(limit: Int64(gigabytes * 1e9))
+        policy = SwapPolicy(limit: Int64(gigabytes * 1e9)); configure(&policy)
         guard !Settings.isTesting, mode != .off else { ticker.stop(); return }
-        ticker.start(every: 60) { [weak self] in self?.tick() }
+        ticker.start(every: max(15, interval)) { [weak self] in self?.tick() }
+    }
+    /// Plain description of when automatic mode acts.
+    nonisolated static func ruleText(interval: Double, needed: Int, cooldown: Double, pressure: Bool) -> String {
+        let held = Double(max(1, needed)) * max(15, interval)
+        let span = held < 120 ? "\(Int(held)) seconds" : "\(Int((held / 60).rounded())) minutes"
+        return "Acts when swap stays above the limit\(pressure ? ", or memory pressure stays critical," : "") for \(span), then waits at least \(Int(max(5, cooldown))) minutes before acting again."
     }
     private func tick() {
-        status = .read(); policy.limit = Int64(gigabytes * 1e9)
+        status = .read(); configure(&policy)
         guard policy.shouldAct(status, now: Date()) else { return }
         Task { [weak self] in await self?.act() }
     }
@@ -83,7 +99,8 @@ struct SwapPolicy {
     func refresh() { Task { [weak self] in await self?.load() } }
     private func load() async {
         guard !loading else { return }; loading = true
-        let r = await Task.detached { (MemoryStatus.read(), Array(Procs.byApp(Procs.list()).sorted { $0.memory > $1.memory }.prefix(12))) }.value
+        let n = max(3, Int(topCount))
+        let r = await Task.detached { (MemoryStatus.read(), Array(Procs.byApp(Procs.list()).sorted { $0.memory > $1.memory }.prefix(n))) }.value
         loading = false; status = r.0; top = r.1
     }
     static func comparison(_ a: MemoryStatus, _ b: MemoryStatus) -> String {
@@ -141,13 +158,22 @@ struct SwapView: View {
                     if f.bundle(u) != nil { Button("Reopen…") { f.ask(u, relaunch: true) }.help("Quit and open again"); Button("Quit…") { f.ask(u, relaunch: false) } } }
             }
         }
-        SettingsGroup("Automatic", footer: "Acts when swap stays above the limit for three minutes, at most twice an hour. Apps are asked to quit, never forced, and the app in front is left alone. Choose only apps you can do without.") {
+        SettingsGroup("Automatic", footer: SwapCleaner.ruleText(interval: f.interval, needed: Int(f.needed), cooldown: f.cooldown, pressure: f.onPressure) + " Apps are asked to quit, never forced, and the app in front is left alone. Choose only apps you can do without.") {
             SettingsRow("When swap is high") { Picker("When swap is high", selection: Binding(get: { f.mode }, set: f.setMode)) { ForEach(SwapCleaner.Mode.allCases, id: \.self) { Text($0.rawValue) } }.fixedSize() }
             SliderRow("Limit", value: $f.gigabytes, in: 1...32) { "\(Int($0)) GB" }
             if f.mode == .quit {
                 ForEach($f.optIn, id: \.id) { $o in HStack { Text(o.name); Spacer(); Toggle("Open again", isOn: $o.relaunch); Button { f.optIn.removeAll { $0.id == o.id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).accessibilityLabel("Remove \(o.name)") } }
                 Button("Add App…") { if let u = pickApplication(), let a = AppInventory.basics(u), !f.optIn.contains(where: { $0.id == a.bundleID }) { f.optIn.append(.init(id: a.bundleID, name: a.name)) } }
             }
+        }
+        SettingsGroup("Advanced", footer: "Checks cost almost nothing. A longer wait avoids reacting to short spikes.") {
+            SliderRow("Check every", value: Binding(get: { f.interval }, set: f.setInterval), in: 15...600) { $0 < 60 ? "\(Int($0)) s" : String(format: "%.1f min", $0 / 60) }
+            SliderRow("Over the limit for", value: Binding(get: { f.needed }, set: { f.needed = $0.rounded() }), in: 1...10) { "\(Int($0)) check\(Int($0) == 1 ? "" : "s")" }
+            SliderRow("Then wait at least", value: Binding(get: { f.cooldown }, set: { f.cooldown = ($0 / 5).rounded() * 5 }), in: 5...240) { "\(Int($0)) min" }
+            SettingsRow("Also act on critical memory pressure", detail: "Even while swap is below the limit.") { Toggle("Also act on critical memory pressure", isOn: $f.onPressure).toggleStyle(.switch) }
+        }
+        SettingsGroup("Display") {
+            SliderRow("Apps listed", value: Binding(get: { f.topCount }, set: { f.topCount = $0.rounded(); f.refresh() }), in: 3...40) { "\(Int($0))" }
         }
     }
     private func stat(_ t: String, _ v: String) -> some View { VStack(alignment: .leading) { Text(t).font(.caption).foregroundStyle(.secondary); Text(v).monospacedDigit().bold() } }

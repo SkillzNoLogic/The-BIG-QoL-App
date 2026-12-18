@@ -49,6 +49,14 @@ struct AwakeTriggers: Equatable {
 }
 
 enum AwakeLogic {
+    static let defaultPresets = [15, 30, 60, 120, 240, 480]
+    /// "15, 30 90" -> [15, 30, 90]: whole minutes from 1 minute to 24 hours, sorted, without repeats.
+    static func presets(_ text: String) -> [Int] {
+        Array(Set(text.split { !$0.isNumber }.compactMap { Int($0) }.filter { (1...1440).contains($0) })).sorted()
+    }
+    static func presetTitle(_ m: Int) -> String {
+        m < 60 || m % 60 != 0 ? "\(m) minute\(m == 1 ? "" : "s")" : "\(m / 60) hour\(m == 60 ? "" : "s")"
+    }
     enum Verdict: Equatable { case keep, pause(String), end(String) }
     struct Conditions { var now = Date(), power = PowerInfo(), appRunning = true, lastDownload: Date? }
     static let downloadGrace: TimeInterval = 90
@@ -133,9 +141,16 @@ final class StayAwakeFeature: Feature {
     @Setting("stay-awake.lidMinBattery") var lidMinBattery = 30
     @Setting("stay-awake.displayMaySleep") var displayMaySleep = false
     @Setting("stay-awake.lidOurs") private var lidOurs = false // survives crashes
+    /// Internal state, not options: survives "Reset to defaults".
+    override var keysKeptOnReset: Set<String> { ["stay-awake.lidOurs"] }
     @Setting("stay-awake.whileApps") var whileApps: [String] = []
     @Setting("stay-awake.whileAC") var whileAC = false
     @Setting("stay-awake.whileExternalDisplay") var whileExternalDisplay = false
+    @Setting("stay-awake.toasts") var toasts = true
+    @Setting("stay-awake.endSound") var endSound = SoundChoice.none
+    @Setting("stay-awake.presets") var presets = AwakeLogic.defaultPresets
+    @Setting("stay-awake.toggleMinutes") var toggleMinutes = 0
+    @Setting("stay-awake.lidDisplayOff") var lidDisplayOff = true
     @Published private(set) var lidUntil: Date?
     @Published private(set) var session: AwakeSession?
     @Published private(set) var paused: String?
@@ -230,7 +245,7 @@ final class StayAwakeFeature: Feature {
         // Stopped by hand, or an automatic session ended for battery: rules wait until they stop applying once.
         if started, byUser || (s.isAutomatic && !byRule) { triggerSuppressed = true }
         session = nil; paused = nil
-        if let reason { Toast.show("Stay awake off: \(reason)", icon: "moon") }
+        if let reason { endSound.play(); Notify.toast(toasts, "Stay awake off: \(reason)", icon: "moon") }
         // A rule may apply now that a timed session is over.
         if !byRule { evaluateTriggers() }
     }
@@ -305,7 +320,7 @@ final class StayAwakeFeature: Feature {
         let closed = PowerInfo.lidClosed
         if let why = LidLogic.stopReason(power: .current(), minBattery: lidMinBattery, thermal: ProcessInfo.processInfo.thermalState, lidClosed: closed, now: Date(), until: lidUntil) { stopLid(why); return }
         // macOS leaves the built-in panel lit when the lid shuts and sleep is off.
-        if closed == true, lidWasClosed == false, !NSScreen.screens.contains(where: { CGDisplayIsBuiltin($0.displayID) == 0 }) { PowerActions.displayOff() }
+        if lidDisplayOff, closed == true, lidWasClosed == false, !NSScreen.screens.contains(where: { CGDisplayIsBuiltin($0.displayID) == 0 }) { PowerActions.displayOff() }
         lidWasClosed = closed
     }
     func repairLeftover() {
@@ -324,14 +339,16 @@ final class StayAwakeFeature: Feature {
         guard let a = NSWorkspace.shared.frontmostApplication, a.processIdentifier != getpid() else { Toast.show("Switch to the app first", icon: "app"); return }
         begin(.appQuits(a.processIdentifier, a.localizedName ?? "the app")); announce()
     }
-    private func announce() { if let s = session { Toast.show("Staying awake. \(s.title)", icon: "cup.and.saucer.fill") } }
+    private func announce() { if let s = session { Notify.toast(toasts, "Staying awake. \(s.title)", icon: "cup.and.saucer.fill") } }
+    /// What the toggle command and the notch button start.
+    func beginDefault() { begin(toggleMinutes > 0 ? .at(Date() + Double(toggleMinutes) * 60) : .never) }
 
     override var commands: [QoLCommand] {
         func c(_ id: String, _ t: String, _ i: String, off: Bool = false, _ go: @escaping @MainActor () -> Void) -> QoLCommand {
             QoLCommand(id: "stay-awake.\(id)", title: t, subtitle: "Power", icon: i, keywords: ["sleep", "caffeine", "power"], availableWhenOff: off, run: go)
         }
         return [
-            c("toggle", "Toggle Stay Awake", "cup.and.saucer") { [weak self] in guard let self else { return }; if session == nil { begin(.never); announce() } else { end("you turned it off", byUser: true) } },
+            c("toggle", "Toggle Stay Awake", "cup.and.saucer") { [weak self] in guard let self else { return }; if session == nil { beginDefault(); announce() } else { end("you turned it off", byUser: true) } },
             c("30-minutes", "Stay Awake for 30 Minutes", "timer") { [weak self] in self?.begin(.at(Date() + 1800)); self?.announce() },
             c("1-hour", "Stay Awake for 1 Hour", "timer") { [weak self] in self?.begin(.at(Date() + 3600)); self?.announce() },
             c("3-hours", "Stay Awake for 3 Hours", "timer") { [weak self] in self?.begin(.at(Date() + 10800)); self?.announce() },
@@ -354,7 +371,7 @@ final class StayAwakeFeature: Feature {
 struct AwakeWidget: View {
     @ObservedObject var f: StayAwakeFeature
     var body: some View {
-        Button { f.session == nil ? f.begin(.never) : f.end(nil, byUser: true) } label: {
+        Button { f.session == nil ? f.beginDefault() : f.end(nil, byUser: true) } label: {
             VStack(spacing: 6) {
                 Image(systemName: f.session == nil ? "cup.and.saucer" : "cup.and.saucer.fill").font(.title)
                 Text(f.session.map { f.paused ?? $0.title } ?? "Stay awake").font(.caption).multilineTextAlignment(.center).lineLimit(2)
@@ -379,7 +396,7 @@ struct StayAwakeSettings: View {
                     if f.session == nil {
                         Menu("Start") {
                             Button("Until I turn it off") { f.begin(.never) }
-                            ForEach([15, 30, 60, 120, 240, 480], id: \.self) { m in Button(m < 60 ? "\(m) minutes" : "\(m / 60) hour\(m == 60 ? "" : "s")") { go(m) } }
+                            ForEach(f.presets, id: \.self) { m in Button(AwakeLogic.presetTitle(m)) { go(m) } }
                             Divider()
                             Button("While downloading") { f.begin(.downloadsFinish) }
                             Menu("Until an app quits") {
@@ -396,6 +413,22 @@ struct StayAwakeSettings: View {
                 SettingsRow("Only on the power adapter") { Toggle("Only on the power adapter", isOn: $f.acOnly).toggleStyle(.switch) }
                 SliderRow("Stop at battery", value: .double($f.minBattery), in: 0...80) { "\(Int($0))%" }
             }.disabled(!f.isRunning)
+            SettingsGroup("Quick start", footer: "Durations offered in the Start menu, in minutes, separated by commas.") {
+                SettingsRow("Durations") {
+                    TextField("Durations", text: Binding(get: { f.presets.map(String.init).joined(separator: ", ") },
+                                                         set: { let p = AwakeLogic.presets($0); if !p.isEmpty { f.presets = p } })).frame(width: 200)
+                }
+                SettingsRow("Toggle and notch button start", detail: "What “Toggle Stay Awake” and the notch button do.") {
+                    Picker("Toggle starts", selection: $f.toggleMinutes) {
+                        Text("Until I turn it off").tag(0)
+                        ForEach(f.presets.contains(f.toggleMinutes) || f.toggleMinutes == 0 ? f.presets : f.presets + [f.toggleMinutes], id: \.self) { Text(AwakeLogic.presetTitle($0)).tag($0) }
+                    }.fixedSize()
+                }
+            }
+            SettingsGroup("Feedback") {
+                ToggleRow("Show messages", detail: "When it starts and stops. Warnings always show.", isOn: $f.toasts)
+                SoundRow("Sound when it ends", value: $f.endSound)
+            }
             SettingsGroup("Automatically", footer: "Starts by itself while any of these is true and stops when none is. Stopping it by hand keeps it off until the condition goes away once. A session you start yourself always takes priority.") {
                 SettingsRow("While on the power adapter") {
                     Toggle("While on the power adapter", isOn: $f.whileAC).toggleStyle(.switch).onChange(of: f.whileAC) { f.updateTriggers() }
@@ -422,6 +455,7 @@ struct StayAwakeSettings: View {
                         .foregroundStyle(.orange).font(.callout)
                 }
                 SliderRow("Stop at battery", value: .double($f.lidMinBattery), in: 10...90) { "\(Int($0))%" }
+                ToggleRow("Turn the built-in display off when the lid closes", detail: "macOS otherwise leaves it lit behind the closed lid.", isOn: $f.lidDisplayOff)
             }.disabled(!f.isRunning)
             SettingsGroup("Now") {
                 HStack { Button("Displays Off") { PowerActions.displayOff() }; Button("Lock Screen") { PowerActions.lock() }; Button("Screen Saver") { PowerActions.screenSaver() } }

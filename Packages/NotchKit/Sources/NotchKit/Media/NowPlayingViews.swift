@@ -4,6 +4,7 @@ import AppKit
 struct ArtworkView: View {
     let image: NSImage?
     var size: CGFloat
+    var shape = ArtShape.rounded
     var body: some View {
         Group {
             if let image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fill) }
@@ -14,7 +15,7 @@ struct ArtworkView: View {
                 }
             }
         }
-        .frame(width: size, height: size).clipShape(.rect(cornerRadius: size * 0.2, style: .continuous))
+        .frame(width: size, height: size).clipShape(.rect(cornerRadius: size * shape.radius, style: .continuous))
         .accessibilityHidden(true)
     }
 }
@@ -95,7 +96,7 @@ struct Scrubber: View {
                     if done { f.perform(.seek(v * m.duration)); drag = nil } else { drag = v }
                 } : nil)
                 HStack {
-                    Text(pos.clock); Spacer(); if m.duration > 0 { Text("-" + (m.duration - pos).clock) }
+                    Text(pos.clock); Spacer(); if m.duration > 0 { Text(f.showRemaining ? "-" + (m.duration - pos).clock : m.duration.clock) }
                 }.font(.system(size: 10, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(Ink.tertiary)
             }
         }
@@ -108,7 +109,7 @@ struct NowPlayingTile: View {
         if f.media.title.isEmpty { EmptyHint(icon: "music.note", title: "Nothing playing") }
         else {
             HStack(spacing: 14) {
-                Button(action: f.openPlayer) { ArtworkView(image: f.artwork, size: 92) }.buttonStyle(PressStyle()).accessibilityLabel("Open player")
+                Button(action: f.artworkClicked) { ArtworkView(image: f.artwork, size: 92, shape: f.artShape) }.buttonStyle(PressStyle()).accessibilityLabel(f.artClick.title)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .top, spacing: 4) { Text(f.media.title).notchTitle().lineLimit(1); Spacer(minLength: 0); PopOutButton(size: 18) }
                     Text(f.media.artist).notchCaption().lineLimit(1)
@@ -127,14 +128,14 @@ struct NowPlayingPage: View {
             EmptyHint(icon: "music.note", title: "Nothing playing", detail: f.sourceNote ?? "Start something in any player or browser and it appears here.")
         } else {
             HStack(spacing: 22) {
-                Button(action: f.openPlayer) {
-                    ArtworkView(image: f.artwork, size: 196).shadow(color: f.accent.opacity(0.28), radius: 22)
-                }.buttonStyle(PressStyle()).accessibilityLabel("Open player")
+                Button(action: f.artworkClicked) {
+                    ArtworkView(image: f.artwork, size: 196, shape: f.artShape).shadow(color: f.accent.opacity(0.28), radius: 22)
+                }.buttonStyle(PressStyle()).accessibilityLabel(f.artClick.title)
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(f.media.title).font(.system(size: 18, weight: .bold)).lineLimit(2)
-                            Text([f.media.artist, f.media.album].filter { !$0.isEmpty }.joined(separator: " · ")).font(.system(size: 12.5)).foregroundStyle(Ink.secondary).lineLimit(1)
+                            Text([f.media.artist, f.showAlbum ? f.media.album : ""].filter { !$0.isEmpty }.joined(separator: " · ")).font(.system(size: 12.5)).foregroundStyle(Ink.secondary).lineLimit(1)
                         }
                         Spacer()
                         PopOutButton()
@@ -145,16 +146,18 @@ struct NowPlayingPage: View {
                     Spacer(minLength: 8)
                     HStack {
                         GlyphButton("shuffle", "Shuffle", size: 26, tint: f.media.shuffled == true ? f.accent : Ink.secondary, filled: false) { f.perform(.shuffle(f.media.shuffled != true)) }
-                            .opacity(f.canShuffle ? 1 : 0).disabled(!f.canShuffle)
+                            .opacity(f.canShuffle && f.showShuffle ? 1 : 0).disabled(!f.canShuffle || !f.showShuffle)
                         Spacer(); TransportButtons(f: f, size: 34); Spacer()
                         Color.clear.frame(width: 26, height: 26)
                     }
-                    Spacer(minLength: 8)
-                    HStack(spacing: 8) {
-                        Image(systemName: "speaker.fill").font(.system(size: 10)).foregroundStyle(Ink.tertiary)
-                        LevelBar(value: f.volume, height: 4, label: f.volumeLabel) { v, _ in f.setVolumeLive(v) }
-                        Image(systemName: "speaker.wave.3.fill").font(.system(size: 10)).foregroundStyle(Ink.tertiary)
-                    }.help(f.volumeLabel)
+                    if f.showVolume {
+                        Spacer(minLength: 8)
+                        HStack(spacing: 8) {
+                            Image(systemName: "speaker.fill").font(.system(size: 10)).foregroundStyle(Ink.tertiary)
+                            LevelBar(value: f.volume, height: 4, label: f.volumeLabel) { v, _ in f.setVolumeLive(v) }
+                            Image(systemName: "speaker.wave.3.fill").font(.system(size: 10)).foregroundStyle(Ink.tertiary)
+                        }.help(f.volumeLabel)
+                    }
                 }.padding(.vertical, 8)
             }
         }

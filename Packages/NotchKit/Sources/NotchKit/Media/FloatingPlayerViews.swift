@@ -28,8 +28,8 @@ struct FloatingPlayerView: View {
                 }
             }
         }
-        .clipShape(.rect(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.12)))
+        .clipShape(.rect(cornerRadius: f.cornerRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: f.cornerRadius, style: .continuous).strokeBorder(.white.opacity(0.12)))
         .environment(\.colorScheme, .dark).foregroundStyle(Ink.primary)
     }
 
@@ -44,15 +44,15 @@ struct FloatingPlayerView: View {
         private var compact: some View {
             GeometryReader { g in
                 HStack(spacing: 12) {
-                    Button(action: m.openPlayer) { ArtworkView(image: m.artwork, size: min(g.size.height - 24, 120)) }
-                        .buttonStyle(PressStyle()).accessibilityLabel("Open player").disabled(m.media.title.isEmpty)
+                    Button(action: m.artworkClicked) { ArtworkView(image: m.artwork, size: min(g.size.height - 24, 120), shape: m.artShape) }
+                        .buttonStyle(PressStyle()).accessibilityLabel(m.artClick.title).disabled(m.media.title.isEmpty)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(alignment: .top, spacing: 6) {
                             TrackTitle(m: m, size: 13)
                             Spacer(minLength: 0)
                             WindowButtons(f: f)
                         }
-                        if let lyrics, g.size.height >= 118 { CompactLyric(l: lyrics, tint: m.accent) }
+                        if let lyrics, f.compactLyric, g.size.height >= 118 { CompactLyric(l: lyrics, tint: m.accent) }
                         Spacer(minLength: 0)
                         if !m.media.title.isEmpty {
                             HStack(spacing: 10) {
@@ -76,11 +76,11 @@ struct FloatingPlayerView: View {
                     EmptyHint(icon: "music.note", title: "Nothing playing", detail: m.sourceNote ?? "Start something in any player or browser and it appears here.").frame(maxHeight: 220)
                 } else {
                     HStack(spacing: 14) {
-                        Button(action: m.openPlayer) { ArtworkView(image: m.artwork, size: 108).shadow(color: m.accent.opacity(0.3), radius: 16) }
-                            .buttonStyle(PressStyle()).accessibilityLabel("Open player")
+                        Button(action: m.artworkClicked) { ArtworkView(image: m.artwork, size: 108, shape: m.artShape).shadow(color: m.accent.opacity(0.3), radius: 16) }
+                            .buttonStyle(PressStyle()).accessibilityLabel(m.artClick.title)
                         VStack(alignment: .leading, spacing: 8) {
                             TrackTitle(m: m, size: 15, lines: 2)
-                            ArtistButtons(f: f, artist: m.media.artist)
+                            if f.artistLinks { ArtistButtons(f: f, artist: m.media.artist) }
                         }
                         Spacer(minLength: 0)
                     }
@@ -91,11 +91,13 @@ struct FloatingPlayerView: View {
                         Spacer(); TransportButtons(f: m, size: 30); Spacer()
                         Color.clear.frame(width: 24, height: 24)
                     }
-                    HStack(spacing: 8) {
-                        Image(systemName: "speaker.fill").font(.system(size: 10)).foregroundStyle(Ink.tertiary)
-                        LevelBar(value: m.volume, height: 4, label: m.volumeLabel) { v, _ in m.setVolumeLive(v) }
-                        Image(systemName: "speaker.wave.3.fill").font(.system(size: 10)).foregroundStyle(Ink.tertiary)
-                    }.help(m.volumeLabel)
+                    if f.showVolume {
+                        HStack(spacing: 8) {
+                            Image(systemName: "speaker.fill").font(.system(size: 10)).foregroundStyle(Ink.tertiary)
+                            LevelBar(value: m.volume, height: 4, label: m.volumeLabel) { v, _ in m.setVolumeLive(v) }
+                            Image(systemName: "speaker.wave.3.fill").font(.system(size: 10)).foregroundStyle(Ink.tertiary)
+                        }.help(m.volumeLabel)
+                    }
                 }
                 PanePicker(f: f, tint: m.accent)
                 Group {

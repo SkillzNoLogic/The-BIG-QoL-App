@@ -35,6 +35,15 @@ struct ScrollDelta: Equatable {
         }
         axis(&lineY, &pointY, &fixedY); axis(&lineX, &pointX, &fixedX)
     }
+    /// Multiplies the distance. Line deltas never round down to nothing, so a slow notch still scrolls.
+    mutating func scale(_ k: Double) {
+        guard k > 0, k != 1 else { return }
+        func axis(_ line: inout Int64, _ point: inout Int64, _ fixed: inout Double) {
+            fixed *= k; point = Int64((Double(point) * k).rounded())
+            if line != 0 { let l = (Double(line) * k).rounded(); line = l == 0 ? line.signum() : Int64(l) }
+        }
+        axis(&lineY, &pointY, &fixedY); axis(&lineX, &pointX, &fixedX)
+    }
     /// Wheel turned vertically becomes a horizontal scroll, keeping its direction convention (down → right).
     mutating func sideways() {
         guard lineY != 0 || pointY != 0 || fixedY != 0 else { return }
@@ -81,6 +90,11 @@ final class ScrollReverser: Feature {
     @Setting("scroll-reverser.lines") var linesPerNotch = 0
     @Setting("scroll-reverser.sideways") var sidewaysKey = SidewaysKey.off
     @Setting("scroll-reverser.magic-mouse") var magicMouseIsMouse = true { didSet { syncTouch() } }
+    /// Distance multipliers; 1 leaves the scroll as macOS made it.
+    @Setting("scroll-reverser.mouse-speed") var mouseSpeed = 1.0
+    @Setting("scroll-reverser.trackpad-speed") var trackpadSpeed = 1.0
+    /// While held, every scroll passes untouched.
+    @Setting("scroll-reverser.pause-key") var pauseKey = HoldKey.off
     private var token: UUID?
     private var touch: TouchHub.Token?
     private var touchedMouse = false
@@ -109,11 +123,12 @@ final class ScrollReverser: Feature {
         // Decide once per gesture, so that momentum keeps the direction of the fingers that caused it.
         if phase == 1 || phase == 128 { touchedMouse = magicMouseIsMouse && TouchHub.shared.lastTouchWasMouse; gestureLeftAlone = LeaveAlone.shared.applies() }
         let leftAlone = (phase != 0 || momentum != 0) ? gestureLeftAlone : LeaveAlone.shared.applies()
-        if leftAlone { return }
+        if leftAlone || pauseKey.isHeld(e.flags) { return }
         let continuous = e.getIntegerValueField(.scrollWheelEventIsContinuous) != 0
         let s = ScrollSource.classify(continuous: continuous, phase: phase, momentum: momentum, touchedMouse: touchedMouse)
         var d = ScrollDelta(e)
         if s == .wheel, !continuous { d.setLinesPerNotch(linesPerNotch) }
+        d.scale(s == .wheel ? mouseSpeed : trackpadSpeed)
         d.reverse(vertical: s == .wheel ? mouseVertical : trackpadVertical, horizontal: s == .wheel ? mouseHorizontal : trackpadHorizontal)
         if s == .wheel, sidewaysKey.isHeld(e.flags) {
             d.sideways()
@@ -138,13 +153,32 @@ private struct ScrollReverserView: View {
             SettingsRow("Scroll sideways while holding", detail: "The wheel scrolls horizontally while this key is held.") {
                 Picker("Scroll sideways while holding", selection: $f.sidewaysKey) { ForEach(SidewaysKey.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 130)
             }
+            SliderRow("Wheel speed", value: $f.mouseSpeed, in: 0.25...4) { String(format: "%.2f×", $0) }
             SettingsRow("Treat Magic Mouse as a mouse") { Toggle("Treat Magic Mouse as a mouse", isOn: $f.magicMouseIsMouse).toggleStyle(.switch) }
         }
         SettingsGroup("Trackpad") {
             SettingsRow("Reverse vertical") { Toggle("Reverse trackpad vertical", isOn: $f.trackpadVertical).toggleStyle(.switch) }
             SettingsRow("Reverse horizontal") { Toggle("Reverse trackpad horizontal", isOn: $f.trackpadHorizontal).toggleStyle(.switch) }
+            SliderRow("Scroll speed", value: $f.trackpadSpeed, in: 0.25...4) { String(format: "%.2f×", $0) }
+        }
+        SettingsGroup("Advanced", footer: "Speeds of 1.00× leave the distance as macOS sets it.") {
+            HoldKeyRow(title: "Leave scrolling alone while holding", detail: "For apps where the usual direction is easier, for a moment.", key: $f.pauseKey)
         }
         LeaveAloneSection()
+    }
+}
+
+/// Spinning the wheel quickly adds distance to each notch. Pure.
+struct WheelAcceleration {
+    var amount = 0.0
+    private var last = -1.0, streak = 0
+    init(amount: Double = 0) { self.amount = amount }
+    /// Notches closer than this count as one spin.
+    static let gap = 0.12
+    mutating func factor(at t: Double) -> Double {
+        streak = last >= 0 && t >= last && t - last < Self.gap ? min(streak + 1, 10) : 0
+        last = t
+        return amount > 0 ? 1 + amount * Double(streak) * 0.5 : 1
     }
 }
 
@@ -181,6 +215,13 @@ struct ScrollAnimator {
 final class SmoothScroll: Feature {
     @Setting("smooth-scroll.step") var step = 40.0
     @Setting("smooth-scroll.duration") var duration = 0.35
+    /// 0 off: every notch goes the same distance.
+    @Setting("smooth-scroll.acceleration") var acceleration = 0.0
+    @Setting("smooth-scroll.horizontal") var horizontal = true
+    /// While held, notches pass as they are.
+    @Setting("smooth-scroll.bypass-key") var bypassKey = HoldKey.off
+    private var accel = WheelAcceleration()
+    var clock: (CGEvent) -> Double = EventClock.seconds
     private var token: UUID?
     private let ticker = FrameTicker()
     private(set) var animator = ScrollAnimator()
@@ -203,12 +244,15 @@ final class SmoothScroll: Feature {
         guard e.getIntegerValueField(.scrollWheelEventIsContinuous) == 0 else { settle(); return .pass }
         // Control-scroll is the system zoom, and many apps zoom with Command: they want real notches.
         if !e.flags.intersection([.maskControl, .maskCommand]).isEmpty { settle(); return .pass }
-        if LeaveAlone.shared.applies() { settle(); return .pass }
-        let n = ScrollDelta(e).notches
+        if bypassKey.isHeld(e.flags) || LeaveAlone.shared.applies() { settle(); return .pass }
+        var n = ScrollDelta(e).notches
+        if !horizontal { if n.y == 0 { return .pass }; n.x = 0 }
         guard n.y != 0 || n.x != 0 else { return .pass }
         flags = e.flags
         animator.duration = duration
-        animator.add(y: n.y * step, x: n.x * step)
+        accel.amount = acceleration
+        let k = step * accel.factor(at: clock(e))
+        animator.add(y: n.y * k, x: n.x * k)
         if !ticker.isRunning { ticker.start { [weak self] dt in self?.tick(dt) } }
         return .consume
     }
@@ -230,6 +274,11 @@ private struct SmoothScrollView: View {
         SettingsGroup("Feel") {
             SliderRow("Distance per notch", value: $f.step, in: 10...150) { "\(Int($0)) px" }
             SliderRow("Glide time", value: $f.duration, in: 0.1...1.2) { String(format: "%.2f s", $0) }
+            SliderRow("Acceleration", value: $f.acceleration, in: 0...1) { $0 < 0.01 ? "Off" : "\(Int(($0 * 100).rounded()))%" }
+        }
+        SettingsGroup("Behaviour", footer: "Acceleration makes a fast spin go further than slow notches. ⌘ and ⌃ always scroll in plain notches, for zooming.") {
+            ToggleRow(title: "Smooth sideways scrolling", detail: "Tilt wheels and horizontal wheels.", isOn: $f.horizontal)
+            HoldKeyRow(title: "Plain notches while holding", key: $f.bypassKey)
         }
         LeaveAloneSection()
     }

@@ -41,14 +41,16 @@ enum BrightnessScale {
         let soft = b.map { 0.12 + 0.88 * min(max($0, 0), 1) } ?? 1
         return soft * (1 - min(max(dim, 0), maxDim))
     }
-    static func step(brightness b: Double, dim d: Double, up: Bool, size: Double = 1 / 16, allowDim: Bool) -> (brightness: Double, dim: Double) {
+    /// `floor`: the keys never take the backlight below this; extra dimming starts from there.
+    static func step(brightness b: Double, dim d: Double, up: Bool, size: Double = 1 / 16, allowDim: Bool, floor: Double = 0) -> (brightness: Double, dim: Double) {
         func snap(_ v: Double) -> Double { (v / size).rounded() * size }
+        let low = min(max(floor, 0), 1)
         if up {
             if d > 0.001 { return (b, max(0, snap(d - size))) }
-            return (min(1, snap(b + size)), 0)
+            return (min(1, max(low, snap(b + size))), 0)
         }
-        if b > 0.001 { return (max(0, snap(b - size)), d) }
-        return (0, allowDim ? min(maxDim, snap(d + size)) : d)
+        if b > low + 0.001 { return (max(low, snap(b - size)), d) }
+        return (min(b, low), allowDim ? min(maxDim, snap(d + size)) : d)
     }
 }
 

@@ -119,8 +119,10 @@ enum OpenAIWire {
         return ["role": "user", "content": [["type": "text", "text": .string(text)], ["type": "image_url", "image_url": ["url": .string("data:image/png;base64," + png.base64EncodedString())]]]]
     }
     static func results(_ r: [(id: String, text: String, isError: Bool)]) -> [JSONValue] { r.map { ["role": "tool", "tool_call_id": .string($0.id), "content": .string(($0.isError ? "Error: " : "") + $0.text)] } }
-    static func body(model: String, system: String, messages: [JSONValue], tools: [ToolSpec]) -> JSONValue {
+    static func body(model: String, system: String, messages: [JSONValue], tools: [ToolSpec], maxTokens: Int? = nil, temperature: Double? = nil) -> JSONValue {
         var b: [String: JSONValue] = ["model": .string(model), "stream": true, "messages": .array((system.isEmpty ? [] : [["role": "system", "content": .string(system)]]) + messages)]
+        if let maxTokens { b["max_tokens"] = .int(maxTokens) }
+        if let temperature { b["temperature"] = .double(temperature) }
         if !tools.isEmpty { b["tools"] = .array(tools.map { ["type": "function", "function": ["name": .string($0.name), "description": .string($0.description), "parameters": $0.schema]] }) }
         return .object(b)
     }

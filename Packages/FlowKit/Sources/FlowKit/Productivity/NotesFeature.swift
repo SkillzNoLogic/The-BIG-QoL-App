@@ -4,9 +4,21 @@ import UniformTypeIdentifiers
 import QoLCore
 
 @MainActor final class NotesFeature: Feature {
+    /// Where the notes are, their Apple Notes links and open tabs: kept when the options are reset.
+    override var keysKeptOnReset: Set<String> { ["notes.folder", "notes.links", "notes.tabs"] }
     @Setting("notes.folder") var folder = ""
     @Setting("notes.links") var links: [String: NoteSync.Link] = [:]
     @Setting("notes.tabs") var tabs = NoteTabs()
+    @Setting("notes.fontSize") var fontSize = 13.0
+    @Setting("notes.monospaced") var monospaced = false
+    @Setting("notes.width") var width = 700.0
+    @Setting("notes.height") var height = 440.0
+    @Setting("notes.showList") var showList = true
+    @Setting("notes.openInPreview") var openInPreview = false
+    @Setting("notes.saveDelay") var saveDelay = 0.8
+    @Setting("notes.sortByTitle") var sortByTitle = false
+    @Setting("notes.fileExtension") var fileExtension = "md"
+    @Setting("notes.widgetCount") var widgetCount = 3
     @Published var preview = false
     @Published private(set) var notes: [NoteFile] = []
     @Published var current: NoteFile?
@@ -35,13 +47,15 @@ import QoLCore
         s.setCancelHandler { Darwin.close(fd) }; s.resume(); watcher = s
     }
     func reload() {
-        let d = directory, q = query
+        let d = directory, q = query, byTitle = sortByTitle
         searchTask?.cancel()
         searchTask = Task { [weak self] in
-            let n = await Task.detached { NoteStore.search(d, q, recursive: false) }.value
+            let n = await Task.detached { Self.ordered(NoteStore.search(d, q, recursive: false), byTitle: byTitle && q.trimmed.isEmpty) }.value
             guard !Task.isCancelled else { return }; self?.notes = n
         }
     }
+    /// Newest first, or by title when the user prefers. Search results keep their relevance order.
+    nonisolated static func ordered(_ n: [NoteFile], byTitle: Bool) -> [NoteFile] { byTitle ? n.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending } : n }
     func open(_ n: NoteFile) {
         saveNow()
         guard let t = try? String(contentsOf: n.url, encoding: .utf8) else { message = "“\(n.title)” could not be read"; return }
@@ -56,7 +70,7 @@ import QoLCore
     private func scheduleSave() {
         dirty = true; saveWork?.cancel()
         let w = DispatchWorkItem { [weak self] in self?.saveNow() }
-        saveWork = w; DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: w)
+        saveWork = w; DispatchQueue.main.asyncAfter(deadline: .now() + saveDelay.clamped(to: 0.2...10), execute: w)
     }
     func saveNow() {
         saveWork?.cancel(); saveWork = nil
@@ -64,7 +78,7 @@ import QoLCore
         guard current != nil || !text.trimmed.isEmpty else { return }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let u = current?.url ?? NoteStore.unique(NoteStore.title(of: text), in: directory)
+            let u = current?.url ?? NoteStore.unique(NoteStore.title(of: text), in: directory, ext: noteExtension)
             switch try NoteStore.save(text, to: u, known: known) {
             case .saved(let s): known = NoteStore.modified(s); if current == nil { current = NoteFile(url: s, title: s.deletingPathExtension().lastPathComponent, preview: "", modified: Date()); tabs.open(s.lastPathComponent) }
             case .conflict(let c): message = "Another app changed this note. Your text is in “\(c.lastPathComponent)”."; current = NoteFile(url: c, title: c.deletingPathExtension().lastPathComponent, preview: "", modified: Date()); known = NoteStore.modified(c); tabs.open(c.lastPathComponent)
@@ -73,7 +87,7 @@ import QoLCore
         } catch { dirty = true; message = error.localizedDescription }
     }
     func capture(_ s: String) {
-        do { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true); let u = NoteStore.unique(NoteStore.title(of: s), in: directory); try s.write(to: u, atomically: true, encoding: .utf8); reload(); Toast.show("Note saved", icon: "note.text") } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") }
+        do { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true); let u = NoteStore.unique(NoteStore.title(of: s), in: directory, ext: noteExtension); try s.write(to: u, atomically: true, encoding: .utf8); reload(); Toast.show("Note saved", icon: "note.text") } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") }
     }
     func rename(_ n: NoteFile) {
         guard let t = askText("Rename Note", value: n.title)?.trimmed, !t.isEmpty else { return }
@@ -178,7 +192,11 @@ import QoLCore
             } catch { message = error.localizedDescription }
         }
     }
-    func show() { if panel.isOpen { panel.close(); return }; panel.show(CGSize(width: 700, height: 440)) { NotesPanel(f: self, close: { [weak self] in self?.panel.close() }) } }
+    var noteExtension: String { fileExtension == "txt" ? "txt" : "md" }
+    func show() {
+        if panel.isOpen { panel.close(); return }
+        if openInPreview, !text.trimmed.isEmpty { preview = true }
+        panel.show(CGSize(width: width.clamped(to: 420...1600), height: height.clamped(to: 280...1200))) { NotesPanel(f: self, close: { [weak self] in self?.panel.close() }) } }
     override var commands: [QoLCommand] {
         [QoLCommand(id: "notes.show", title: "Show Notes", icon: "note.text") { [weak self] in self?.show() },
          QoLCommand(id: "notes.new", title: "New Note", icon: "square.and.pencil") { [weak self] in guard let self else { return }; self.new(); self.panel.close(); self.show() },
@@ -195,7 +213,7 @@ struct NotesPanel: View {
     @FocusState private var editing: Bool
     var body: some View {
         HStack(spacing: 0) {
-            VStack(spacing: 0) {
+            if f.showList { VStack(spacing: 0) {
                 HStack { TextField("Search", text: $f.query).textFieldStyle(.roundedBorder); Button { f.new(); editing = true } label: { Image(systemName: "square.and.pencil") }.accessibilityLabel("New note") }.padding(10)
                 if f.notes.isEmpty { EmptyState(f.query.isEmpty ? "No notes yet" : "Nothing found", "note.text") }
                 else {
@@ -209,7 +227,7 @@ struct NotesPanel: View {
                 Divider()
                 HStack { Button("Sync with Apple Notes") { f.syncAppleNotes() }.disabled(f.syncing).controlSize(.small); if f.syncing { ProgressView().controlSize(.mini) } }.padding(8)
             }.frame(width: 220)
-            Divider()
+            Divider() }
             VStack(spacing: 0) {
                 NoteTabBar(f: f)
                 HStack {
@@ -222,7 +240,7 @@ struct NotesPanel: View {
                 if f.preview {
                     ScrollView { MessageText(text: f.text.isEmpty ? "*Nothing to preview*" : f.text).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.bottom, 10) }
                 } else {
-                    TextEditor(text: $f.text).font(.system(size: 13)).scrollContentBackground(.hidden).padding(.horizontal, 8).focused($editing)
+                    TextEditor(text: $f.text).font(.system(size: f.fontSize, design: f.monospaced ? .monospaced : .default)).scrollContentBackground(.hidden).padding(.horizontal, 8).focused($editing)
                 }
                 if let m = f.message { Text(m).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(8) }
             }
@@ -269,7 +287,7 @@ struct NotesWidget: View {
         VStack(alignment: .leading, spacing: 4) {
             TextField("New note", text: $t).textFieldStyle(.roundedBorder).onSubmit { if !t.trimmed.isEmpty { f.capture(t); t = "" } }
             if f.notes.isEmpty { Text("No notes yet").font(.caption).foregroundStyle(.secondary) }
-            ForEach(f.notes.prefix(3)) { n in Button { f.open(n); if !f.query.isEmpty { f.query = "" }; f.show() } label: { Label(n.title, systemImage: "note.text").font(.caption).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading) }.buttonStyle(.plain) }
+            ForEach(f.notes.prefix(max(0, f.widgetCount))) { n in Button { f.open(n); if !f.query.isEmpty { f.query = "" }; f.show() } label: { Label(n.title, systemImage: "note.text").font(.caption).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading) }.buttonStyle(.plain) }
             Spacer(minLength: 0)
         }.padding(6)
     }
@@ -277,16 +295,39 @@ struct NotesWidget: View {
 struct NotesSettings: View {
     @ObservedObject var f: NotesFeature
     var body: some View {
-        SettingsGroup("Storage", footer: "Notes are ordinary Markdown files. Choose a folder in iCloud Drive to have them on your other devices.") {
-            SettingsRow("Folder", detail: f.directory.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { HStack { Button("Choose…") { f.chooseFolder() }; Button("Open") { NSWorkspace.shared.open(f.directory) } } }
-            SettingsRow("Apple Notes", detail: f.message ?? "Uses a folder named “BigQoL” in your default account.") { Button("Sync Now") { f.syncAppleNotes() }.disabled(!f.isRunning || f.syncing) }
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Storage", footer: "Notes are ordinary Markdown files. Choose a folder in iCloud Drive to have them on your other devices.") {
+                SettingsRow("Folder", detail: f.directory.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { HStack { Button("Choose…") { f.chooseFolder() }; Button("Open") { NSWorkspace.shared.open(f.directory) } } }
+                SettingsRow("New notes are saved as") { Picker("", selection: $f.fileExtension) { Text("Markdown (.md)").tag("md"); Text("Plain text (.txt)").tag("txt") }.frame(width: 160) }
+                SettingsRow("Save after a pause of", detail: "Notes are saved by themselves once you stop typing.") { Picker("", selection: $f.saveDelay) { ForEach([0.3, 0.8, 2, 5], id: \.self) { Text("\($0.formatted()) s") } }.frame(width: 90) }
+                SettingsRow("Apple Notes", detail: f.message ?? "Uses a folder named “BigQoL” in your default account.") { Button("Sync Now") { f.syncAppleNotes() }.disabled(!f.isRunning || f.syncing) }
+            }
+            SettingsGroup("Window") {
+                SliderRow("Width", value: $f.width, in: 420...1600) { "\(Int($0)) pt" }
+                SliderRow("Height", value: $f.height, in: 280...1200) { "\(Int($0)) pt" }
+                Toggle("Show the list of notes", isOn: $f.showList)
+                Toggle("Open in Markdown preview", isOn: $f.openInPreview)
+                SettingsRow("List order") { Picker("", selection: $f.sortByTitle) { Text("Recently changed").tag(false); Text("Title").tag(true) }.frame(width: 160).onChange(of: f.sortByTitle) { if f.isRunning { f.reload() } } }
+                SettingsRow("Notes in the notch") { Stepper("\(f.widgetCount)", value: $f.widgetCount, in: 0...3) }
+            }
+            SettingsGroup("Text") {
+                SliderRow("Size", value: $f.fontSize, in: 10...24) { "\(Int($0)) pt" }
+                Toggle("Fixed-width font", isOn: $f.monospaced)
+            }
         }
     }
 }
 
 @MainActor final class ObsidianFeature: Feature {
+    /// The user's vault: kept when the options are reset.
+    override var keysKeptOnReset: Set<String> { ["obsidian.vault"] }
     @Setting("obsidian.vault") var vault = ""
     @Setting("obsidian.timestamp") var timestamp = true
+    @Setting("obsidian.timeFormat") var timeFormat = "HH:mm"
+    @Setting("obsidian.prefix") var prefix = "- "
+    @Setting("obsidian.openAfterCapture") var openAfterCapture = false
+    @Setting("obsidian.width") var width = 520.0
+    @Setting("obsidian.height") var height = 380.0
     @Published var query = ""
     @Published private(set) var results: [NoteFile] = []
     private let panel = PanelHost()
@@ -296,8 +337,16 @@ struct NotesSettings: View {
     private var root: URL? { vault.isEmpty ? nil : URL(fileURLWithPath: vault, isDirectory: true) }
     func capture(_ s: String) {
         guard let root else { Toast.show("Choose your vault in the Obsidian settings", icon: "diamond"); return }
-        let t = timestamp ? "- \(Obsidian.format("HH:mm", Date())) \(s)" : "- \(s)"
-        do { let d = Obsidian.dailyNote(root); try Obsidian.append(t, to: d.url, template: d.template); Toast.show("Added to \(d.url.deletingPathExtension().lastPathComponent)", icon: "diamond") } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") }
+        let t = Self.line(s, prefix: prefix, time: timestamp ? timeFormat : nil)
+        do {
+            let d = Obsidian.dailyNote(root); try Obsidian.append(t, to: d.url, template: d.template)
+            if openAfterCapture { open(d.url) } else { Toast.show("Added to \(d.url.deletingPathExtension().lastPathComponent)", icon: "diamond") }
+        } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") }
+    }
+    /// "- 14:05 text" by default. `time` is an Obsidian (Moment) format, or nil for no time.
+    static func line(_ s: String, prefix: String, time: String?, date: Date = Date()) -> String {
+        let f = time?.trimmed.nilIfEmpty
+        return prefix + (f.map { Obsidian.format($0, date) + " " } ?? "") + s
     }
     func openDaily() {
         guard let root else { Toast.show("Choose your vault in the Obsidian settings", icon: "diamond"); return }
@@ -315,7 +364,7 @@ struct NotesSettings: View {
     override var commands: [QoLCommand] {
         [QoLCommand(id: "obsidian.capture", title: "Add to Obsidian Daily Note", icon: "diamond") { [weak self] in self?.quick() },
          QoLCommand(id: "obsidian.daily", title: "Open Obsidian Daily Note", icon: "calendar") { [weak self] in self?.openDaily() },
-         QoLCommand(id: "obsidian.search", title: "Search Obsidian Vault", icon: "magnifyingglass") { [weak self] in guard let self else { return }; self.query = ""; self.results = []; self.panel.show(CGSize(width: 520, height: 380)) { VaultSearch(f: self) } }]
+         QoLCommand(id: "obsidian.search", title: "Search Obsidian Vault", icon: "magnifyingglass") { [weak self] in guard let self else { return }; self.query = ""; self.results = []; self.panel.show(CGSize(width: self.width.clamped(to: 380...1200), height: self.height.clamped(to: 260...900))) { VaultSearch(f: self) } }]
     }
     override var settingsView: AnyView? { AnyView(ObsidianSettings(f: self)) }
 }
@@ -334,10 +383,21 @@ struct VaultSearch: View {
 struct ObsidianSettings: View {
     @ObservedObject var f: ObsidianFeature
     var body: some View {
-        SettingsGroup(footer: "The folder, date format and template of Obsidian's Daily Notes plugin are used.") {
-            SettingsRow("Vault", detail: f.vault.isEmpty ? "Not chosen" : f.vault.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { Button("Choose…") { if let u = pickFiles(folders: true, multiple: false).first { f.vault = u.path } } }
-            if !f.vault.isEmpty, !FileManager.default.fileExists(atPath: f.vault + "/.obsidian") { ErrorLine("This folder has no .obsidian folder, so it may not be a vault.") }
-            Toggle("Put the time in front of captured lines", isOn: $f.timestamp)
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Vault", footer: "The folder, date format and template of Obsidian's Daily Notes plugin are used.") {
+                SettingsRow("Vault", detail: f.vault.isEmpty ? "Not chosen" : f.vault.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { Button("Choose…") { if let u = pickFiles(folders: true, multiple: false).first { f.vault = u.path } } }
+                if !f.vault.isEmpty, !FileManager.default.fileExists(atPath: f.vault + "/.obsidian") { ErrorLine("This folder has no .obsidian folder, so it may not be a vault.") }
+            }
+            SettingsGroup("Captured lines", footer: "Example: " + ObsidianFeature.line("Call the plumber", prefix: f.prefix, time: f.timestamp ? f.timeFormat : nil)) {
+                SettingsRow("Line starts with") { Picker("", selection: $f.prefix) { Text("Bullet  (- )").tag("- "); Text("Task  (- [ ] )").tag("- [ ] "); Text("Nothing").tag("") }.frame(width: 160) }
+                Toggle("Put the time in front of captured lines", isOn: $f.timestamp)
+                SettingsRow("Time format", detail: "Obsidian style: HH:mm, h:mm A, YYYY-MM-DD HH:mm") { TextField("HH:mm", text: $f.timeFormat).textFieldStyle(.roundedBorder).frame(width: 140) }.disabled(!f.timestamp)
+                Toggle("Open the daily note after adding", isOn: $f.openAfterCapture)
+            }
+            SettingsGroup("Search window") {
+                SliderRow("Width", value: $f.width, in: 380...1200) { "\(Int($0)) pt" }
+                SliderRow("Height", value: $f.height, in: 260...900) { "\(Int($0)) pt" }
+            }
         }
     }
 }

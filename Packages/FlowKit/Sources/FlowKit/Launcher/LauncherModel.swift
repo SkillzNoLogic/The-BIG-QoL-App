@@ -62,12 +62,12 @@ import QoLCore
         if query != initial { query = initial } else { refresh() }
         if Date().timeIntervalSince(appsScanned) > 120 { scanApps() }
         guard !Settings.isTesting else { return }
-        Task { [weak self] in
+        if !feature.hiddenKinds.contains(.window) { Task { [weak self] in
             let w = await LauncherSources.windows().map(IndexedItem.init)
             guard let self else { return }
             self.windows = w; if !self.query.isEmpty { self.refresh(keepSelection: true, restartAsync: false) }
-        }
-        if feature.menuCommands, let front, front.processIdentifier != getpid() {
+        } }
+        if feature.menuCommands, !feature.hiddenKinds.contains(.menu), let front, front.processIdentifier != getpid() {
             Task { [weak self] in
                 let found = await MenuReader.shared.commands(pid: front.processIdentifier)
                 guard let self, NSWorkspace.shared.frontmostApplication == front else { return }
@@ -89,14 +89,16 @@ import QoLCore
 
     private func suggestions() -> [LauncherItem] {
         let all = Dictionary((apps + fixed + live).map { ($0.item.id, $0.item) }, uniquingKeysWith: { a, _ in a })
-        var out = feature.learning.frequent(8).compactMap { all[$0] }
-        let have = Set(out.map(\.id))
-        if out.count < 6 { out += NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap { $0.bundleURL.flatMap { all["app:\($0.path)"] } }.filter { !have.contains($0.id) }.prefix(6 - out.count) }
+        let n = max(0, feature.suggestionCount), hidden = Set(feature.hiddenKinds)
+        var out = feature.learning.frequent(n).compactMap { all[$0] }.filter { !hidden.contains($0.kind) }
+        let have = Set(out.map(\.id)), fill = min(6, n)
+        if out.count < fill { out += NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap { $0.bundleURL.flatMap { all["app:\($0.path)"] } }.filter { !have.contains($0.id) }.prefix(fill - out.count) }
         return out
     }
 
     private func ranked(_ q: String) -> [LauncherItem] {
-        if q.hasPrefix(":"), q.count > 1 { return EmojiData.shared.search(String(q.dropFirst()), limit: 40).map { emoji($0) } }
+        let hidden = Set(feature.hiddenKinds), order = feature.kindOrder
+        if q.hasPrefix(":"), q.count > 1, !hidden.contains(.emoji) { return EmojiData.shared.search(String(q.dropFirst()), limit: 40).map { emoji($0) } }
         var instant = answers(q)
         let folded = Array(FuzzyMatcher.fold(q))
         let l = feature.learning
@@ -106,9 +108,9 @@ import QoLCore
         for i in apps + fixed + live + windows + marks {
             if i.item.id == aliasID { scored.append((i.item, 3000)); continue }
             guard let s = i.score(folded) else { continue }
-            scored.append((i.item, s + Self.weight(i.item.kind) + l.boost(i.item.id, query: q)))
+            scored.append((i.item, s + Self.weight(i.item.kind, order: order) + l.boost(i.item.id, query: q)))
         }
-        for (c, item) in menus { if let s = MenuCommands.score(c, folded) { scored.append((item, s + Self.weight(.menu) + l.boost(item.id, query: q))) } }
+        for (c, item) in menus { if let s = MenuCommands.score(c, folded) { scored.append((item, s + Self.weight(.menu, order: order) + l.boost(item.id, query: q))) } }
         for link in feature.quicklinks {
             let word = q.split(separator: " ", maxSplits: 1).map(String.init)
             if link.needsQuery, word.count == 2, FuzzyMatcher.fold(word[0]) == FuzzyMatcher.fold(link.name) || feature.aliases[word[0].lowercased()] == "link:\(link.id)" {
@@ -123,7 +125,7 @@ import QoLCore
                     LauncherAction(title: "Copy", icon: "doc.on.doc") { c.copy(e) }]), 420))
             }
         }
-        if let s = FeatureRegistry.shared.feature(SnippetsFeature.self), s.isRunning {
+        if let s = FeatureRegistry.shared.feature(SnippetsFeature.self), s.isRunning, s.inLauncher {
             for n in s.snippets {
                 guard let v = [FuzzyMatcher.score(q, n.name), FuzzyMatcher.score(q, n.trigger)].compactMap({ $0 }).max() else { continue }
                 scored.append((LauncherItem(id: "snippet:\(n.id)", title: n.name, subtitle: "\(n.trigger) · \(n.text.prefix(80))", icon: .symbol("text.badge.plus"), kind: .snippet, copyText: n.text, actions: [
@@ -131,7 +133,7 @@ import QoLCore
             }
         }
         scored += extra.map { ($0, $0.fixedScore ?? 0) }
-        let maxFiles = scored.contains { $0.1 > 700 } ? 12 : 30
+        let fileCap = max(0, feature.maxFileResults), maxFiles = scored.contains { $0.1 > 700 } ? min(12, fileCap) : fileCap
         for (i, f) in fileItems.prefix(maxFiles).enumerated() { scored.append((f, (FuzzyMatcher.score(prepared: folded, .init(f.title)) ?? 200) * 0.75 - Double(i) + l.boost(f.id, query: q) * 0.5)) }
         instant += scored.sorted { $0.1 == $1.1 ? $0.0.title.count < $1.0.title.count : $0.1 > $1.1 }.map(\.0)
         if let ai = FeatureRegistry.shared.feature(AIChatFeature.self), ai.isRunning {
@@ -141,20 +143,31 @@ import QoLCore
             instant.append(LauncherItem(id: "web:search", title: "Search the web for “\(q)”", subtitle: u.host ?? "", icon: .symbol("globe"), kind: .web, actions: [LauncherAction(title: "Search", icon: "globe", shortcut: "↩") { LauncherSources.open(u) }]))
         }
         var seen = Set<String>()
-        return Array(instant.filter { seen.insert($0.id).inserted }.prefix(60))
+        return Array(instant.filter { !hidden.contains($0.kind) && seen.insert($0.id).inserted }.prefix(max(1, feature.maxResults)))
     }
     static func weight(_ k: LauncherItem.Kind) -> Double {
         switch k { case .app: 60; case .script: 30; case .command: 20; case .setting, .system: 10; case .window: -20; case .menu: -10; case .running: -60; case .link: -30; default: 0 }
     }
+    /// Kinds whose order the user may change, in the built-in order.
+    static let rankable: [LauncherItem.Kind] = [.app, .script, .command, .setting, .system, .menu, .window, .link, .running]
+    /// The user's order replaces the built-in weights: the first kind gets the most, each next one 20 less.
+    static func weight(_ k: LauncherItem.Kind, order: [LauncherItem.Kind]) -> Double {
+        guard !order.isEmpty else { return weight(k) }
+        guard let i = order.firstIndex(of: k) else { return rankable.contains(k) ? 60 - Double(order.count) * 20 : 0 }
+        return 60 - Double(i) * 20
+    }
 
     private func answers(_ q: String) -> [LauncherItem] {
-        if let v = Calculator.evaluate(q) { return [LauncherSources.answer("calc", Calculator.format(v), q, icon: "equal.circle", copy: Calculator.raw(v))] }
-        if let c = UnitConverter.convert(q) { return [LauncherSources.answer("unit", "\(Calculator.format(c.value)) \(c.unit.symbol)", c.from, icon: "ruler", copy: Calculator.raw(c.value))] }
-        if let d = DateCalculator.evaluate(q) { return [LauncherSources.answer("date", d.text, d.detail, icon: "calendar", copy: d.text)] }
+        let f = feature
+        func shown(_ v: Double) -> String { Calculator.format(v, decimals: f.decimals, grouping: f.grouping) }
+        func copied(_ v: Double) -> String { f.copyFormatted ? shown(v) : Calculator.raw(v) }
+        if f.calculator, let v = Calculator.evaluate(q) { return [LauncherSources.answer("calc", shown(v), q, icon: "equal.circle", copy: copied(v))] }
+        if f.units, let c = UnitConverter.convert(q) { return [LauncherSources.answer("unit", "\(shown(c.value)) \(c.unit.symbol)", c.from, icon: "ruler", copy: copied(c.value))] }
+        if f.dateMath, let d = DateCalculator.evaluate(q) { return [LauncherSources.answer("date", d.text, d.detail, icon: "calendar", copy: d.text)] }
         if let f = FeatureRegistry.shared.feature(CleanURLFeature.self), f.isRunning, let c = f.launcherAnswer(q) {
             return [LauncherSources.answer("clean-url", c.clean, "Clean link · \(c.removed) characters of tracking removed", icon: "link.badge.plus", copy: c.clean)]
         }
-        for p in ["define ", "def ", "meaning of "] where q.lowercased().hasPrefix(p) { if let d = LauncherSources.define(String(q.dropFirst(p.count))) { return [d] } }
+        for p in ["define ", "def ", "meaning of "] where f.define && q.lowercased().hasPrefix(p) { if let d = LauncherSources.define(String(q.dropFirst(p.count))) { return [d] } }
         return []
     }
     private func emoji(_ e: EmojiEntry) -> LauncherItem {
@@ -165,21 +178,21 @@ import QoLCore
 
     private func startAsync(_ q: String) {
         debounce?.cancel(); currencyTask?.cancel(); extra = []
-        if q.isEmpty || q.hasPrefix(":") || !feature.searchFiles { files.cancel(); fileItems = []; searchingFiles = false }
+        if q.isEmpty || q.hasPrefix(":") || !feature.searchFiles || feature.maxFileResults <= 0 || feature.hiddenKinds.contains(.file) { files.cancel(); fileItems = []; searchingFiles = false }
         else if q.count >= 2 {
             debounce = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(110))
                 guard !Task.isCancelled, let self, !Settings.isTesting else { return }
                 let fq = FileQuery(q)
                 self.searchingFiles = true
-                self.files.run(fq, roots: self.feature.fileScopes, exclusions: self.feature.exclusions, contents: self.feature.searchContents, limit: 30, learning: self.feature.learning) { [weak self] hits in
+                self.files.run(fq, roots: self.feature.fileScopes, exclusions: self.feature.exclusions, contents: self.feature.searchContents, limit: max(1, self.feature.maxFileResults), learning: self.feature.learning) { [weak self] hits in
                     guard let self, self.query.trimmed == q else { return }
                     self.fileItems = hits.map(LauncherSources.lightFile); self.searchingFiles = false
                     self.refresh(keepSelection: self.selection > 0, restartAsync: false)
                 }
             }
         } else { files.cancel(); fileItems = [] }
-        if feature.currency, let r = UnitConverter.currencyRequest(q), UnitConverter.convert(q) == nil, !Settings.isTesting {
+        if feature.currency, !feature.hiddenKinds.contains(.answer), let r = UnitConverter.currencyRequest(q), UnitConverter.convert(q) == nil, !Settings.isTesting {
             currencyTask = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled else { return }
@@ -254,14 +267,16 @@ import QoLCore
     }
     func run(_ s: UserScript, _ args: [String]) {
         for (a, v) in zip(s.arguments, args) where !a.optional && v.isEmpty { Toast.show("“\(a.placeholder)” is required", icon: "exclamationmark.triangle"); return }
-        if s.needsConfirmation, !confirm("Run \(s.title)?", s.path, button: "Run") { return }
-        if s.needsConfirmation { feature.present() }
+        let ext = FeatureRegistry.shared.feature(ExtensionsFeature.self)
+        let ask = s.needsConfirmation || ext?.alwaysConfirm == true, limit = ext?.timeout ?? 300, extraPath = ext?.extraPath ?? "", tell = ext?.notifySilent ?? true
+        if ask, !confirm("Run \(s.title)?", s.path, button: "Run") { return }
+        if ask { feature.present() }
         if s.mode == .silent { close() } else { output = ""; outputBusy = true; mode = .output(s.title) }
         Task { [weak self] in
-            let r = await s.run(args)
+            let r = await s.run(args, timeout: limit, extraPath: extraPath)
             let text = (r.stdout + (r.ok ? "" : "\n" + r.stderr)).trimmed
             let last = text.split(separator: "\n").last.map(String.init) ?? ""
-            if s.mode == .silent { Toast.show(r.ok ? (last.nilIfEmpty ?? "\(s.title) finished") : "\(s.title) failed: \(r.stderr.trimmed.prefix(120))", icon: r.ok ? "checkmark.circle" : "exclamationmark.triangle"); return }
+            if s.mode == .silent { if tell || !r.ok { Toast.show(r.ok ? (last.nilIfEmpty ?? "\(s.title) finished") : "\(s.title) failed: \(r.stderr.trimmed.prefix(120))", icon: r.ok ? "checkmark.circle" : "exclamationmark.triangle") }; return }
             guard let self else { return }
             self.outputBusy = false
             self.output = (s.mode == .compact && r.ok ? last : text).nilIfEmpty ?? (r.ok ? "Finished without output." : "Failed with status \(r.status).")

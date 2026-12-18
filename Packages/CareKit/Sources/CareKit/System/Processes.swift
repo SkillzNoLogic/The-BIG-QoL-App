@@ -59,10 +59,25 @@ enum Procs {
     }
 }
 
+/// Which processes the list shows, in which order. Pure.
+enum ProcessList {
+    static func shown(_ rows: [ProcRow], search: String, sort: String, limit: Int, mineOnly: Bool, me: String = NSUserName()) -> [ProcRow] {
+        let f = rows.filter { r in (!mineOnly || r.user == me) && (search.isEmpty || r.name.localizedCaseInsensitiveContains(search) || String(r.pid) == search) }
+        return Array(f.sorted { sort == "Memory" ? $0.memory > $1.memory : sort == "Name" ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : $0.cpu > $1.cpu }.prefix(max(1, limit)))
+    }
+}
+
 @MainActor final class ProcessManager: Feature {
+    /// State and data, not options: "Reset to defaults" leaves these alone.
+    override var keysKeptOnReset: Set<String> { ["process-manager.sort"] }
+    @Setting("process-manager.sort") var sort = "CPU"
+    @Setting("process-manager.interval") var interval = 3.0
+    @Setting("process-manager.limit") var limit = 150.0
+    @Setting("process-manager.mine-only") var mineOnly = false
+    @Setting("process-manager.show-pid") var showPID = true
+    @Setting("process-manager.show-user") var showUser = false
     @Published private(set) var rows: [ProcRow] = []
     @Published var search = ""
-    @Published var sort = "CPU"
     @Published var message: String?
     private let ticker = Ticker()
     private var viewers = 0, loading = false
@@ -71,16 +86,16 @@ enum Procs {
         limitations: "Only your own processes can be stopped. Processes macOS depends on are refused.")) }
     override func stop() { ticker.stop(); rows = []; window.close() }
     /// Refreshes only while somebody is looking.
-    func appear() { viewers += 1; guard isRunning, viewers == 1 else { return }; refresh(); ticker.start(every: 3) { [weak self] in self?.refresh() } }
+    func appear() { viewers += 1; guard isRunning, viewers == 1 else { return }; refresh(); startTicker() }
     func disappear() { viewers = max(0, viewers - 1); if viewers == 0 { ticker.stop() } }
+    private func startTicker() { ticker.start(every: max(1, interval)) { [weak self] in self?.refresh() } }
+    func setInterval(_ s: Double) { interval = s.rounded(); if isRunning, viewers > 0 { startTicker() } }
+    override func settingsDidReset() { if viewers > 0 { startTicker() } }
     func refresh() {
         guard !loading else { return }; loading = true
         Task { [weak self] in let r = await Task.detached { Procs.list() }.value; guard let self else { return }; self.loading = false; self.rows = r }
     }
-    var shown: [ProcRow] {
-        let f = search.isEmpty ? rows : rows.filter { $0.name.localizedCaseInsensitiveContains(search) || String($0.pid) == search }
-        return Array(f.sorted { sort == "Memory" ? $0.memory > $1.memory : sort == "Name" ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : $0.cpu > $1.cpu }.prefix(150))
-    }
+    var shown: [ProcRow] { ProcessList.shown(rows, search: search, sort: sort, limit: Int(limit), mineOnly: mineOnly) }
     func end(_ p: ProcRow, force: Bool) { Task { [weak self] in let m = await Procs.stop(p, force: force); self?.message = m; try? await Task.sleep(for: .seconds(1)); self?.refresh() } }
     override var settingsView: AnyView? { AnyView(ProcessView(f: self)) }
     override var commands: [QoLCommand] { [QoLCommand(id: "process-manager.open", title: "Show Processes", icon: "list.bullet.rectangle", keywords: ["kill", "force quit"]) { [weak self] in guard let self else { return }; self.window.show("Processes") { ProcessView(f: self) } }] }
@@ -93,22 +108,39 @@ struct ProcessView: View {
             if let m = f.message { Label(m, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
             ScrollView { LazyVStack(spacing: 3) { ForEach(f.shown) { p in
                 HStack {
-                    Text(p.name).lineLimit(1).help(p.path); Text("\(p.pid)").font(.caption).foregroundStyle(.secondary).monospacedDigit(); Spacer()
+                    Text(p.name).lineLimit(1).help(p.path)
+                    if f.showPID { Text("\(p.pid)").font(.caption).foregroundStyle(.secondary).monospacedDigit() }
+                    if f.showUser { Text(p.user).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                    Spacer()
                     Text(String(format: "%.1f%%", p.cpu)).monospacedDigit().frame(width: 64, alignment: .trailing); Text(p.memory.fileSize).monospacedDigit().frame(width: 80, alignment: .trailing)
                     Menu { Button("Quit…") { f.end(p, force: false) }; Button("Force Quit…", role: .destructive) { f.end(p, force: true) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(Procs.refusal(p) != nil).accessibilityLabel("Actions for \(p.name)")
                 }.padding(.trailing, 8)
             } } }.frame(height: 400)
         }.onAppear { f.appear() }.onDisappear { f.disappear() }
+        SettingsGroup("What to show") {
+            SettingsRow("Only my processes", detail: "Hides those of the system and other users. Only your own can be stopped anyway.") { Toggle("Only my processes", isOn: $f.mineOnly).toggleStyle(.switch) }
+            SliderRow("Show at most", value: Binding(get: { f.limit }, set: { f.limit = ($0 / 10).rounded() * 10 }), in: 20...1000) { "\(Int($0)) rows" }
+        }
+        SettingsGroup("Display", footer: "The list refreshes only while it is on screen.") {
+            SettingsRow("Process number column") { Toggle("Process number column", isOn: $f.showPID).toggleStyle(.switch) }
+            SettingsRow("User column") { Toggle("User column", isOn: $f.showUser).toggleStyle(.switch) }
+            SliderRow("Refresh every", value: Binding(get: { f.interval }, set: f.setInterval), in: 1...30) { "\(Int($0)) s" }
+        }
     }
 }
 
 // MARK: - Ports
 
-struct PortRow: Identifiable, Equatable, Sendable { let pid: Int32, command: String, user: String, address: String, port: Int; var id: String { "\(pid)/\(address)/\(port)" } }
+struct PortRow: Identifiable, Equatable, Sendable { let pid: Int32, command: String, user: String, address: String, port: Int; var proto = "TCP"; var id: String { "\(proto)/\(pid)/\(address)/\(port)" }
+    /// Reachable only from this Mac.
+    var isLocal: Bool { let a = address.lowercased(); return a.hasPrefix("127.") || a == "[::1]" || a == "::1" || a == "localhost" || a.hasPrefix("[::ffff:127.") }
+}
 enum Ports {
     static let args = ["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcLn"]
-    /// Parses `lsof -F`: one field per line, process fields first, then one `n` per socket.
-    static func parse(_ s: String) -> [PortRow] {
+    static let udpArgs = ["-nP", "-iUDP", "-F", "pcLn"]
+    enum Sort: String, Codable, CaseIterable, Identifiable, Sendable { case port = "Port", name = "Program", pid = "Process number"; var id: String { rawValue } }
+    /// Parses `lsof -F`: one field per line, process fields first, then one `n` per socket. Connected UDP sockets (`a->b`) are not waiting and are left out.
+    static func parse(_ s: String, proto: String = "TCP") -> [PortRow] {
         var pid: Int32 = 0, cmd = "", user = "", out: [PortRow] = [], seen = Set<String>()
         for l in s.split(separator: "\n") {
             let v = String(l.dropFirst())
@@ -117,23 +149,54 @@ enum Ports {
             case "c": cmd = v.replacingOccurrences(of: "\\x20", with: " ")
             case "L": user = v
             case "n":
-                guard let i = v.lastIndex(of: ":"), let port = Int(v[v.index(after: i)...]), pid > 0 else { continue }
-                let r = PortRow(pid: pid, command: cmd, user: user, address: String(v[..<i]), port: port)
+                guard !v.contains("->"), let i = v.lastIndex(of: ":"), let port = Int(v[v.index(after: i)...]), pid > 0 else { continue }
+                let r = PortRow(pid: pid, command: cmd, user: user, address: String(v[..<i]), port: port, proto: proto)
                 if seen.insert(r.id).inserted { out.append(r) }
             default: continue
             }
         }
         return out.sorted { ($0.port, $0.pid) < ($1.port, $1.pid) }
     }
+    static func filter(_ rows: [PortRow], hideLocal: Bool, ignored: [String], sort: Sort) -> [PortRow] {
+        let ign = Set(ignored.map { $0.lowercased() })
+        return rows.filter { !(hideLocal && $0.isLocal) && !ign.contains($0.command.lowercased()) }.sorted {
+            switch sort {
+            case .port: ($0.port, $0.proto, $0.pid) < ($1.port, $1.proto, $1.pid)
+            case .name: ($0.command.lowercased(), $0.port) < ($1.command.lowercased(), $1.port)
+            case .pid: ($0.pid, $0.port) < ($1.pid, $1.port)
+            }
+        }
+    }
 }
 @MainActor final class PortManager: Feature {
+    /// State and data, not options: "Reset to defaults" leaves these alone.
+    override var keysKeptOnReset: Set<String> { ["port-manager.sort"] }
+    @Setting("port-manager.sort") var sort: Ports.Sort = .port
+    @Setting("port-manager.hide-local") var hideLocal = false
+    @Setting("port-manager.auto-refresh") var autoRefresh = 0.0
+    @Setting("port-manager.ignored") var ignored: [String] = []
+    @Setting("port-manager.udp") var udp = false
     @Published private(set) var rows: [PortRow] = []
     @Published private(set) var loaded = false
     @Published var message: String?
+    private let ticker = Ticker()
+    private var viewers = 0
     private lazy var window = CareWindow()
     init() { super.init(FeatureInfo(id: "port-manager", title: "Ports", summary: "Shows which programs wait for network connections, and lets you stop them.", icon: "network", category: .system, risk: .caution, keywords: ["port", "localhost", "listening", "kill port"], limitations: "Programs of other users and of the system are not shown without administrator rights.")) }
-    override func stop() { rows = []; loaded = false; window.close() }
-    func refresh() { Task { [weak self] in let r = await Task.detached { Ports.parse(Shell.runSync("/usr/sbin/lsof", Ports.args, timeout: 20).stdout) }.value; self?.rows = r; self?.loaded = true } }
+    override func stop() { ticker.stop(); rows = []; loaded = false; window.close() }
+    var shown: [PortRow] { Ports.filter(rows, hideLocal: hideLocal, ignored: ignored, sort: sort) }
+    func refresh() {
+        let u = udp
+        Task { [weak self] in
+            let r = await Task.detached { Ports.parse(Shell.runSync("/usr/sbin/lsof", Ports.args, timeout: 20).stdout) + (u ? Ports.parse(Shell.runSync("/usr/sbin/lsof", Ports.udpArgs, timeout: 20).stdout, proto: "UDP") : []) }.value
+            self?.rows = r; self?.loaded = true
+        }
+    }
+    func appear() { viewers += 1; guard isRunning else { return }; if viewers == 1 { refresh(); syncTicker() } }
+    func disappear() { viewers = max(0, viewers - 1); if viewers == 0 { ticker.stop() } }
+    func setAutoRefresh(_ s: Double) { autoRefresh = s.rounded(); syncTicker() }
+    override func settingsDidReset() { syncTicker() }
+    private func syncTicker() { guard isRunning, viewers > 0, autoRefresh >= 1, !Settings.isTesting else { ticker.stop(); return }; ticker.start(every: autoRefresh) { [weak self] in self?.refresh() } }
     func end(_ r: PortRow, force: Bool) {
         Task { [weak self] in
             let p = await Task.detached { Procs.list().first { $0.pid == r.pid } }.value
@@ -147,14 +210,24 @@ enum Ports {
 struct PortView: View {
     @ObservedObject var f: PortManager
     var body: some View {
+        let shown = f.shown
         SettingsGroup("Waiting for connections", footer: "127.0.0.1 and [::1] can be reached from this Mac only. * can be reached from your network, unless the firewall blocks it.") {
-            HStack { Text("\(f.rows.count) ports").foregroundStyle(.secondary); Spacer(); Button("Refresh") { f.refresh() }.disabled(!f.isRunning) }
+            HStack { Text(shown.count == f.rows.count ? "\(f.rows.count) ports" : "\(shown.count) of \(f.rows.count) ports").foregroundStyle(.secondary); Spacer(); Picker("Sort by", selection: $f.sort) { ForEach(Ports.Sort.allCases) { Text($0.rawValue).tag($0) } }.fixedSize(); Button("Refresh") { f.refresh() }.disabled(!f.isRunning) }
             if let m = f.message { Label(m, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
-            if f.loaded, f.rows.isEmpty { Text("No open ports.").foregroundStyle(.secondary) }
-            ForEach(f.rows) { r in
-                HStack { Text(String(r.port)).bold().monospacedDigit().frame(width: 60, alignment: .leading); Text(r.command).lineLimit(1); Text(r.address).font(.caption).foregroundStyle(.secondary); Spacer(); Text("\(r.pid)").monospacedDigit().foregroundStyle(.secondary)
+            if f.loaded, shown.isEmpty { Text("No open ports.").foregroundStyle(.secondary) }
+            ForEach(shown) { r in
+                HStack { Text(String(r.port)).bold().monospacedDigit().frame(width: 60, alignment: .leading); if f.udp { Text(r.proto).font(.caption).foregroundStyle(.secondary) }; Text(r.command).lineLimit(1); Text(r.address).font(.caption).foregroundStyle(.secondary); Spacer(); Text("\(r.pid)").monospacedDigit().foregroundStyle(.secondary)
                     Menu("Stop") { Button("Quit…") { f.end(r, force: false) }; Button("Force Quit…", role: .destructive) { f.end(r, force: true) } }.fixedSize() }
             }
-        }.onAppear { if f.isRunning { f.refresh() } }
+        }.onAppear { f.appear() }.onDisappear { f.disappear() }
+        SettingsGroup("What to show", footer: "Hidden programs are only left out of this list; nothing is stopped.") {
+            SettingsRow("Hide ports only this Mac can reach", detail: "Leaves out 127.0.0.1, localhost and [::1].") { Toggle("Hide ports only this Mac can reach", isOn: $f.hideLocal).toggleStyle(.switch) }
+            SettingsRow("Include UDP", detail: "Programs receiving UDP, such as DNS or AirPlay helpers. UDP has no listening state, so every open UDP socket without a fixed peer is listed.") { Toggle("Include UDP", isOn: Binding(get: { f.udp }, set: { f.udp = $0; if f.isRunning { f.refresh() } })).toggleStyle(.switch) }
+            Text("Programs to hide").font(.caption).foregroundStyle(.secondary)
+            ListEditor(items: $f.ignored, placeholder: "Program name, e.g. rapportd", label: { $0 })
+        }
+        SettingsGroup("Refresh") {
+            SliderRow("Refresh while shown", value: Binding(get: { f.autoRefresh }, set: f.setAutoRefresh), in: 0...60) { $0 < 1 ? "off" : "\(Int($0)) s" }
+        }
     }
 }

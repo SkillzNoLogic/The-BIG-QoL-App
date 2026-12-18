@@ -46,9 +46,17 @@ struct Stopwatch: Codable, Equatable {
 
 @MainActor
 final class TimersFeature: Feature {
+    /// Reset to defaults keeps these. Running timers and the stopwatch are not options.
+    override var keysKeptOnReset: Set<String> { ["notch-timers.timers", "notch-timers.stopwatch"] }
     @Setting("notch-timers.timers") private(set) var timers: [CountTimer] = []
     @Setting("notch-timers.stopwatch") private(set) var watch = Stopwatch()
     @Setting("notch-timers.sound") var sound = true
+    @Setting("notch-timers.chime") var chime = "Submarine"
+    @Setting("notch-timers.color") var color = Accent.automatic
+    /// Minutes of the quick-start buttons.
+    @Setting("notch-timers.presets") var presets = [1, 5, 10, 15, 30, 60]
+    @Setting("notch-timers.hundredths") var hundredths = true
+    @Setting("notch-timers.message") var message = true
     private var alarm: Timer?
     private var wake: NSObjectProtocol?
 
@@ -73,25 +81,41 @@ final class TimersFeature: Feature {
         let now = Date(), done = timers.filter { $0.end.map { $0 <= now } ?? false }
         if !done.isEmpty {
             timers.removeAll { t in done.contains { $0.id == t.id } }
-            for t in done { Toast.show(t.label.isEmpty ? "Timer finished (\(t.length.clock))" : "\(t.label): time is up", icon: "bell.fill") }
-            if sound { Chime.play("Submarine") }
+            if message { for t in done { Toast.show(t.label.isEmpty ? "Timer finished (\(t.length.clock))" : "\(t.label): time is up", icon: "bell.fill") } }
+            if sound { Chime.play(chime) }
         }
         publish()
     }
+    var tint: Color { color.color(Ink.yellow) }
+    /// "1, 5, 90" → [1, 5, 90]. Whole minutes from 1 to 600, at most eight, in the order typed. nil when nothing usable.
+    static func parsePresets(_ s: String) -> [Int]? {
+        var out: [Int] = []
+        for p in s.split(whereSeparator: { $0 == "," || $0 == " " || $0 == ";" }) {
+            guard let n = Int(p), (1...600).contains(n) else { return nil }
+            if !out.contains(n) { out.append(n) }
+        }
+        return out.isEmpty ? nil : Array(out.prefix(8))
+    }
+    static func presetLabel(_ m: Int) -> String { m % 60 == 0 ? "\(m / 60) h" : m > 60 ? "\(m / 60) h \(m % 60)" : "\(m) m" }
+    static func stopwatchText(_ t: Double, hundredths: Bool) -> String { hundredths ? Stopwatch.format(t) : t.clock }
+    override func settingsDidReset() { if isRunning { publish() } }
+    func republish() { if isRunning { publish() } }
+
     private func publish() {
         alarm?.invalidate(); alarm = nil
+        let tint = tint
         let next = timers.filter { $0.end != nil }.min { ($0.end ?? .now) < ($1.end ?? .now) }
         if let next, let end = next.end {
             alarm = Timer.scheduledTimer(withTimeInterval: max(0.05, end.timeIntervalSinceNow), repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.check() } }
-            LiveActivities.shared.post(LiveActivity(id: "timer", kind: .timer, title: next.label.isEmpty ? "Timer" : next.label, subtitle: "Ends at " + end.formatted(.dateTime.hour().minute()), leadingWidth: 20, trailingWidth: 50, tab: "notch-timers.page", tint: Ink.yellow) {
-                Image(systemName: "timer").foregroundStyle(Ink.yellow)
-            } trailing: { CountdownText(end: end, left: 0).foregroundStyle(Ink.yellow) })
+            LiveActivities.shared.post(LiveActivity(id: "timer", kind: .timer, title: next.label.isEmpty ? "Timer" : next.label, subtitle: "Ends at " + end.formatted(.dateTime.hour().minute()), leadingWidth: 20, trailingWidth: 50, tab: "notch-timers.page", tint: tint) {
+                Image(systemName: "timer").foregroundStyle(tint)
+            } trailing: { CountdownText(end: end, left: 0).foregroundStyle(tint) })
         } else { LiveActivities.shared.end("timer") }
         if let s = watch.started {
             let from = s.addingTimeInterval(-watch.banked)
-            LiveActivities.shared.post(LiveActivity(id: "stopwatch", kind: .timer, title: "Stopwatch", leadingWidth: 20, trailingWidth: 50, tab: "notch-timers.page", tint: Ink.yellow) {
-                Image(systemName: "stopwatch").foregroundStyle(Ink.yellow)
-            } trailing: { Text(from, style: .timer).monospacedDigit().foregroundStyle(Ink.yellow).lineLimit(1) })
+            LiveActivities.shared.post(LiveActivity(id: "stopwatch", kind: .timer, title: "Stopwatch", leadingWidth: 20, trailingWidth: 50, tab: "notch-timers.page", tint: tint) {
+                Image(systemName: "stopwatch").foregroundStyle(tint)
+            } trailing: { Text(from, style: .timer).monospacedDigit().foregroundStyle(tint).lineLimit(1) })
         } else { LiveActivities.shared.end("stopwatch") }
     }
     func add(_ seconds: Double, label: String = "") { timers.append(CountTimer(label: label, length: seconds, end: Date().addingTimeInterval(seconds), left: seconds)); publish() }
@@ -117,7 +141,35 @@ final class TimersFeature: Feature {
          QoLCommand(id: "notch-timers.stopwatch", title: "Start or Stop Stopwatch", icon: "stopwatch") { [weak self] in self?.stopwatch { $0.toggle(.now) } }]
     }
     override var notchWidgets: [NotchWidget] { [NotchWidget(id: "notch-timers.page", title: "Timers", icon: "stopwatch.fill", size: .page) { TimersPage(f: self) }] }
-    override var settingsView: AnyView? { AnyView(Observing(self) { f in SettingsGroup("Timers") { SettingsRow("Sound when a timer ends") { Toggle("", isOn: bind(f, \.sound)).toggleStyle(.switch) } } }) }
+    override var settingsView: AnyView? { AnyView(TimersSettings(f: self)) }
+}
+
+private struct TimersSettings: View {
+    @ObservedObject var f: TimersFeature
+    @State private var text = ""
+    @State private var bad = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("When a timer ends") {
+                SwitchRow("Message in the notch", isOn: $f.message)
+                SwitchRow("Sound", isOn: $f.sound)
+                if f.sound { SoundRow("Sound", name: $f.chime) }
+            }
+            SettingsGroup("Appearance") {
+                AccentRow("Colour", selection: $f.color, automatic: Ink.yellow, automaticHelp: "Yellow").onChange(of: f.color) { f.republish() }
+                SwitchRow("Hundredths on the stopwatch", isOn: $f.hundredths)
+            }
+            SettingsGroup("Quick buttons", footer: "Minutes, separated by commas. Up to eight, each up to 600.") {
+                SettingsRow("Minutes") {
+                    TextField("1, 5, 10", text: $text).textFieldStyle(.roundedBorder).frame(width: 200)
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.red.opacity(bad ? 0.8 : 0)))
+                        .onSubmit(save).onChange(of: text) { bad = false }
+                }
+                HStack { ForEach(f.presets, id: \.self) { Text(TimersFeature.presetLabel($0)).font(.caption).padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: .capsule) }; Spacer(); Button("Save", action: save) }
+            }
+        }.onAppear { text = f.presets.map(String.init).joined(separator: ", ") }
+    }
+    private func save() { if let p = TimersFeature.parsePresets(text) { f.presets = p; text = p.map(String.init).joined(separator: ", ") } else { bad = true } }
 }
 
 struct TimersPage: View {
@@ -129,7 +181,7 @@ struct TimersPage: View {
             VStack(spacing: 10) {
                 NotchField("“10m tea” or “1:30”", text: $text, icon: "plus") { bad = !f.add(text: text); if !bad { text = "" } }
                     .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Ink.red.opacity(bad ? 0.8 : 0))).onChange(of: text) { bad = false }
-                HStack(spacing: 6) { ForEach([1, 5, 10, 15, 30, 60], id: \.self) { m in Button(m == 60 ? "1 h" : "\(m) m") { f.add(Double(m) * 60) }.buttonStyle(PillButtonStyle(tint: Ink.yellow)) } }
+                HStack(spacing: 6) { ForEach(f.presets, id: \.self) { m in Button(TimersFeature.presetLabel(m)) { f.add(Double(m) * 60) }.buttonStyle(PillButtonStyle(tint: f.tint)) } }
                 if f.timers.isEmpty { EmptyHint(icon: "timer", title: "No timers") }
                 else {
                     ScrollView {
@@ -147,7 +199,7 @@ struct TimersPage: View {
                 }
             }.frame(maxWidth: .infinity)
             VStack(spacing: 8) {
-                TimelineView(.animation(minimumInterval: 1 / 30, paused: f.watch.started == nil)) { t in Text(Stopwatch.format(f.watch.elapsed(t.date))).notchNumber(28) }.padding(.top, 10)
+                TimelineView(.animation(minimumInterval: f.hundredths ? 1 / 30 : 0.5, paused: f.watch.started == nil)) { t in Text(TimersFeature.stopwatchText(f.watch.elapsed(t.date), hundredths: f.hundredths)).notchNumber(28) }.padding(.top, 10)
                 HStack(spacing: 8) {
                     Button(f.watch.started == nil ? "Start" : "Stop") { f.stopwatch { $0.toggle(.now) } }.buttonStyle(PillButtonStyle(tint: f.watch.started == nil ? Ink.green : Ink.red, prominent: true))
                     if f.watch.started != nil { Button("Lap") { f.stopwatch { $0.lap(.now) } }.buttonStyle(PillButtonStyle()) }
@@ -156,7 +208,7 @@ struct TimersPage: View {
                 ScrollView {
                     VStack(spacing: 4) {
                         ForEach(Array(f.watch.laps.enumerated().reversed()), id: \.offset) { i, l in
-                            HStack { Text("Lap \(i + 1)").foregroundStyle(Ink.secondary); Spacer(); Text(Stopwatch.format(l - (i > 0 ? f.watch.laps[i - 1] : 0))).monospacedDigit() }.font(.system(size: 11.5))
+                            HStack { Text("Lap \(i + 1)").foregroundStyle(Ink.secondary); Spacer(); Text(TimersFeature.stopwatchText(l - (i > 0 ? f.watch.laps[i - 1] : 0), hundredths: f.hundredths)).monospacedDigit() }.font(.system(size: 11.5))
                         }
                     }
                 }.scrollIndicators(.never)

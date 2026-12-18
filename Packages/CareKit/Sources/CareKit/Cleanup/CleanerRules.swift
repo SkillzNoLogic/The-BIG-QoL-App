@@ -22,6 +22,8 @@ enum CleanerRules {
     static let userCaches = "App caches", logs = "Logs", crash = "Crash reports", temp = "Temporary files", browsers = "Browser caches", xcode = "Xcode and simulators",
                dev = "Developer caches", installers = "Old installers", ios = "iPhone and iPad", state = "Saved window state", mail = "Mail downloads"
     static let categories = [userCaches, browsers, dev, xcode, logs, crash, temp, installers, ios, state, mail]
+    /// Categories a scheduled check may read without macOS asking for access to other apps' data.
+    static let quiet = categories.filter { $0 != mail && $0 != ios }
 
     private static let xcodeIDs = ["com.apple.dt.Xcode"]
     static let fixed: [CleanRule] = [
@@ -110,6 +112,16 @@ struct CleanerScanner: Sendable {
     var now = Date()
     var running = RunningApps()
     var rules = CleanerRules.fixed
+    /// Keep-list (PathRules): never listed.
+    var excluded: [String] = []
+    /// Smaller items are not listed.
+    var minBytes: Int64 = 0
+    /// Every rule's minimum age is raised to at least this.
+    var extraAge: TimeInterval = 0
+    /// Tick rebuildable items after a scan. Off: nothing is ticked.
+    var preselect = true
+    /// Sort by size alone instead of by category.
+    var bySize = false
 
     func scan(_ categories: Set<String>) -> (items: [CareItem], notes: [String]) {
         var out: [CareItem] = [], notes: [String] = []
@@ -136,10 +148,16 @@ struct CleanerScanner: Sendable {
         if categories.contains(CleanerRules.userCaches) { appCaches(&out, &notes) }
         if categories.contains(CleanerRules.temp), let temp { tempFiles(temp, &out) }
         let order = Dictionary(uniqueKeysWithValues: CleanerRules.categories.enumerated().map { ($1, $0) })
-        out.sort { (order[$0.group] ?? 99, -$0.size, $0.id) < (order[$1.group] ?? 99, -$1.size, $1.id) }
+        if bySize { out.sort { (-$0.size, $0.id) < (-$1.size, $1.id) } }
+        else { out.sort { (order[$0.group] ?? 99, -$0.size, $0.id) < (order[$1.group] ?? 99, -$1.size, $1.id) } }
         return (out, notes)
     }
 
+    /// Foundation may report /private/var as /var: try both spellings.
+    static func isExcluded(_ u: URL, _ rules: [String]) -> Bool {
+        guard !rules.isEmpty else { return false }
+        return PathRules.matches(u.path, rules) || PathRules.matches(u.resolvingSymlinksInPath().path, rules)
+    }
     /// A root that is (or is reached through) a symlink could lead anywhere: leave it alone.
     private func usable(_ root: URL) -> URL? {
         guard DiskScan.exists(root) else { return nil }
@@ -148,12 +166,12 @@ struct CleanerScanner: Sendable {
         return real == base + relative ? root : nil
     }
     private func add(_ u: URL, _ group: String, _ why: String, _ minAge: TimeInterval, _ regenerable: Bool, _ warning: String?, _ owner: String?, _ out: inout [CareItem]) {
-        guard !DiskScan.isSymlink(u) else { return }
+        guard !DiskScan.isSymlink(u), !Self.isExcluded(u, excluded) else { return }
         let s = DiskScan.summary(u, cancelled: { Task.isCancelled })
-        guard s.bytes > 0 || s.unreadable > 0 else { return }
+        guard s.bytes > 0 || s.unreadable > 0, s.bytes >= minBytes else { return }
         let newest = s.newest ?? DiskScan.modified(u) ?? now
-        guard now.timeIntervalSince(newest) >= minAge else { return }
-        var i = CareItem(url: u, group: group, why: why, size: s.bytes, modified: newest, preselected: regenerable && warning == nil && s.unreadable == 0, warning: warning, owner: owner)
+        guard now.timeIntervalSince(newest) >= max(minAge, extraAge) else { return }
+        var i = CareItem(url: u, group: group, why: why, size: s.bytes, modified: newest, preselected: preselect && regenerable && warning == nil && s.unreadable == 0, warning: warning, owner: owner)
         i.note(s); out.append(i)
     }
     private func appCaches(_ out: inout [CareItem], _ notes: inout [String]) {

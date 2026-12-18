@@ -31,7 +31,15 @@ final class DisplayControlFeature: Feature {
     @Setting("display-control.extraDim") var extraDim = true
     @Setting("display-control.keyStep") var keyStep = BrightnessStep.full
     @Setting("display-control.dimMethod") var dimMethod = DimMethod.gamma
+    @Setting("display-control.keyTarget") var keyTarget = BrightnessTarget.pointer
+    @Setting("display-control.floor") var floor = 0.0
+    @Setting("display-control.syncScope") var syncScope = SyncScope.all
+    @Setting("display-control.toasts") var toasts = true
+    @Setting("display-control.sound") var sound = SoundChoice.none
+    @Setting("display-control.widgetRows") var widgetRows = 3
     let hub = DisplayHub.shared
+    /// Things the user made, not options: survive "Reset to defaults".
+    override var keysKeptOnReset: Set<String> { [DisplayNames.settingsKey] }
     private var tap: UUID?
 
     init() {
@@ -45,6 +53,8 @@ final class DisplayControlFeature: Feature {
     override var requiredPermissions: [Permission] { handleKeys ? [.accessibility] : [] }
     override func start() throws { hub.dimMethod = dimMethod; hub.retain(); do { try updateKeys() } catch { hub.release(); retained = false; throw error }; retained = true }
     private var retained = false
+    /// The shared hub keeps the dimming method this feature gave it.
+    override func settingsDidReset() { hub.dimMethod = dimMethod }
     override func stop() {
         EventHub.shared.remove(tap); tap = nil
         if retained { hub.release(); retained = false }
@@ -64,34 +74,42 @@ final class DisplayControlFeature: Feature {
             up = d.up; pressed = d.down
         }
         // macOS handles its own panel, including the on-screen indicator.
-        guard let m = hub.underMouse, !(m.isBuiltin && !sync && !(extraDim && needsDim(m, up: up))) else { return .pass }
+        guard let m = keyTarget.display(in: hub), !(m.isBuiltin && !sync && !(extraDim && needsDim(m, up: up))) else { return .pass }
         if pressed { step(m, up: up, fine: e.flags.contains([.maskShift, .maskAlternate]), size: keyStep.size(fine: e.flags.contains([.maskShift, .maskAlternate]))) }
         return .consume
+    }
+    /// Displays that follow `m` while syncing.
+    func syncedDisplays(with m: DisplayModel) -> [DisplayModel] {
+        hub.displays.filter { $0 === m || syncScope.includes(builtin: $0.isBuiltin) }
+    }
+    func setBrightness(_ v: Double, on m: DisplayModel) {
+        if sync { syncedDisplays(with: m).forEach { $0.setBrightness(v) } } else { m.setBrightness(v) }
     }
     private func needsDim(_ m: DisplayModel, up: Bool) -> Bool { up ? m.dim > 0 : (AppleBrightness.get(m.id) ?? 1) < 0.005 }
 
     func step(_ m: DisplayModel, up: Bool, fine: Bool = false, size: Double? = nil) {
         let from = m.backend == .apple ? AppleBrightness.get(m.id) ?? m.brightness : m.brightness
-        let n = BrightnessScale.step(brightness: from, dim: m.dim, up: up, size: size ?? keyStep.size(fine: fine), allowDim: extraDim)
-        for d in sync ? hub.displays : [m] {
+        let n = BrightnessScale.step(brightness: from, dim: m.dim, up: up, size: size ?? keyStep.size(fine: fine), allowDim: extraDim, floor: floor)
+        for d in sync ? syncedDisplays(with: m) : [m] {
             if n.brightness != from || sync { d.setBrightness(n.brightness) }
             if n.dim != d.dim { d.setDim(n.dim) }
         }
-        Toast.show(n.dim > 0 ? "\(m.name): dimmed \(Int(n.dim * 100))% below minimum" : "\(m.name): \(Int((n.brightness * 100).rounded()))%", icon: up ? "sun.max" : "sun.min")
+        sound.play()
+        Notify.toast(toasts, n.dim > 0 ? "\(m.name): dimmed \(Int(n.dim * 100))% below minimum" : "\(m.name): \(Int((n.brightness * 100).rounded()))%", icon: up ? "sun.max" : "sun.min")
     }
 
     override var commands: [QoLCommand] {
         func c(_ id: String, _ title: String, _ icon: String, _ go: @escaping @MainActor (DisplayControlFeature, DisplayModel) -> Void) -> QoLCommand {
             QoLCommand(id: "display-control.\(id)", title: title, subtitle: "Display under pointer", icon: icon, keywords: ["monitor"]) { [weak self] in
                 guard let self else { return }
-                guard let m = hub.underMouse else { Toast.show("Display not ready yet", icon: "display"); return }
+                guard let m = keyTarget.display(in: hub) else { Toast.show("Display not ready yet", icon: "display"); return }
                 go(self, m)
             }
         }
         return [c("brighter", "Brightness Up", "sun.max") { $0.step($1, up: true) },
                 c("darker", "Brightness Down", "sun.min") { $0.step($1, up: false) }]
             + [0, 25, 50, 75, 100].map { p in
-                c("brightness-\(p)", "Brightness \(p)%", "sun.max") { f, m in m.setDim(0); f.hub.setBrightness(Double(p) / 100, on: m, sync: f.sync) }
+                c("brightness-\(p)", "Brightness \(p)%", "sun.max") { f, m in m.setDim(0); f.setBrightness(Double(p) / 100, on: m) }
             }
             + [QoLCommand(id: "display-control.toggle-sync", title: "Toggle Brightness Sync", subtitle: "Displays", icon: "link") { [weak self] in
                 guard let self else { return }; sync.toggle(); Toast.show(sync ? "Brightness synced" : "Brightness not synced", icon: "link") }]
@@ -108,7 +126,7 @@ struct DisplaySlidersWidget: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if hub.displays.isEmpty { Text(hub.isScanning ? "Looking for displays…" : "No displays").foregroundStyle(.secondary) }
-            ForEach(hub.displays.prefix(3)) { Row(f: f, m: $0) }
+            ForEach(hub.displays.prefix(max(1, f.widgetRows))) { Row(f: f, m: $0) }
         }.padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
     private struct Row: View {
@@ -118,7 +136,7 @@ struct DisplaySlidersWidget: View {
             HStack(spacing: 8) {
                 Image(systemName: m.isBuiltin ? "laptopcomputer" : "display").frame(width: 18)
                 Text(m.name).lineLimit(1).font(.caption).frame(width: 90, alignment: .leading)
-                Slider(value: Binding(get: { m.brightness }, set: { f.hub.setBrightness($0, on: m, sync: f.sync) })).controlSize(.small).accessibilityLabel("Brightness of \(m.name)")
+                Slider(value: Binding(get: { m.brightness }, set: { f.setBrightness($0, on: m) })).controlSize(.small).accessibilityLabel("Brightness of \(m.name)")
             }
         }
     }
@@ -134,10 +152,13 @@ struct DisplayControlSettings: View {
             ForEach(hub.displays) { DisplayCard(f: f, m: $0) }
             SettingsGroup("Options") {
                 SettingsRow("Sync brightness", detail: "Moving one slider sets every display.") { Toggle("Sync brightness", isOn: $f.sync).toggleStyle(.switch) }
+                if f.sync { ChoiceRow("Displays that follow", value: $f.syncScope, options: SyncScope.allCases, label: \.title) }
                 SettingsRow("Brightness keys", detail: "Control the display under the pointer. Hold ⇧⌥ for quarter steps.") {
                     Toggle("Brightness keys", isOn: $f.handleKeys).toggleStyle(.switch)
                         .onChange(of: f.handleKeys) { if f.isRunning { do { try f.updateKeys() } catch { f.handleKeys = false; Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") } } }
                 }
+                if f.handleKeys { ChoiceRow("Keys and commands control", value: $f.keyTarget, options: BrightnessTarget.allCases, label: \.title) }
+                SliderRow("Lowest brightness from keys", value: $f.floor, in: 0...0.5) { $0 < 0.005 ? "0%" : "\(Int(($0 * 100).rounded()))%" }
                 SettingsRow("Key step", detail: "How far one press goes: a full step is 1/16, like macOS.") {
                     Picker("Key step", selection: $f.keyStep) { ForEach(BrightnessStep.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 }
@@ -152,6 +173,11 @@ struct DisplayControlSettings: View {
                 }
                 Button("Look for displays again") { hub.scan() }.disabled(!f.isRunning || hub.isScanning)
             }
+            SettingsGroup("Feedback") {
+                ToggleRow("Show the level", detail: "A short message with the new brightness after each key press.", isOn: $f.toasts)
+                SoundRow("Sound on key press", value: $f.sound)
+                DetailSlider("Displays in the notch", value: .double($f.widgetRows), in: 1...6, step: 1) { "\(Int($0))" }
+            }
         }
     }
 }
@@ -163,7 +189,7 @@ struct DisplayCard: View {
         SettingsGroup(m.name, footer: m.backend == .software ? "This display does not answer DDC/CI, so brightness only darkens the picture." : nil) {
             SettingsRow("Control") { Text(m.backend.rawValue).foregroundStyle(.secondary) }
             if !m.isBuiltin { DisplayNameField(id: m.id, systemName: m.systemName, current: m.name) }
-            SliderRow("Brightness", value: Binding(get: { m.brightness }, set: { f.hub.setBrightness($0, on: m, sync: f.sync) }), in: 0...1, format: percent)
+            SliderRow("Brightness", value: Binding(get: { m.brightness }, set: { f.setBrightness($0, on: m) }), in: 0...1, format: percent)
             if let c = m.contrast { SliderRow("Contrast", value: Binding(get: { c }, set: { m.setContrast($0) }), in: 0...1, format: percent) }
             if let v = m.volume { SliderRow("Volume", value: Binding(get: { v }, set: { m.setVolume($0) }), in: 0...1, format: percent) }
             if f.extraDim { SliderRow("Extra dimming", value: Binding(get: { m.dim }, set: { m.setDim($0) }), in: 0...BrightnessScale.maxDim, format: percent) }
@@ -182,4 +208,23 @@ struct DisplayCard: View {
         }
     }
     private func percent(_ v: Double) -> String { "\(Int((v * 100).rounded()))%" }
+}
+
+/// Which display the brightness keys and commands change.
+enum BrightnessTarget: String, CaseIterable, Codable, Identifiable {
+    case pointer, active, primary
+    var id: String { rawValue }
+    var title: String { switch self { case .pointer: "Display under the pointer"; case .active: "Display with the active window"; case .primary: "Primary display" } }
+    @MainActor func display(in hub: DisplayHub) -> DisplayModel? {
+        let s: NSScreen? = switch self { case .pointer: NSScreen.underMouse; case .active: NSScreen.main; case .primary: NSScreen.screens.first }
+        return hub.displays.first { $0.id == s?.displayID } ?? hub.underMouse
+    }
+}
+
+/// Which displays follow when brightness is synced.
+enum SyncScope: String, CaseIterable, Codable, Identifiable {
+    case all, externalOnly
+    var id: String { rawValue }
+    var title: String { self == .all ? "Every display" : "External displays only" }
+    func includes(builtin: Bool) -> Bool { self == .all || !builtin }
 }

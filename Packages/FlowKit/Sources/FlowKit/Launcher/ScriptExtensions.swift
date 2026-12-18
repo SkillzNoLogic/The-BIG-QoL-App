@@ -43,11 +43,11 @@ struct UserScript: Equatable, Identifiable, Sendable {
         arguments = args.keys.sorted().map { args[$0]! }
     }
 
-    static func scan(_ dir: URL) -> [UserScript] {
+    static func scan(_ dir: URL, depth: Int = 3) -> [UserScript] {
         let en = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey], options: [.skipsHiddenFiles, .skipsPackageDescendants])
         var out: [UserScript] = []
         while let u = en?.nextObject() as? URL, out.count < 500 {
-            if en!.level > 3 { en!.skipDescendants(); continue }
+            if en!.level > depth { en!.skipDescendants(); continue }
             guard let r = try? u.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), r.isRegularFile == true, (r.fileSize ?? 0) < 1_000_000,
                   let s = try? String(contentsOf: u, encoding: .utf8), let x = UserScript(path: u.path, source: s) else { continue }
             out.append(x)
@@ -56,20 +56,36 @@ struct UserScript: Equatable, Identifiable, Sendable {
     }
 
     /// Working folder, environment, interpreter, script, arguments. Arguments stay separate array elements; nothing typed is ever interpreted by a shell.
-    func commandLine(_ values: [String]) -> [String] {
+    func commandLine(_ values: [String], extraPath: String = "") -> [String] {
         let dir = (directory.map { ($0 as NSString).expandingTildeInPath } ?? (path as NSString).deletingLastPathComponent)
         let v = zip(arguments, values).map { $0.percentEncoded ? ($1.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? $1) : $1 }
-        return [dir.hasPrefix("/") ? dir : (path as NSString).deletingLastPathComponent + "/" + dir, "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG=en_US.UTF-8"] + interpreter + [path] + v
+        return [dir.hasPrefix("/") ? dir : (path as NSString).deletingLastPathComponent + "/" + dir, "PATH=" + Self.path(extra: extraPath), "LANG=en_US.UTF-8"] + interpreter + [path] + v
     }
-    func run(_ values: [String]) async -> ShellResult {
+    static let basePath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    /// User folders (separated by ":" or commas, "~" allowed) go first so that their tools win.
+    static func path(extra: String) -> String {
+        let mine = extra.split(whereSeparator: { $0 == ":" || $0 == "," }).map { ($0.trimmingCharacters(in: .whitespaces) as NSString).expandingTildeInPath }.filter { $0.hasPrefix("/") }
+        return (mine + [basePath]).joined(separator: ":")
+    }
+    func run(_ values: [String], timeout: Double = 300, extraPath: String = "") async -> ShellResult {
         // A fixed one-line script changes the folder; everything typed arrives as positional arguments.
-        return await Shell.run("/bin/sh", ["-c", "cd \"$1\" && shift && exec /usr/bin/env \"$@\"", "sh"] + commandLine(values), timeout: 300)
+        return await Shell.run("/bin/sh", ["-c", "cd \"$1\" && shift && exec /usr/bin/env \"$@\"", "sh"] + commandLine(values, extraPath: extraPath), timeout: timeout)
     }
 }
 
 @MainActor final class ExtensionsFeature: Feature {
+    /// Where the user's scripts live: kept when the options are reset.
+    override var keysKeptOnReset: Set<String> { ["extensions.folder"] }
     @Setting("extensions.folder") var folder = ""
+    @Setting("extensions.timeout") var timeout = 300.0
+    @Setting("extensions.alwaysConfirm") var alwaysConfirm = false
+    @Setting("extensions.extraPath") var extraPath = ""
+    @Setting("extensions.depth") var depth = 3
+    @Setting("extensions.notifySilent") var notifySilent = true
+    @Setting("extensions.hidden") var hidden: [String] = []
     @Published private(set) var scripts: [UserScript] = []
+    /// Scripts the launcher offers.
+    var offered: [UserScript] { let h = Set(hidden); return scripts.filter { !h.contains($0.path) } }
     private var watcher: DispatchSourceFileSystemObject?
     var directory: URL { folder.isEmpty ? Settings.supportDirectory.appendingPathComponent("Scripts", isDirectory: true) : URL(fileURLWithPath: folder) }
     init() {
@@ -91,8 +107,8 @@ struct UserScript: Equatable, Identifiable, Sendable {
         s.resume(); watcher = s
     }
     func reload() {
-        let d = directory
-        Task { [weak self] in let s = await Task.detached { UserScript.scan(d) }.value; if self?.watcher != nil { self?.scripts = s } }
+        let d = directory, depth = max(0, depth)
+        Task { [weak self] in let s = await Task.detached { UserScript.scan(d, depth: depth) }.value; if self?.watcher != nil { self?.scripts = s } }
     }
     func choose() { if let u = pickFiles(folders: true, multiple: false).first { folder = u.path; if isRunning { reload(); watch() } } }
     func addSample() {
@@ -103,15 +119,26 @@ struct UserScript: Equatable, Identifiable, Sendable {
     }
     override var commands: [QoLCommand] { [QoLCommand(id: "extensions.open-folder", title: "Open Script Commands Folder", icon: "folder") { [weak self] in if let d = self?.directory { NSWorkspace.shared.open(d) } }] }
     override var settingsView: AnyView? { AnyView(ExtensionsSettings(f: self)) }
+    override func settingsDidReset() { scripts = [] }
 }
 struct ExtensionsSettings: View {
     @ObservedObject var f: ExtensionsFeature
+    private func shown(_ s: UserScript) -> Binding<Bool> {
+        Binding(get: { !f.hidden.contains(s.path) }, set: { on in f.hidden.removeAll { $0 == s.path }; if !on { f.hidden.append(s.path) } })
+    }
     var body: some View {
         SettingsGroup("Scripts", footer: "Each script needs a first line such as #!/bin/bash and a comment “# @title Name”. Optional: @mode (fullOutput, compact, silent), @packageName, @icon, @needsConfirmation, @argument1…3.") {
             SettingsRow("Folder", detail: f.directory.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { HStack { Button("Choose…") { f.choose() }; Button("Open") { NSWorkspace.shared.open(f.directory) } } }
             if f.scripts.isEmpty { Text(f.isRunning ? "No scripts in this folder yet." : "Turn the feature on to see your scripts.").foregroundStyle(.secondary) }
-            ForEach(f.scripts) { s in SettingsRow(s.title, detail: s.details ?? (s.path as NSString).lastPathComponent) { Text(s.mode.rawValue).foregroundStyle(.secondary) } }
+            ForEach(f.scripts) { s in SettingsRow(s.title, detail: "\(s.details ?? (s.path as NSString).lastPathComponent) · \(s.mode.rawValue)") { Toggle("Show \(s.title)", isOn: shown(s)) } }
             HStack { Button("Add Example") { f.addSample() }; Button("Reload") { f.reload() }.disabled(!f.isRunning) }
+        }
+        SettingsGroup("Running", footer: "Scripts that take longer than the time limit are stopped.") {
+            SettingsRow("Time limit") { Picker("", selection: $f.timeout) { ForEach([10.0, 30, 60, 300, 900, 3600], id: \.self) { Text(Dates.duration($0)) } }.frame(width: 120) }
+            SettingsRow("Always ask before running", detail: "Also for scripts without @needsConfirmation.") { Toggle("", isOn: $f.alwaysConfirm) }
+            SettingsRow("Message when a silent script ends", detail: "Shows its last line of output.") { Toggle("", isOn: $f.notifySilent) }
+            SettingsRow("Extra PATH folders", detail: "Searched before the standard ones; separate with “:”.") { TextField("~/bin:/opt/tools", text: $f.extraPath).textFieldStyle(.roundedBorder).frame(width: 200) }
+            SettingsRow("Subfolder depth", detail: "How deep inside the folder scripts are looked for.") { Stepper("\(f.depth)", value: $f.depth, in: 0...6).onChange(of: f.depth) { if f.isRunning { f.reload() } } }
         }
     }
 }

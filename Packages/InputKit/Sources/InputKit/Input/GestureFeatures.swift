@@ -6,6 +6,14 @@ final class Gestures: Feature {
     @Setting("gestures.rules") var rules: [Rule] = []
     @Setting("gestures.distance") var distance = 0.12 { didSet { apply() } }
     @Setting("gestures.tap-time") var tapTime = 0.35 { didSet { apply() } }
+    /// Relative change of the finger spread that makes a pinch.
+    @Setting("gestures.pinch") var pinch = 0.35 { didSet { apply() } }
+    /// How far fingers may move during a tap, as a fraction of the trackpad width.
+    @Setting("gestures.tap-movement") var tapMovement = 0.035 { didSet { apply() } }
+    @Setting("gestures.apps") var apps = AppFilter()
+    @Setting("gestures.haptic") var haptic = false
+    @Setting("gestures.sound") var sound = FeedbackSound.none
+    @Setting("gestures.toast") var toast = false
     private var token: TouchHub.Token?
 
     init() {
@@ -20,10 +28,20 @@ final class Gestures: Feature {
         token = TouchHub.shared.add { [weak self] g in self?.handle(g) }
     }
     override func stop() { TouchHub.shared.remove(token); token = nil }
+    /// The recogniser settings are shared with Middle Click, so they go back to their defaults at once.
+    override func settingsDidReset() { apply() }
     private func apply() {
-        var c = TouchHub.shared.config; c.swipeDistance = distance; c.tapMaxDuration = tapTime; TouchHub.shared.config = c
+        var c = TouchHub.shared.config
+        c.swipeDistance = distance; c.tapMaxDuration = tapTime; c.pinchRatio = pinch; c.tapMaxMovement = tapMovement
+        TouchHub.shared.config = c
     }
-    func handle(_ g: TouchGesture) { rules.filter { $0.gesture == g }.forEach { $0.action.perform() } }
+    func handle(_ g: TouchGesture) {
+        let matched = rules.filter { $0.gesture == g && $0.action != .none }
+        guard !matched.isEmpty, apps.allowsFrontmost() else { return }
+        Feedback.haptic(haptic); Feedback.play(sound)
+        Feedback.toast(toast, matched.map(\.action.title).joined(separator: ", "), icon: g.kind.icon)
+        matched.forEach { $0.action.perform() }
+    }
     /// The next gesture that has no rule yet.
     func addRule() {
         let used = Set(rules.map(\.gesture))
@@ -52,10 +70,18 @@ private struct GesturesView: View {
             }
             Button("Add Gesture") { f.addRule() }
         }
-        SettingsGroup("Sensitivity") {
+        SettingsGroup("Sensitivity", footer: "Distances are a share of the trackpad's width. Lower values react sooner but are easier to set off by accident.") {
             SliderRow("Swipe distance", value: $f.distance, in: 0.05...0.3) { "\(Int($0 * 100))%" }
+            SliderRow("Pinch amount", value: $f.pinch, in: 0.15...0.6) { "\(Int(($0 * 100).rounded()))%" }
             SliderRow("Longest tap", value: $f.tapTime, in: 0.15...0.6) { String(format: "%.2f s", $0) }
+            SliderRow("Tap wobble allowed", value: $f.tapMovement, in: 0.01...0.08) { String(format: "%.1f%%", $0 * 100) }
         }
+        SettingsGroup("Feedback") {
+            ToggleRow(title: "Haptic tap", detail: "Force Touch trackpads only.", isOn: $f.haptic)
+            SoundRow(title: "Sound", sound: $f.sound)
+            ToggleRow(title: "Show what ran", isOn: $f.toast)
+        }
+        AppFilterSection(footer: "The frontmost app counts.", filter: $f.apps)
     }
 }
 
@@ -68,12 +94,21 @@ struct RemoveButton: View {
 }
 
 final class MiddleClick: Feature {
+    /// What a three-finger click or tap becomes.
+    enum Output: String, Codable, CaseIterable {
+        case middle, commandClick, right
+        var title: String { switch self { case .middle: "Middle click"; case .commandClick: "⌘-click"; case .right: "Right click" } }
+    }
+    @Setting("middle-click.output") var output = Output.middle
+    @Setting("middle-click.haptic") var haptic = false
+    @Setting("middle-click.sound") var sound = FeedbackSound.none
     @Setting("middle-click.tap") var onTap = true
     @Setting("middle-click.click") var onClick = true
     @Setting("middle-click.fingers") var fingers = 3
     private var touch: TouchHub.Token?
     private var token: UUID?
-    private var converting = false
+    /// The output chosen when the converted press went down.
+    private var converting: Output?
     /// Injected in tests.
     var fingersDown: () -> Int = { TouchHub.shared.fingersDown }
 
@@ -87,20 +122,45 @@ final class MiddleClick: Feature {
         token = try EventHub.shared.add([.leftMouseDown, .leftMouseDragged, .leftMouseUp], priority: 50) { [weak self] t, e in self?.handle(t, e); return .pass }
         touch = TouchHub.shared.add { [weak self] g in
             guard let self, self.onTap, g == TouchGesture(fingers: self.fingers, kind: .tap), !LeaveAlone.shared.applies() else { return }
-            Post.click(.center, at: Post.cursor)
+            self.tapped()
         }
     }
     override func stop() {
         EventHub.shared.remove(token); token = nil; TouchHub.shared.remove(touch); touch = nil
-        if converting { converting = false; Post.mouse(.otherMouseUp, .center, at: Post.cursor) }
+        switch converting {
+        case .middle: Post.mouse(.otherMouseUp, .center, at: Post.cursor)
+        case .right: Post.mouse(.rightMouseUp, .right, at: Post.cursor)
+        case .commandClick: Post.mouse(.leftMouseUp, .left, at: Post.cursor)
+        case nil: break
+        }
+        converting = nil
+    }
+    func tapped() {
+        switch output {
+        case .middle: Post.click(.center, at: Post.cursor)
+        case .right: Post.click(.right, at: Post.cursor)
+        case .commandClick: Post.click(.left, at: Post.cursor, flags: .maskCommand)
+        }
+        Feedback.haptic(haptic); Feedback.play(sound)
     }
     /// Rewrites a physical click made with three fingers, including its drag and release.
     func handle(_ t: CGEventType, _ e: CGEvent) {
-        if t == .leftMouseDown { converting = onClick && fingersDown() == fingers && !LeaveAlone.shared.applies() }
-        guard converting else { return }
-        e.type = t == .leftMouseDown ? .otherMouseDown : t == .leftMouseUp ? .otherMouseUp : .otherMouseDragged
-        e.setIntegerValueField(.mouseEventButtonNumber, value: 2)
-        if t == .leftMouseUp { converting = false }
+        if t == .leftMouseDown {
+            converting = onClick && fingersDown() == fingers && !LeaveAlone.shared.applies() ? output : nil
+            if converting != nil, haptic || sound != .none { Feedback.later(sound: sound, haptic: haptic) }
+        }
+        guard let out = converting else { return }
+        switch out {
+        case .middle:
+            e.type = t == .leftMouseDown ? .otherMouseDown : t == .leftMouseUp ? .otherMouseUp : .otherMouseDragged
+            e.setIntegerValueField(.mouseEventButtonNumber, value: 2)
+        case .right:
+            e.type = t == .leftMouseDown ? .rightMouseDown : t == .leftMouseUp ? .rightMouseUp : .rightMouseDragged
+            e.setIntegerValueField(.mouseEventButtonNumber, value: 1)
+        case .commandClick:
+            e.flags.insert(.maskCommand)
+        }
+        if t == .leftMouseUp { converting = nil }
     }
     override var settingsView: AnyView? { AnyView(MiddleClickView(f: self)) }
 }
@@ -108,10 +168,15 @@ final class MiddleClick: Feature {
 private struct MiddleClickView: View {
     @ObservedObject var f: MiddleClick
     var body: some View {
-        SettingsGroup {
+        SettingsGroup("Trigger") {
             SettingsRow("Fingers") { Picker("Fingers", selection: $f.fingers) { ForEach(3...5, id: \.self) { Text("\($0)").tag($0) } }.pickerStyle(.segmented).frame(width: 140) }
             SettingsRow("Tap") { Toggle("Tap", isOn: $f.onTap).toggleStyle(.switch) }
             SettingsRow("Press") { Toggle("Press", isOn: $f.onClick).toggleStyle(.switch) }
+        }
+        SettingsGroup("Result", footer: "⌘-click opens links in a new background tab in most browsers.") {
+            SettingsRow("Becomes") { Picker("Becomes", selection: $f.output) { ForEach(MiddleClick.Output.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 150) }
+            ToggleRow(title: "Haptic tap", detail: "Force Touch trackpads only.", isOn: $f.haptic)
+            SoundRow(title: "Sound", sound: $f.sound)
         }
         LeaveAloneSection()
     }

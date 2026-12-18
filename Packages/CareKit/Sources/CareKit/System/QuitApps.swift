@@ -4,22 +4,29 @@ import QoLCore
 /// A running app with a Dock icon, as far as quitting is concerned.
 struct QuitCandidate: Identifiable, Equatable, Sendable {
     let pid: Int32, bundleID: String?, name: String, path: String?
+    /// Hidden with ⌘H. Only used by Quit Hidden Apps.
+    var hidden = false
+    var launched: Date?
     var id: Int32 { pid }
+    /// The same process: hiding or showing an app does not make it another one.
+    static func == (a: Self, b: Self) -> Bool { a.pid == b.pid && a.bundleID == b.bundleID && a.name == b.name && a.path == b.path }
     /// What the exclusion list stores: the bundle id, or the bundle path for the rare app without one.
     var key: String { bundleID ?? path ?? name }
 }
 
 /// Which apps a quit command would touch. Pure, so that it can be tested without quitting anything.
 enum QuitPlan {
-    enum Mode: Sendable { case all, allButFrontmost }
+    enum Mode: Sendable { case all, allButFrontmost, hidden }
+    enum Sort: String, Codable, CaseIterable, Identifiable, Sendable { case name = "Name", recent = "Recently opened first"; var id: String { rawValue } }
     /// Never quit by this feature, whatever the user's list says.
     static let alwaysKept: Set<String> = ["com.apple.finder"]
 
     /// Why an app is never quit by this feature, or nil.
-    static func keptReason(_ a: QuitCandidate, excluded: Set<String>, selfPID: Int32, selfBundle: String?) -> String? {
+    static func keptReason(_ a: QuitCandidate, excluded: Set<String>, selfPID: Int32, selfBundle: String?, keepApple: Bool = false) -> String? {
         if a.pid == selfPID || (selfBundle != nil && a.bundleID == selfBundle) { return "This app" }
         if let b = a.bundleID, alwaysKept.contains(b) { return "Part of macOS" }
         if excluded.contains(a.key) { return "On your keep-open list" }
+        if keepApple, a.bundleID?.lowercased().hasPrefix("com.apple.") == true { return "Made by Apple" }
         return nil
     }
     /// The app the user was in: the frontmost one, or the last one before this app came to the front (e.g. through the launcher).
@@ -27,9 +34,16 @@ enum QuitPlan {
         if let c = current, c != selfPID { return c }
         return lastOther
     }
-    static func targets(_ apps: [QuitCandidate], mode: Mode, frontmost: Int32?, excluded: Set<String>, selfPID: Int32, selfBundle: String?) -> [QuitCandidate] {
+    static func targets(_ apps: [QuitCandidate], mode: Mode, frontmost: Int32?, excluded: Set<String>, selfPID: Int32, selfBundle: String?, keepApple: Bool = false) -> [QuitCandidate] {
         apps.filter { a in
-            keptReason(a, excluded: excluded, selfPID: selfPID, selfBundle: selfBundle) == nil && !(mode == .allButFrontmost && a.pid == frontmost)
+            keptReason(a, excluded: excluded, selfPID: selfPID, selfBundle: selfBundle, keepApple: keepApple) == nil && !(mode == .allButFrontmost && a.pid == frontmost)
+                && (mode != .hidden || (a.hidden && a.pid != frontmost))
+        }
+    }
+    static func sorted(_ apps: [QuitCandidate], by s: Sort) -> [QuitCandidate] {
+        apps.sorted { a, b in
+            if s == .recent, a.launched != b.launched { return (a.launched ?? .distantPast) > (b.launched ?? .distantPast) }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
         }
     }
     /// Apps that were asked to quit and are still there, the same process (pid and bundle) as when asked.
@@ -46,6 +60,10 @@ enum QuitPlan {
 @MainActor final class QuitApps: Feature {
     @Setting("quit-apps.excluded") var excluded: [String] = []
     @Setting("quit-apps.timeout") var timeout = 10.0
+    @Setting("quit-apps.sort") var sort: QuitPlan.Sort = .name
+    @Setting("quit-apps.offer-force") var offerForce = true
+    @Setting("quit-apps.keep-apple") var keepApple = false
+    @Setting("quit-apps.notify") var notify = true
     @Published private(set) var apps: [QuitCandidate] = []
     /// Asked to quit, waited for `timeout`, still running.
     @Published private(set) var stuck: [QuitCandidate] = []
@@ -79,17 +97,16 @@ enum QuitPlan {
 
     func refresh() {
         let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isTerminated }
-        apps = running.map { QuitCandidate(pid: $0.processIdentifier, bundleID: $0.bundleIdentifier, name: $0.localizedName ?? $0.bundleURL?.deletingPathExtension().lastPathComponent ?? "pid \($0.processIdentifier)", path: $0.bundleURL?.path) }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        apps = QuitPlan.sorted(running.map { QuitCandidate(pid: $0.processIdentifier, bundleID: $0.bundleIdentifier, name: $0.localizedName ?? $0.bundleURL?.deletingPathExtension().lastPathComponent ?? "pid \($0.processIdentifier)", path: $0.bundleURL?.path, hidden: $0.isHidden, launched: $0.launchDate) }, by: sort)
         icons = Dictionary(running.compactMap { a in a.icon.map { (a.processIdentifier, $0) } }, uniquingKeysWith: { a, _ in a })
         stuck = QuitPlan.stillRunning(asked: stuck, now: apps)
     }
     func icon(_ a: QuitCandidate) -> NSImage? { icons[a.pid] }
-    func keptReason(_ a: QuitCandidate, ignoringList: Bool = false) -> String? { QuitPlan.keptReason(a, excluded: ignoringList ? [] : Set(excluded), selfPID: getpid(), selfBundle: Bundle.main.bundleIdentifier) }
+    func keptReason(_ a: QuitCandidate, ignoringList: Bool = false) -> String? { QuitPlan.keptReason(a, excluded: ignoringList ? [] : Set(excluded), selfPID: getpid(), selfBundle: Bundle.main.bundleIdentifier, keepApple: keepApple && !ignoringList) }
     var frontmostPID: Int32? { QuitPlan.frontmost(current: NSWorkspace.shared.frontmostApplication?.processIdentifier, lastOther: lastOther, selfPID: getpid()) }
     func targets(_ mode: QuitPlan.Mode) -> [QuitCandidate] {
         refresh()
-        return QuitPlan.targets(apps, mode: mode, frontmost: frontmostPID, excluded: Set(excluded), selfPID: getpid(), selfBundle: Bundle.main.bundleIdentifier)
+        return QuitPlan.targets(apps, mode: mode, frontmost: frontmostPID, excluded: Set(excluded), selfPID: getpid(), selfBundle: Bundle.main.bundleIdentifier, keepApple: keepApple)
     }
     func setExcluded(_ a: QuitCandidate, _ on: Bool) { if on { if !excluded.contains(a.key) { excluded.append(a.key) } } else { excluded.removeAll { $0 == a.key } } }
     func addExclusion() { guard let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier else { return }; if !excluded.contains(id) { excluded.append(id) } }
@@ -107,9 +124,9 @@ enum QuitPlan {
     func quitMany(_ mode: QuitPlan.Mode) {
         guard isRunning else { return }
         let t = targets(mode)
-        guard !t.isEmpty else { message = "No apps to quit."; Toast.show("No apps to quit", icon: "xmark.app"); return }
-        let kept = apps.filter { a in !t.contains(a) }.map(\.name)
-        guard confirm(mode == .all ? "Quit \(t.count) app\(t.count == 1 ? "" : "s")?" : "Quit \(t.count) other app\(t.count == 1 ? "" : "s")?",
+        guard !t.isEmpty else { let m = mode == .hidden ? "No hidden apps to quit" : "No apps to quit"; message = m + "."; Toast.show(m, icon: "xmark.app"); return }
+        let kept = apps.filter { a in !t.contains(a) }.map(\.name), s = t.count == 1 ? "" : "s"
+        guard confirm(mode == .all ? "Quit \(t.count) app\(s)?" : mode == .hidden ? "Quit \(t.count) hidden app\(s)?" : "Quit \(t.count) other app\(s)?",
                       QuitPlan.list(t) + "\n\nEach app is asked to quit and may ask you to save first." + (kept.isEmpty ? "" : "\nStays open: " + kept.joined(separator: ", ") + "."),
                       button: "Quit", destructive: false) else { return }
         quit(t)
@@ -134,9 +151,9 @@ enum QuitPlan {
             guard let self, self.isRunning else { return }
             self.waiting = max(0, self.waiting - asked.count)
             let left = QuitPlan.stillRunning(asked: asked, now: self.apps)
-            self.stuck = (self.stuck + left.filter { !self.stuck.contains($0) })
+            if self.offerForce { self.stuck = (self.stuck + left.filter { !self.stuck.contains($0) }) }
             let done = asked.count - left.count
-            if done > 0 { Toast.show("Quit \(done) app\(done == 1 ? "" : "s")", icon: "xmark.app") }
+            if done > 0, self.notify { Toast.show("Quit \(done) app\(done == 1 ? "" : "s")", icon: "xmark.app") }
             if !left.isEmpty { self.message = "Still open after \(Int(wait)) s: " + left.map(\.name).joined(separator: ", ") + ". They may be waiting for you to save." }
         }
     }
@@ -156,6 +173,7 @@ enum QuitPlan {
         QoLCommand(id: "quit-apps.open", title: "Show Open Apps", icon: "xmark.app", keywords: ["quit apps"]) { [weak self] in guard let self else { return }; self.refresh(); self.window.show("Quit Apps", size: CGSize(width: 520, height: 560)) { QuitAppsView(f: self) } },
         QoLCommand(id: "quit-apps.quit-all", title: "Quit All Apps", subtitle: "Keeps Finder, this app and your keep-open list", icon: "xmark.square", keywords: ["close all"], isDestructive: true) { [weak self] in self?.quitMany(.all) },
         QoLCommand(id: "quit-apps.quit-others", title: "Quit Other Apps", subtitle: "All but the app you are using", icon: "xmark.square.fill", keywords: ["quit all but", "close others"], isDestructive: true) { [weak self] in self?.quitMany(.allButFrontmost) },
+        QoLCommand(id: "quit-apps.quit-hidden", title: "Quit Hidden Apps", subtitle: "Apps you hid with ⌘H", icon: "eye.slash", keywords: ["quit hidden", "close hidden"], isDestructive: true) { [weak self] in self?.quitMany(.hidden) },
     ] }
 }
 
@@ -166,7 +184,7 @@ struct QuitAppsView: View {
             HStack {
                 Text("\(f.apps.count) open").foregroundStyle(.secondary); if f.waiting > 0 { ProgressView().controlSize(.small); Text("Waiting for apps to quit…").foregroundStyle(.secondary) }
                 Spacer()
-                Button("Quit Others…") { f.quitMany(.allButFrontmost) }; Button("Quit All…") { f.quitMany(.all) }.buttonStyle(.borderedProminent)
+                Button("Quit Hidden…") { f.quitMany(.hidden) }.disabled(!f.apps.contains(where: \.hidden)); Button("Quit Others…") { f.quitMany(.allButFrontmost) }; Button("Quit All…") { f.quitMany(.all) }.buttonStyle(.borderedProminent)
             }.disabled(!f.isRunning)
             if let m = f.message { Label(m, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             if !f.stuck.isEmpty {
@@ -179,7 +197,15 @@ struct QuitAppsView: View {
                 HStack { Text(f.apps.first { $0.key == k }?.name ?? k).lineLimit(1); Spacer(); Button { f.excluded.removeAll { $0 == k } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).accessibilityLabel("Remove \(k) from the keep-open list") }
             }
             HStack { Button("Add App…") { f.addExclusion() }; Spacer() }
+            SettingsRow("Also keep Apple's apps open", detail: "Mail, Music, Safari and other apps made by Apple stay open on Quit All, Quit Others and Quit Hidden.") { Toggle("Also keep Apple's apps open", isOn: $f.keepApple).toggleStyle(.switch) }
+        }
+        SettingsGroup("Behaviour", footer: "Force Quit always asks first and loses unsaved work in the apps it stops.") {
             SliderRow("Wait before offering Force Quit", value: $f.timeout, in: 3...60) { "\(Int($0)) s" }
+            SettingsRow("Offer Force Quit", detail: "For apps still open after the wait. Off: they are only named.") { Toggle("Offer Force Quit", isOn: $f.offerForce).toggleStyle(.switch) }
+            SettingsRow("Show a message when apps quit") { Toggle("Show a message when apps quit", isOn: $f.notify).toggleStyle(.switch) }
+        }
+        SettingsGroup("Display") {
+            SettingsRow("Sort open apps") { Picker("Sort open apps", selection: Binding(get: { f.sort }, set: { f.sort = $0; f.refresh() })) { ForEach(QuitPlan.Sort.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }
         }
     }
     private func row(_ a: QuitCandidate) -> some View {
@@ -188,6 +214,7 @@ struct QuitAppsView: View {
             if let i = f.icon(a) { Image(nsImage: i).resizable().frame(width: 22, height: 22).accessibilityHidden(true) } else { Image(systemName: "app").frame(width: 22, height: 22).accessibilityHidden(true) }
             Text(a.name).lineLimit(1).help(a.path ?? a.name)
             if a.pid == f.frontmostPID { Text("in use").font(.caption).foregroundStyle(.secondary) }
+            if a.hidden { Text("hidden").font(.caption).foregroundStyle(.secondary) }
             if let k = kept { Text(k).font(.caption).foregroundStyle(.secondary) }
             Spacer()
             if a.bundleID.map({ !QuitPlan.alwaysKept.contains($0) }) ?? true, a.pid != getpid() {

@@ -21,6 +21,13 @@ enum PageTitle {
 }
 @MainActor final class BookmarksFeature: Feature {
     @Setting("bookmarks.titles") var fetchTitles = true
+    @Setting("bookmarks.width") var width = 500.0
+    @Setting("bookmarks.height") var height = 440.0
+    @Setting("bookmarks.startInReadingList") var startInReadingList = false
+    @Setting("bookmarks.markReadOnOpen") var markReadOnOpen = true
+    @Setting("bookmarks.hideRead") var hideRead = false
+    @Setting("bookmarks.order") var order = BookmarkOrder.unreadNewest
+    @Setting("bookmarks.widgetCount") var widgetCount = 5
     @Published var links: [SavedLink] { didSet { store.save(links) } }
     @Published var query = ""
     private let store = JSONStore<[SavedLink]>("bookmarks.json"), panel = PanelHost(closesOnBlur: false)
@@ -28,7 +35,17 @@ enum PageTitle {
     override func stop() { panel.close(); store.flush(links) }
     func filtered(later: Bool) -> [SavedLink] {
         let w = FuzzyMatcher.fold(query.trimmed).split(separator: " ")
-        return links.filter { l in l.readLater == later && w.allSatisfy { x in FuzzyMatcher.fold(l.title + " " + l.url + " " + l.tags.map { "#" + $0 }.joined(separator: " ")).contains(x) } }.sorted { a, b in a.read == b.read ? a.added > b.added : !a.read }
+        let hits = links.filter { l in l.readLater == later && !(later && hideRead && l.read) && w.allSatisfy { x in FuzzyMatcher.fold(l.title + " " + l.url + " " + l.tags.map { "#" + $0 }.joined(separator: " ")).contains(x) } }
+        return Self.sorted(hits, by: order)
+    }
+    static func sorted(_ l: [SavedLink], by o: BookmarkOrder) -> [SavedLink] {
+        switch o {
+        case .unreadNewest: l.sorted { a, b in a.read == b.read ? a.added > b.added : !a.read }
+        case .newest: l.sorted { $0.added > $1.added }
+        case .oldest: l.sorted { $0.added < $1.added }
+        case .title: l.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        case .site: l.sorted { (URL(string: $0.url)?.host ?? $0.url, $0.title) < (URL(string: $1.url)?.host ?? $1.url, $1.title) }
+        }
     }
     /// "example.com #work #idea"
     func add(_ s: String, later: Bool) {
@@ -46,8 +63,8 @@ enum PageTitle {
         }
         Task { let r = await Shell.appleScript(s, timeout: 60); if r.ok { add(r.stdout.trimmed, later: later) } else { Toast.show(r.stderr.contains("-1743") ? "Allow control of the browser in Privacy & Security → Automation" : "The browser has no page open", icon: "exclamationmark.triangle") } }
     }
-    func open(_ l: SavedLink) { if let u = URL(string: l.url) { LauncherSources.open(u) }; if l.readLater, let i = links.firstIndex(where: { $0.id == l.id }) { links[i].read = true } }
-    func show() { panel.isOpen ? panel.close() : panel.show(CGSize(width: 500, height: 440)) { BookmarksPanel(f: self, close: { [weak self] in self?.panel.close() }) } }
+    func open(_ l: SavedLink) { if let u = URL(string: l.url) { LauncherSources.open(u) }; if markReadOnOpen, l.readLater, let i = links.firstIndex(where: { $0.id == l.id }) { links[i].read = true } }
+    func show() { panel.isOpen ? panel.close() : panel.show(CGSize(width: width.clamped(to: 380...1200), height: height.clamped(to: 300...1000))) { BookmarksPanel(f: self, later: startInReadingList, close: { [weak self] in self?.panel.close() }) } }
     override var commands: [QoLCommand] {
         [QoLCommand(id: "bookmarks.show", title: "Show Bookmarks", icon: "bookmark") { [weak self] in self?.show() },
          QoLCommand(id: "bookmarks.save", title: "Bookmark Current Page", icon: "bookmark.fill") { [weak self] in self?.saveFront(later: false) },
@@ -56,12 +73,35 @@ enum PageTitle {
     override var notchWidgets: [NotchWidget] { [NotchWidget(id: "bookmarks.reading", title: "Reading List", icon: "eyeglasses", size: .medium) { ReadingWidget(f: self) }] }
     override var settingsView: AnyView? { AnyView(BookmarkSettings(f: self)) }
 }
-struct BookmarkSettings: View { @ObservedObject var f: BookmarksFeature; var body: some View { SettingsGroup { Toggle("Load page titles from the website", isOn: $f.fetchTitles); SettingsRow("\(f.links.count) saved links") { Button("Open") { f.show() }.disabled(!f.isRunning) } } } }
+enum BookmarkOrder: String, Codable, CaseIterable { case unreadNewest = "Unread first, then newest", newest = "Newest first", oldest = "Oldest first", title = "Title", site = "Website" }
+struct BookmarkSettings: View {
+    @ObservedObject var f: BookmarksFeature
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Saving", footer: "Loading a title contacts the website you saved, once.") {
+                Toggle("Load page titles from the website", isOn: $f.fetchTitles)
+                SettingsRow("\(f.links.count) saved links") { Button("Open") { f.show() }.disabled(!f.isRunning) }
+            }
+            SettingsGroup("Reading list") {
+                Toggle("Mark as read when opened", isOn: $f.markReadOnOpen)
+                Toggle("Hide links already read", isOn: $f.hideRead)
+                SettingsRow("Links in the notch") { Stepper("\(f.widgetCount)", value: $f.widgetCount, in: 1...5) }
+            }
+            SettingsGroup("Window") {
+                SettingsRow("Order") { Picker("", selection: $f.order) { ForEach(BookmarkOrder.allCases, id: \.self) { Text($0.rawValue) } }.frame(width: 210) }
+                SettingsRow("Open on") { Picker("", selection: $f.startInReadingList) { Text("Bookmarks").tag(false); Text("Reading List").tag(true) }.frame(width: 150) }
+                SliderRow("Width", value: $f.width, in: 380...1200) { "\(Int($0)) pt" }
+                SliderRow("Height", value: $f.height, in: 300...1000) { "\(Int($0)) pt" }
+            }
+        }
+    }
+}
 struct ReadingWidget: View { @ObservedObject var f: BookmarksFeature
-    var body: some View { let l = f.links.filter { $0.readLater && !$0.read }; if l.isEmpty { EmptyState("Nothing to read", "eyeglasses") } else { VStack(alignment: .leading, spacing: 5) { ForEach(l.prefix(5)) { x in Button { f.open(x) } label: { Label(x.title, systemImage: "doc.richtext").lineLimit(1).font(.caption).frame(maxWidth: .infinity, alignment: .leading) }.buttonStyle(.plain) }; Spacer(minLength: 0) }.padding(8) } } }
+    var body: some View { let l = f.links.filter { $0.readLater && !$0.read }; if l.isEmpty { EmptyState("Nothing to read", "eyeglasses") } else { VStack(alignment: .leading, spacing: 5) { ForEach(l.prefix(max(1, f.widgetCount))) { x in Button { f.open(x) } label: { Label(x.title, systemImage: "doc.richtext").lineLimit(1).font(.caption).frame(maxWidth: .infinity, alignment: .leading) }.buttonStyle(.plain) }; Spacer(minLength: 0) }.padding(8) } } }
 struct BookmarksPanel: View {
-    @ObservedObject var f: BookmarksFeature; let close: () -> Void
-    @State private var later = false
+    @ObservedObject var f: BookmarksFeature
+    @State var later = false
+    let close: () -> Void
     @State private var new = ""
     var body: some View {
         let items = f.filtered(later: later)

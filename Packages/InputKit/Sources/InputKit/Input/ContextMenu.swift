@@ -39,8 +39,14 @@ enum FinderFiles {
             n += 1
         }
     }
-    static func createTextFile(in folder: URL) throws -> URL {
-        let u = uniqueURL(in: folder, base: "Untitled", ext: "txt") { FileManager.default.fileExists(atPath: $0.path) }
+    /// Keeps a file name usable: no slashes or colons, never empty.
+    static func cleanName(_ s: String, fallback: String) -> String {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        return t.isEmpty || t.hasPrefix(".") ? fallback : t
+    }
+    static func createTextFile(in folder: URL, base: String = "Untitled", ext: String = "txt") throws -> URL {
+        let e = cleanName(ext.hasPrefix(".") ? String(ext.dropFirst()) : ext, fallback: "txt")
+        let u = uniqueURL(in: folder, base: cleanName(base, fallback: "Untitled"), ext: e) { FileManager.default.fileExists(atPath: $0.path) }
         try Data().write(to: u, options: .withoutOverwriting)
         return u
     }
@@ -67,6 +73,14 @@ final class ContextMenu: Feature {
     }
     @Setting("context-menu.trigger") var trigger = Trigger.option
     @Setting("context-menu.items") var items: [Item] = [Item(kind: .finder(.copyPath)), Item(kind: .finder(.openTerminal)), Item(kind: .finder(.newTextFile))]
+    enum MenuButton: String, Codable, CaseIterable { case right, middle }
+    @Setting("context-menu.button") var button = MenuButton.right { didSet { if isRunning, oldValue != button { stop(); do { try start() } catch { fail(error.localizedDescription) } } } }
+    @Setting("context-menu.apps") var apps = AppFilter()
+    @Setting("context-menu.icons") var icons = true
+    /// Bundle identifier of the app “Open in Terminal” uses.
+    @Setting("context-menu.terminal") var terminal = "com.apple.Terminal"
+    @Setting("context-menu.file-name") var fileName = "Untitled"
+    @Setting("context-menu.file-ext") var fileExtension = "txt"
     private var token: UUID?
     private var swallowUp = false
     private var target: MenuTarget?
@@ -78,20 +92,23 @@ final class ContextMenu: Feature {
             limitations: "Finder items ask once for permission to control Finder."))
     }
     override func start() throws {
-        token = try EventHub.shared.add([.rightMouseDown, .rightMouseDragged, .rightMouseUp], priority: 60) { [weak self] t, e in self?.handle(t, e) ?? .pass }
+        let types: [CGEventType] = button == .right ? [.rightMouseDown, .rightMouseDragged, .rightMouseUp] : [.otherMouseDown, .otherMouseDragged, .otherMouseUp]
+        token = try EventHub.shared.add(types, priority: 60) { [weak self] t, e in self?.handle(t, e) ?? .pass }
     }
     override func stop() { EventHub.shared.remove(token); token = nil; swallowUp = false; target?.menu?.cancelTracking(); target = nil }
     override var commands: [QoLCommand] {
         [QoLCommand(id: "context-menu.show", title: "Show Quick Menu", icon: "contextualmenu.and.cursorarrow") { [weak self] in self?.show() }]
     }
     func handle(_ t: CGEventType, _ e: CGEvent) -> EventHub.Verdict {
-        guard t == .rightMouseDown else {
+        let isOther = t == .otherMouseDown || t == .otherMouseUp || t == .otherMouseDragged
+        if isOther, e.getIntegerValueField(.mouseEventButtonNumber) != 2 { return .pass }
+        guard t == .rightMouseDown || t == .otherMouseDown else {
             guard swallowUp else { return .pass }
-            if t == .rightMouseUp { swallowUp = false }
+            if t == .rightMouseUp || t == .otherMouseUp { swallowUp = false }
             return .consume
         }
         swallowUp = false
-        guard e.flags.intersection([.maskAlternate, .maskControl, .maskCommand, .maskShift]) == trigger.flags, !items.isEmpty else { return .pass }
+        guard e.flags.intersection([.maskAlternate, .maskControl, .maskCommand, .maskShift]) == trigger.flags, !items.isEmpty, apps.allowsFrontmost() else { return .pass }
         swallowUp = true
         let p = e.location
         // The menu runs its own loop; opening it inside the tap callback would block every event.
@@ -105,8 +122,8 @@ final class ContextMenu: Feature {
             if case .separator = i.kind { m.addItem(.separator()); continue }
             let n = NSMenuItem(title: i.title, action: #selector(MenuTarget.pick(_:)), keyEquivalent: "")
             n.target = t; n.representedObject = i.id
-            if case .finder(let a) = i.kind { n.image = NSImage(systemSymbolName: a.icon, accessibilityDescription: nil) }
-            if case .action(.app(let p)) = i.kind { let g = NSWorkspace.shared.icon(forFile: p); g.size = CGSize(width: 16, height: 16); n.image = g }
+            if icons, case .finder(let a) = i.kind { n.image = NSImage(systemSymbolName: a.icon, accessibilityDescription: nil) }
+            if icons, case .action(.app(let p)) = i.kind { let g = NSWorkspace.shared.icon(forFile: p); g.size = CGSize(width: 16, height: 16); n.image = g }
             m.addItem(n)
         }
         t.menu = m; t.run = { [weak self] id in if let i = self?.items.first(where: { $0.id == id }) { self?.run(i) } }
@@ -138,11 +155,12 @@ final class ContextMenu: Feature {
         case .copyPath: copy(paths.joined(separator: "\n"), "Path copied")
         case .copyName: copy(paths.map { ($0 as NSString).lastPathComponent }.joined(separator: "\n"), "Name copied")
         case .openTerminal:
-            let r = await Shell.run("/usr/bin/open", ["-b", "com.apple.Terminal", FinderFiles.directory(for: first)])
-            if !r.ok { Toast.show("Terminal could not be opened", icon: "exclamationmark.triangle") }
+            let app = terminal.isEmpty ? "com.apple.Terminal" : terminal
+            let r = await Shell.run("/usr/bin/open", ["-b", app, FinderFiles.directory(for: first)])
+            if !r.ok { Toast.show("\(AppNames.name(app)) could not be opened", icon: "exclamationmark.triangle") }
         case .newTextFile:
             guard let folder else { Toast.show("Open a folder in Finder first", icon: "exclamationmark.triangle"); return }
-            do { NSWorkspace.shared.activateFileViewerSelecting([try FinderFiles.createTextFile(in: URL(fileURLWithPath: folder, isDirectory: true))]) }
+            do { NSWorkspace.shared.activateFileViewerSelecting([try FinderFiles.createTextFile(in: URL(fileURLWithPath: folder, isDirectory: true), base: fileName, ext: fileExtension)]) }
             catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") }
         }
     }
@@ -152,6 +170,8 @@ final class ContextMenu: Feature {
 
 /// Clipboard writes. Does nothing in tests.
 @MainActor enum Clip {
+    /// Text on the clipboard now; nil in tests.
+    static func text() -> String? { Settings.isTesting ? nil : NSPasteboard.general.string(forType: .string) }
     static func copy(_ s: String) { guard !Settings.isTesting else { return }; let p = NSPasteboard.general; p.clearContents(); p.setString(s, forType: .string) }
     static func copy(_ png: Data, _ image: NSImage) {
         guard !Settings.isTesting else { return }
@@ -163,8 +183,12 @@ final class ContextMenu: Feature {
 private struct ContextMenuView: View {
     @ObservedObject var f: ContextMenu
     var body: some View {
-        SettingsGroup {
-            SettingsRow("Hold while right-clicking") { Picker("Key", selection: $f.trigger) { ForEach(ContextMenu.Trigger.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 90) }
+        SettingsGroup("Opening the menu") {
+            SettingsRow("Button") {
+                Picker("Button", selection: $f.button) { Text("Right").tag(ContextMenu.MenuButton.right); Text("Middle").tag(ContextMenu.MenuButton.middle) }.pickerStyle(.segmented).frame(width: 150)
+            }
+            SettingsRow("Hold while clicking") { Picker("Key", selection: $f.trigger) { ForEach(ContextMenu.Trigger.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 90) }
+            ToggleRow(title: "Show icons", isOn: $f.icons)
         }
         SettingsGroup("Items") {
             if f.items.isEmpty { Text("The menu is empty.").foregroundStyle(.secondary) }
@@ -188,6 +212,22 @@ private struct ContextMenuView: View {
                 Button("Separator") { f.items.append(.init(kind: .separator)) }
             }.frame(width: 130)
         }
+        SettingsGroup("Finder items") {
+            SettingsRow("Open in Terminal uses") {
+                Menu(AppNames.name(f.terminal)) {
+                    Button("Terminal") { f.terminal = "com.apple.Terminal" }
+                    Button("Other App…") { if let id = pickBundleID() { f.terminal = id } }
+                }.frame(width: 160)
+            }
+            SettingsRow("New file name") {
+                HStack(spacing: 4) {
+                    TextField("Name", text: $f.fileName, prompt: Text("Untitled")).textFieldStyle(.roundedBorder).frame(width: 110)
+                    Text(".")
+                    TextField("Extension", text: $f.fileExtension, prompt: Text("txt")).textFieldStyle(.roundedBorder).frame(width: 60)
+                }
+            }
+        }
+        AppFilterSection(footer: "Elsewhere the click goes to the app as usual. The frontmost app counts.", filter: $f.apps)
     }
     private func move(_ id: UUID, _ d: Int) {
         guard let i = f.items.firstIndex(where: { $0.id == id }), f.items.indices.contains(i + d) else { return }

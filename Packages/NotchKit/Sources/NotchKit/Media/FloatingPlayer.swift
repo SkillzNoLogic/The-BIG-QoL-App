@@ -6,6 +6,8 @@ import QoLCore
 /// A detachable mini player. Everything it shows comes from Now Playing and Lyrics; it adds only the window, Up Next and artist links.
 @MainActor
 final class FloatingPlayerFeature: Feature {
+    /// Reset to defaults keeps these. Where the window was put.
+    override var keysKeptOnReset: Set<String> { ["floating-player.placement"] }
     enum Pane: String, Codable { case lyrics, upNext }
     enum QueueState: Equatable { case idle, needsConsent, loading, loaded(UpNextQueue), noList, unavailable(String), failed(String) }
 
@@ -15,6 +17,14 @@ final class FloatingPlayerFeature: Feature {
     @Setting("floating-player.pane") var pane = Pane.lyrics
     /// The user has read what reading the queue involves and clicked to go ahead.
     @Setting("floating-player.upNextAllowed") var upNextAllowed = false
+    @Setting("floating-player.radius") var cornerRadius = 16.0
+    /// Opacity of the whole window, 0.3...1.
+    @Setting("floating-player.opacity") private(set) var opacity = 1.0
+    @Setting("floating-player.onTop") private(set) var alwaysOnTop = true
+    @Setting("floating-player.allSpaces") private(set) var allSpaces = true
+    @Setting("floating-player.compactLyric") var compactLyric = true
+    @Setting("floating-player.artistLinks") var artistLinks = true
+    @Setting("floating-player.volume") var showVolume = true
     @Published private(set) var queue = QueueState.idle
     @Published private(set) var isOpen = false
 
@@ -82,6 +92,10 @@ final class FloatingPlayerFeature: Feature {
     }
     func setPane(_ p: Pane) { pane = p; refreshQueueIfShown() }
     func setTranslucent(_ on: Bool) { translucent = on }
+    func setOpacity(_ v: Double) { opacity = v.clamped(0.3...1); window?.applyLook(self) }
+    func setAlwaysOnTop(_ on: Bool) { alwaysOnTop = on; window?.applyLook(self) }
+    func setAllSpaces(_ on: Bool) { allSpaces = on; window?.applyLook(self) }
+    override func settingsDidReset() { window?.applyLook(self) }
 
     private func place(_ w: PlayerWindow, on s: NSScreen?) {
         guard let s else { return }
@@ -172,8 +186,7 @@ final class PlayerWindow: NSPanel, NSWindowDelegate {
         self.f = f
         super.init(contentRect: CGRect(origin: .zero, size: f.placement.size(f.mode)),
                    styleMask: [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
-        level = .floating
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        applyLook(f)
         titleVisibility = .hidden; titlebarAppearsTransparent = true
         [.closeButton, .miniaturizeButton, .zoomButton].forEach { standardWindowButton($0)?.isHidden = true }
         isOpaque = false; backgroundColor = .clear; hasShadow = true
@@ -186,6 +199,12 @@ final class PlayerWindow: NSPanel, NSWindowDelegate {
         h.safeAreaRegions = []
         contentView = h
         delegate = self
+    }
+    /// Level, spaces and opacity from the settings.
+    func applyLook(_ f: FloatingPlayerFeature) {
+        level = f.alwaysOnTop ? .floating : .normal
+        collectionBehavior = f.allSpaces ? [.canJoinAllSpaces, .fullScreenAuxiliary] : [.moveToActiveSpace, .fullScreenAuxiliary]
+        alphaValue = f.opacity.clamped(0.3...1)
     }
     func apply(limits m: PlayerPlacement.Mode) {
         contentMinSize = PlayerPlacement.minSize(m); contentMaxSize = PlayerPlacement.maxSize(m)
@@ -202,16 +221,25 @@ private struct FloatingPlayerSettings: View {
     @ObservedObject var f: FloatingPlayerFeature
     @ObservedObject private var reg = FeatureRegistry.shared
     var body: some View {
-        SettingsGroup("Floating Player", footer: "Up Next asks Music through AppleScript. macOS asks once whether this app may control Music; it only reads the playlist and never changes playback.") {
+        VStack(alignment: .leading, spacing: 18) {
             if NowPlayingFeature.shared == nil { Label("Turn on Now Playing to use the floating player.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
-            SettingsRow("Translucent background") { Toggle("", isOn: $f.translucent).toggleStyle(.switch) }
-            SettingsRow("Open expanded", detail: "Expanded shows lyrics and Up Next.") {
-                Toggle("", isOn: Binding(get: { f.mode == .expanded }, set: { f.setMode($0 ? .expanded : .compact) })).toggleStyle(.switch)
+            SettingsGroup("Appearance") {
+                SwitchRow("Translucent background", isOn: $f.translucent)
+                SliderRow("Window opacity", value: Binding(get: { f.opacity }, set: f.setOpacity), in: 0.3...1) { "\(Int($0 * 100))%" }
+                SliderRow("Corner radius", value: $f.cornerRadius, in: 6...28) { "\(Int($0)) pt" }
             }
-            SettingsRow("Reading the queue", detail: f.upNextAllowed ? "Allowed. Turn off to stop asking Music." : "Asked the first time Up Next is opened.") {
-                Toggle("", isOn: $f.upNextAllowed).toggleStyle(.switch)
+            SettingsGroup("Behaviour") {
+                SwitchRow("Open expanded", detail: "Expanded shows lyrics and Up Next.", isOn: Binding(get: { f.mode == .expanded }, set: { f.setMode($0 ? .expanded : .compact) }))
+                SwitchRow("Keep above other windows", isOn: Binding(get: { f.alwaysOnTop }, set: f.setAlwaysOnTop))
+                SwitchRow("Show on every desktop", detail: "Off keeps it on the desktop where it was opened.", isOn: Binding(get: { f.allSpaces }, set: f.setAllSpaces))
+                SettingsRow("Window") { Button(f.isOpen ? "Hide" : "Show", action: f.toggle) }
             }
-            SettingsRow("Window") { Button(f.isOpen ? "Hide" : "Show", action: f.toggle) }
+            SettingsGroup("Content", footer: "Up Next asks Music through AppleScript. macOS asks once whether this app may control Music; it only reads the playlist and never changes playback.") {
+                SwitchRow("Current lyric line in the compact player", isOn: $f.compactLyric)
+                SwitchRow("Apple Music and Spotify buttons for the artist", isOn: $f.artistLinks)
+                SwitchRow("Volume slider", isOn: $f.showVolume)
+                SwitchRow("Reading the queue", detail: f.upNextAllowed ? "Allowed. Turn off to stop asking Music." : "Asked the first time Up Next is opened.", isOn: $f.upNextAllowed)
+            }
         }
     }
 }

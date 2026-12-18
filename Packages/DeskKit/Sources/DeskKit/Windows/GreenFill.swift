@@ -19,6 +19,14 @@ enum GreenFillLogic {
         return true
     }
 
+    /// The area a filled window takes: `fraction` of the usable area, centred, `margin` points from its edges.
+    static func area(_ visible: CGRect, fraction: CGFloat = 1, margin: CGFloat = 0) -> CGRect {
+        let inner = visible.insetBy(dx: min(margin, visible.width / 4), dy: min(margin, visible.height / 4))
+        let k = min(max(fraction, 0.3), 1)
+        let w = (inner.width * k).rounded(), h = (inner.height * k).rounded()
+        return CGRect(x: (inner.midX - w / 2).rounded(), y: (inner.midY - h / 2).rounded(), width: w, height: h)
+    }
+
     static func fills(_ r: CGRect, _ v: CGRect, tolerance: CGFloat = 4) -> Bool {
         abs(r.minX - v.minX) <= tolerance && abs(r.minY - v.minY) <= tolerance && abs(r.maxX - v.maxX) <= tolerance && abs(r.maxY - v.maxY) <= tolerance
     }
@@ -36,6 +44,12 @@ enum GreenFillLogic {
 
 final class GreenFillFeature: Feature {
     @Setting("green-fill.excluded") var excluded: [String] = []
+    @Setting("green-fill.fraction") var fraction = 1.0
+    @Setting("green-fill.margin") var margin = 0.0
+    @Setting("green-fill.toggleBack") var toggleBack = true
+    @Setting("green-fill.bypassKey") var bypassKey = HoldKey.option
+    @Setting("green-fill.toasts") var toasts = true
+    @Setting("green-fill.sound") var sound = SoundChoice.none
     private var tap: UUID?
     private var target: GreenTarget?
     private var pressed: GreenTarget?
@@ -73,7 +87,8 @@ final class GreenFillFeature: Feature {
             pressed = nil
             guard let t = target, t.button.insetBy(dx: -1, dy: -1).contains(p) else { return .pass } // the common case costs nothing
             let under = WindowList.topmost(at: p, in: WindowList.all())
-            guard GreenFillLogic.intercept(t, at: p, under: under, option: e.flags.contains(.maskAlternate), excluded: excluded) else { return .pass }
+            let bypass = bypassKey != .none && e.flags.contains(bypassKey.flag)
+            guard GreenFillLogic.intercept(t, at: p, under: under, option: bypass, excluded: excluded) else { return .pass }
             pressed = t
             return .consume
         case .leftMouseDragged:
@@ -122,16 +137,18 @@ final class GreenFillFeature: Feature {
     }
 
     private func fill(_ t: GreenTarget) {
-        let screens = Screens.current(), prev = previous[t.window]
+        let screens = Screens.current(), prev = toggleBack ? previous[t.window] : nil
+        let fraction = CGFloat(fraction), margin = CGFloat(margin)
+        sound.play()
         background({ () -> (CGRect?, Bool)? in
             guard let w = AX.window(t.pid, id: t.window), let f = w.frame, let s = SnapMath.screen(for: f, in: screens) else { return nil }
-            let plan = GreenFillLogic.plan(current: f, visible: s.visible, previous: prev)
+            let plan = GreenFillLogic.plan(current: f, visible: GreenFillLogic.area(s.visible, fraction: fraction, margin: margin), previous: prev)
             guard let actual = w.setFrame(plan.frame) else { return nil }
             if let o = SnapMath.corrected(actual: actual, wanted: plan.frame, visible: s.visible) { w.setOrigin(o) }
             return (plan.remember, true)
         }) { [weak self] r in
             guard let self, isRunning else { return }
-            guard let r else { Toast.show("This window cannot be resized", icon: "macwindow"); return }
+            guard let r else { Notify.toast(toasts, "This window cannot be resized", icon: "macwindow"); return }
             if previous.count > 100 { previous = [:] }
             previous[t.window] = r.0
         }
@@ -144,8 +161,15 @@ struct GreenFillSettings: View {
     @ObservedObject var f: GreenFillFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SettingsGroup(footer: "Click the green button to fill the screen, click it again to put the window back. Hold Option while clicking for macOS's usual behaviour.") {
-                SettingsRow("Option-click") { Text("Normal macOS behaviour").foregroundStyle(.secondary) }
+            SettingsGroup("Size", footer: "The area left free by the menu bar and Dock is what gets filled.") {
+                SliderRow("Fill", value: $f.fraction, in: 0.5...1) { "\(Int($0 * 100))%" }
+                SliderRow("Margin", value: $f.margin, in: 0...60) { "\(Int($0)) pt" }
+            }
+            SettingsGroup("Behaviour") {
+                ToggleRow("Click again to put back", detail: "Off: the green button always fills.", isOn: $f.toggleBack)
+                ChoiceRow("Hold for macOS's own behaviour", value: $f.bypassKey, options: HoldKey.allCases.filter { $0 != .fn }, label: { $0 == .none ? "Never" : $0.title })
+                SoundRow(value: $f.sound)
+                ToggleRow("Show messages", isOn: $f.toasts)
             }
             AppListEditor("Leave alone", apps: $f.excluded, footer: "In these apps the green button works as macOS intends, for example games or video players you want in their own Space.")
         }

@@ -6,6 +6,9 @@ struct AudioParams: Equatable {
     var evening: Float = 0
     var bassDB: Float = 0
     var voiceDB: Float = 0
+    /// Centre frequencies of the bass shelf and the voice peak.
+    var bassHz: Float = 110
+    var voiceHz: Float = 2600
     var isNeutral: Bool { gain == 1 && evening == 0 && bassDB == 0 && voiceDB == 0 }
     /// Only boosts can push the signal past full scale.
     var needsLimiter: Bool { gain > 1 || evening > 0 || bassDB > 0 || voiceDB > 0 }
@@ -93,8 +96,12 @@ struct DSPChain {
     }
 
     mutating func process(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>, _ n: Int, _ p: AudioParams) {
-        if p.bassDB != applied.bassDB { bass.setLowShelf(hz: 110, db: Double(p.bassDB), rate: rate); if p.bassDB == 0 { bass.clear() } }
-        if p.voiceDB != applied.voiceDB { voice.setPeak(hz: 2600, q: 0.8, db: Double(p.voiceDB), rate: rate); if p.voiceDB == 0 { voice.clear() } }
+        if p.bassDB != applied.bassDB || p.bassHz != applied.bassHz {
+            bass.setLowShelf(hz: Double(min(max(p.bassHz, 20), 1000)), db: Double(p.bassDB), rate: rate); if p.bassDB == 0 { bass.clear() }
+        }
+        if p.voiceDB != applied.voiceDB || p.voiceHz != applied.voiceHz {
+            voice.setPeak(hz: Double(min(max(p.voiceHz, 300), min(12_000, Float(rate) * 0.45))), q: 0.8, db: Double(p.voiceDB), rate: rate); if p.voiceDB == 0 { voice.clear() }
+        }
         applied = p
         let useBass = p.bassDB != 0, useVoice = p.voiceDB != 0, useEven = p.evening > 0 || abs(evenGain - 1) > 0.001, useLimit = p.needsLimiter || !limiter.isIdle
         var want: Float = 1

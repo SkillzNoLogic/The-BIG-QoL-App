@@ -112,12 +112,16 @@ enum SnapAction: String, CaseIterable, Codable {
 struct SnapEngine: Equatable {
     var gap: CGFloat = 0
     var almostFraction: CGFloat = 0.9
+    /// Gap at the display edges. nil: the same as `gap`.
+    var outer: CGFloat? = nil
     /// Sizes a half or quarter steps through on repeated presses.
+    var sizes: [CGFloat] = SnapEngine.cycle
     static let cycle: [CGFloat] = [1 / 2, 2 / 3, 1 / 3]
 
     /// `step` counts repeated presses. nil for actions that depend on the window or other displays.
     func rect(_ a: SnapAction, in v: CGRect, step: Int = 0, current: CGRect = .zero) -> CGRect? {
-        let f = Self.cycle[step % Self.cycle.count], t: CGFloat = 1 / 3
+        let s = sizes.isEmpty ? Self.cycle : sizes
+        let f = s[step % s.count], t: CGFloat = 1 / 3
         let portrait = v.height > v.width
         func third(_ start: CGFloat, _ len: CGFloat) -> CGRect {
             portrait ? unit(0, start, 1, len, v) : unit(start, 0, len, 1, v)
@@ -153,27 +157,70 @@ struct SnapEngine: Equatable {
     /// Full gap at the display edge, half a gap on shared edges, so neighbours end up one gap apart. Edges are
     /// rounded rather than sizes: adjacent windows never overlap or leave a hairline.
     private func unit(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ v: CGRect) -> CGRect {
-        let e: CGFloat = 0.001, g = min(gap, min(v.width, v.height) / 8)
-        let l = (v.minX + x * v.width + (x < e ? g : g / 2)).rounded()
-        let t = (v.minY + y * v.height + (y < e ? g : g / 2)).rounded()
-        let r = (v.minX + (x + w) * v.width - (x + w > 1 - e ? g : g / 2)).rounded()
-        let b = (v.minY + (y + h) * v.height - (y + h > 1 - e ? g : g / 2)).rounded()
+        let e: CGFloat = 0.001, limit = min(v.width, v.height) / 8, g = min(gap, limit), o = min(outer ?? gap, limit)
+        let l = (v.minX + x * v.width + (x < e ? o : g / 2)).rounded()
+        let t = (v.minY + y * v.height + (y < e ? o : g / 2)).rounded()
+        let r = (v.minX + (x + w) * v.width - (x + w > 1 - e ? o : g / 2)).rounded()
+        let b = (v.minY + (y + h) * v.height - (y + h > 1 - e ? o : g / 2)).rounded()
         return CGRect(x: l, y: t, width: max(r - l, 1), height: max(b - t, 1))
     }
 
     /// What dropping a dragged window at `p` does.
-    static func dropZone(_ p: CGPoint, screens: [ScreenInfo], edge: CGFloat = 6, corner: CGFloat = 140) -> (SnapAction, ScreenInfo)? {
+    static func dropZone(_ p: CGPoint, screens: [ScreenInfo], edge: CGFloat = 6, corner: CGFloat = 140,
+                         top: SnapTopEdge = .maximize, bottom: SnapBottomEdge = .thirds, corners: Bool = true) -> (SnapAction, ScreenInfo)? {
         guard let s = screens.first(where: { $0.frame.insetBy(dx: -1, dy: -1).contains(p) }) else { return nil }
         let f = s.frame
         let l = p.x - f.minX < edge, r = f.maxX - 1 - p.x < edge, t = p.y - f.minY < edge, b = f.maxY - 1 - p.y < edge
         guard l || r || t || b else { return nil }
-        let nearTop = p.y - f.minY < corner, nearBottom = f.maxY - p.y < corner
-        let nearLeft = p.x - f.minX < corner, nearRight = f.maxX - p.x < corner
+        let c = corners ? corner : 0
+        let nearTop = p.y - f.minY < c, nearBottom = f.maxY - p.y < c
+        let nearLeft = p.x - f.minX < c, nearRight = f.maxX - p.x < c
         if l { return (nearTop ? .topLeft : nearBottom ? .bottomLeft : .left, s) }
         if r { return (nearTop ? .topRight : nearBottom ? .bottomRight : .right, s) }
-        if t { return (nearLeft ? .topLeft : nearRight ? .topRight : .maximize, s) }
+        if t {
+            if nearLeft { return (.topLeft, s) }
+            if nearRight { return (.topRight, s) }
+            switch top {
+            case .maximize: return (.maximize, s)
+            case .almostMaximize: return (.almostMaximize, s)
+            case .topHalf: return (.top, s)
+            case .nothing: return nil
+            }
+        }
+        if nearLeft { return (.bottomLeft, s) }
+        if nearRight { return (.bottomRight, s) }
         let x = (p.x - f.minX) / f.width
-        return (nearLeft ? .bottomLeft : nearRight ? .bottomRight : x < 0.4 ? .firstThird : x > 0.6 ? .lastThird : .centerThird, s)
+        switch bottom {
+        case .thirds: return (x < 0.4 ? .firstThird : x > 0.6 ? .lastThird : .centerThird, s)
+        case .bottomHalf: return (.bottom, s)
+        case .nothing: return nil
+        }
+    }
+}
+
+/// What dropping on the top edge (away from the corners) does.
+enum SnapTopEdge: String, CaseIterable, Codable, Identifiable {
+    case maximize, almostMaximize, topHalf, nothing
+    var id: String { rawValue }
+    var title: String {
+        switch self { case .maximize: "Maximize"; case .almostMaximize: "Almost maximize"; case .topHalf: "Top half"; case .nothing: "Nothing" }
+    }
+}
+/// What dropping on the bottom edge (away from the corners) does.
+enum SnapBottomEdge: String, CaseIterable, Codable, Identifiable {
+    case thirds, bottomHalf, nothing
+    var id: String { rawValue }
+    var title: String { switch self { case .thirds: "Thirds"; case .bottomHalf: "Bottom half"; case .nothing: "Nothing" } }
+}
+/// Order of sizes on repeated presses.
+enum SnapCycle: String, CaseIterable, Codable, Identifiable {
+    case halfTwoThirdsThird, halfThirdTwoThirds, halfOnly
+    var id: String { rawValue }
+    var title: String {
+        switch self { case .halfTwoThirdsThird: "½ → ⅔ → ⅓"; case .halfThirdTwoThirds: "½ → ⅓ → ⅔"; case .halfOnly: "½ only" }
+    }
+    var sizes: [CGFloat] {
+        switch self { case .halfTwoThirdsThird: [1 / 2, 2 / 3, 1 / 3]; case .halfThirdTwoThirds: [1 / 2, 1 / 3, 2 / 3]; case .halfOnly: [1 / 2] }
     }
 }
 
@@ -186,9 +233,9 @@ struct SnapMemory {
         abs(a.minX - b.minX) < 12 && abs(a.minY - b.minY) < 12 && abs(a.width - b.width) < 12 && abs(a.height - b.height) < 12
     }
     /// Step for a new press: continues the cycle only when the window is still where we put it.
-    func step(_ id: CGWindowID, _ a: SnapAction, current: CGRect, screen: CGDirectDisplayID) -> Int {
+    func step(_ id: CGWindowID, _ a: SnapAction, current: CGRect, screen: CGDirectDisplayID, count: Int = SnapEngine.cycle.count) -> Int {
         guard SnapEngine.cycles(a), let e = entries[id], e.action == a, e.screen == screen, Self.close(e.last, current) else { return 0 }
-        return (e.step + 1) % SnapEngine.cycle.count
+        return (e.step + 1) % max(count, 1)
     }
     mutating func record(_ id: CGWindowID, _ a: SnapAction, step: Int, before: CGRect, result: CGRect, screen: CGDirectDisplayID) {
         // Moved by hand since the last snap? Then that newer frame is what "restore" means.
@@ -205,29 +252,35 @@ enum TileLayout: String, CaseIterable, Codable {
     case grid, columns, rows, cascade
     var title: String { rawValue.capitalized }
 
-    func rects(_ n: Int, in v: CGRect, gap: CGFloat = 0) -> [CGRect] {
+    /// `margin` is the space at the display edges (nil: same as `gap`); `maxColumns` 0 lets the grid choose.
+    func rects(_ n: Int, in v: CGRect, gap: CGFloat = 0, margin: CGFloat? = nil, maxColumns: Int = 0, cascadeStep: CGFloat = 32) -> [CGRect] {
         guard n > 0 else { return [] }
+        let m = margin ?? gap
         func cells(_ perRow: [Int]) -> [CGRect] {
-            let h = (v.height - gap * CGFloat(perRow.count + 1)) / CGFloat(perRow.count)
+            let h = (v.height - 2 * m - gap * CGFloat(perRow.count - 1)) / CGFloat(perRow.count)
             return perRow.enumerated().flatMap { r, count -> [CGRect] in
-                let w = (v.width - gap * CGFloat(count + 1)) / CGFloat(count)
+                let w = (v.width - 2 * m - gap * CGFloat(count - 1)) / CGFloat(count)
                 return (0..<count).map { c in
-                    CGRect(x: v.minX + gap + CGFloat(c) * (w + gap), y: v.minY + gap + CGFloat(r) * (h + gap), width: w, height: h).integral
+                    CGRect(x: v.minX + m + CGFloat(c) * (w + gap), y: v.minY + m + CGFloat(r) * (h + gap), width: w, height: h).integral
                 }
             }
         }
         switch self {
+        case .columns where maxColumns > 0 && n > maxColumns:
+            let rows = Int(ceil(Double(n) / Double(maxColumns))), base = n / rows, extra = n % rows
+            return cells((0..<rows).map { base + ($0 < extra ? 1 : 0) })
         case .columns: return cells([n])
         case .rows: return cells(Array(repeating: 1, count: n))
         case .grid:
             var cols = Int(ceil(sqrt(Double(n))))
             if v.height > v.width { cols = max(1, Int(floor(sqrt(Double(n))))) }
+            if maxColumns > 0 { cols = min(cols, maxColumns) }
             let rows = Int(ceil(Double(n) / Double(cols)))
             // Spread the remainder: the last rows get wider windows instead of leaving a hole.
             let base = n / rows, extra = n % rows
             return cells((0..<rows).map { base + ($0 < extra ? 1 : 0) })
         case .cascade:
-            let step: CGFloat = 32, w = v.width * 0.6, h = v.height * 0.7
+            let step = max(cascadeStep, 4), w = v.width * 0.6, h = v.height * 0.7
             let perRun = max(1, Int(min((v.width - w), (v.height - h)) / step))
             return (0..<n).map { i in
                 let k = CGFloat(i % perRun), run = CGFloat(i / perRun)

@@ -69,6 +69,17 @@ enum DockPlacement {
 final class DockPreviewsFeature: Feature {
     @Setting("dock-previews.delay") var delay = 0.35
     @Setting("dock-previews.size") var size = 200.0
+    @Setting("dock-previews.closeDelay") var closeDelay = 0.3
+    @Setting("dock-previews.max") var maxWindows = 12
+    @Setting("dock-previews.titles") var showTitles = true
+    @Setting("dock-previews.controls") var showControls = true
+    @Setting("dock-previews.minimized") var showMinimized = true
+    @Setting("dock-previews.otherSpaces") var showOtherSpaces = true
+    @Setting("dock-previews.requireKey") var requireKey = HoldKey.none
+    @Setting("dock-previews.distance") var distance = 10.0
+    @Setting("dock-previews.highlight") var highlight = RGBA.accent
+    @Setting("dock-previews.ignored") var ignored: [String] = []
+    @Setting("dock-previews.toasts") var toasts = true
     @Published private(set) var items: [WindowItem] = []
     @Published private(set) var appName = ""
     let thumbs = Thumbnails()
@@ -94,9 +105,9 @@ final class DockPreviewsFeature: Feature {
     private func tick() {
         let cocoa = NSEvent.mouseLocation
         // Idle pointer and nothing on screen: nothing to do.
-        if cocoa == lastMouse, hover == DockHover(openDelay: delay) { return }
+        if cocoa == lastMouse, hover == DockHover(openDelay: delay, closeDelay: closeDelay) { return }
         lastMouse = cocoa
-        hover.openDelay = delay
+        hover.openDelay = delay; hover.closeDelay = closeDelay
         let now = ProcessInfo.processInfo.systemUptime, p = Screens.mouse
         // Magnification and autohide move the Dock, so re-read while the pointer is near a screen edge.
         let near = dockFrame.insetBy(dx: -60, dy: -60).contains(p) || Screens.current().contains { s in
@@ -111,7 +122,8 @@ final class DockPreviewsFeature: Feature {
                 dock = r?.items ?? []; dockFrame = r?.list ?? .null
             }
         }
-        let icon = near ? dock.first { $0.running && !$0.bundleID.isEmpty && $0.frame.contains(p) } : nil
+        let wanted = near && requireKey.isHeld(NSEvent.modifierFlags)
+        let icon = wanted ? dock.first { $0.running && !$0.bundleID.isEmpty && !ignored.contains($0.bundleID) && $0.frame.contains(p) } : nil
         let inPanel = panel.map { $0.frame.insetBy(dx: -12, dy: -14).contains(cocoa) } ?? false
         switch hover.update(icon: icon?.bundleID, inPanel: inPanel && icon == nil, now: now) {
         case .none: break
@@ -123,8 +135,9 @@ final class DockPreviewsFeature: Feature {
         let apps = WindowCatalog.apps(only: id)
         background({ WindowCatalog.load(apps) }) { [weak self] found in
             guard let self, isRunning, hover.shown == id else { return }
-            guard !found.isEmpty else { hide(); return }
-            items = Array(found.prefix(12)); appName = icon.title
+            let kept = found.filter { (self.showMinimized || !$0.minimized) && (self.showOtherSpaces || !$0.otherSpace) }
+            guard !kept.isEmpty else { hide(); return }
+            items = Array(kept.prefix(max(1, maxWindows))); appName = icon.title
             place(icon); thumbs.load(items)
         }
     }
@@ -133,10 +146,10 @@ final class DockPreviewsFeature: Feature {
         guard let s = NSScreen.screens.first(where: { $0.frame.contains(r.center) }) ?? NSScreen.underMouse else { return }
         let per = max(1, Int((s.frame.width - 60) / (size + 12)))
         let cols = min(items.count, per), rows = Int(ceil(Double(items.count) / Double(cols)))
-        let sz = CGSize(width: CGFloat(cols) * (size + 12) + 20, height: CGFloat(rows) * (size * 0.62 + 40) + 24)
+        let sz = CGSize(width: CGFloat(cols) * (size + 12) + 20, height: CGFloat(rows) * (size * 0.62 + (showTitles ? 40 : 20)) + 24)
         panel?.orderOut(nil)
         let p = FloatingPanel.clickable(size: sz, level: .popUpMenu) { DockPreviewView(f: self, thumbs: self.thumbs, columns: cols) }
-        p.setFrameOrigin(DockPlacement.origin(panel: sz, icon: r, screen: s.frame))
+        p.setFrameOrigin(DockPlacement.origin(panel: sz, icon: r, screen: s.frame, gap: distance))
         p.orderFrontRegardless(); panel = p
     }
     private func hide() { panel?.orderOut(nil); panel = nil; items = []; thumbs.cancel() }
@@ -144,7 +157,7 @@ final class DockPreviewsFeature: Feature {
     func focus(_ i: WindowItem) { hover.reset(); hide(); Focus.window(pid: i.pid, id: i.id) }
     func close(_ i: WindowItem) {
         background({ AX.window(i.pid, id: i.id)?.close() ?? false }) { [weak self] ok in
-            guard ok else { Toast.show("Open this window to close it", icon: "macwindow"); return }
+            guard ok else { Notify.toast(self?.toasts ?? true, "Open this window to close it", icon: "macwindow"); return }
             after(0.3) {
                 background({ AX.window(i.pid, id: i.id) == nil }) { gone in
                     guard let self, gone else { return }
@@ -158,7 +171,7 @@ final class DockPreviewsFeature: Feature {
         background({ AX.window(i.pid, id: i.id)?.setMinimized(!i.minimized) ?? false }) { [weak self] ok in
             guard let self else { return }
             if ok, let n = items.firstIndex(where: { $0.id == i.id }) { items[n].minimized.toggle() }
-            else if !ok { Toast.show("Open this window to minimize it", icon: "macwindow") }
+            else if !ok { Notify.toast(toasts, "Open this window to minimize it", icon: "macwindow") }
         }
     }
     override var settingsView: AnyView? { AnyView(DockPreviewSettings(f: self)) }
@@ -173,10 +186,10 @@ struct DockPreviewView: View {
         LazyVGrid(columns: Array(repeating: GridItem(.fixed(f.size), spacing: 12), count: max(1, columns)), spacing: 8) {
             ForEach(f.items) { i in
                 VStack(spacing: 4) {
-                    Text(i.title.isEmpty ? f.appName : i.title).font(.caption).lineLimit(1).truncationMode(.middle)
+                    if f.showTitles { Text(i.title.isEmpty ? f.appName : i.title).font(.caption).lineLimit(1).truncationMode(.middle) }
                     WindowThumb(item: i, image: thumbs.images[i.id]).frame(width: f.size - 8, height: f.size * 0.6)
                         .overlay(alignment: .topLeading) {
-                            if hovered == i.id {
+                            if hovered == i.id, f.showControls {
                                 HStack(spacing: 6) {
                                     button("xmark", "Close window", .red) { f.close(i) }
                                     button(i.minimized ? "plus" : "minus", i.minimized ? "Restore window" : "Minimize window", .orange) { f.minimize(i) }
@@ -185,7 +198,7 @@ struct DockPreviewView: View {
                         }
                 }
                 .padding(4)
-                .background(hovered == i.id ? Color.accentColor.opacity(0.25) : .clear, in: .rect(cornerRadius: 8))
+                .background(hovered == i.id ? f.highlight.with(alpha: 0.25).color : .clear, in: .rect(cornerRadius: 8))
                 .contentShape(.rect)
                 .onHover { hovered = $0 ? i.id : (hovered == i.id ? nil : hovered) }
                 .onTapGesture { f.focus(i) }
@@ -205,9 +218,26 @@ struct DockPreviewView: View {
 struct DockPreviewSettings: View {
     @ObservedObject var f: DockPreviewsFeature
     var body: some View {
-        SettingsGroup {
-            SliderRow("Delay", value: $f.delay, in: 0...1.5) { String(format: "%.2f s", $0) }
-            SliderRow("Picture size", value: $f.size, in: 140...320) { "\(Int($0)) pt" }
+        VStack(alignment: .leading, spacing: 16) {
+            SettingsGroup("Timing") {
+                SliderRow("Delay", value: $f.delay, in: 0...1.5) { String(format: "%.2f s", $0) }
+                SliderRow("Close after leaving", value: $f.closeDelay, in: 0.05...1.5) { String(format: "%.2f s", $0) }
+                ChoiceRow("Only while holding", detail: "Show previews only while this key is held.", value: $f.requireKey, options: HoldKey.allCases, label: \.title)
+            }
+            SettingsGroup("Content") {
+                ToggleRow("Minimized windows", isOn: $f.showMinimized)
+                ToggleRow("Windows on other Spaces", isOn: $f.showOtherSpaces)
+                ToggleRow("Window titles", isOn: $f.showTitles)
+                ToggleRow("Close and minimize buttons", isOn: $f.showControls)
+                DetailSlider("Most windows", value: .double($f.maxWindows), in: 1...30, step: 1) { "\(Int($0))" }
+            }
+            SettingsGroup("Appearance") {
+                SliderRow("Picture size", value: $f.size, in: 140...320) { "\(Int($0)) pt" }
+                SliderRow("Distance from the Dock", value: $f.distance, in: 0...60) { "\(Int($0)) pt" }
+                ColorRow("Highlight", value: $f.highlight, supportsOpacity: false)
+            }
+            SettingsGroup("Feedback") { ToggleRow("Show messages", isOn: $f.toasts) }
+            AppListEditor("Apps without previews", apps: $f.ignored)
         }
     }
 }

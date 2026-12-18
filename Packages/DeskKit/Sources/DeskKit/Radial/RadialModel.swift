@@ -438,7 +438,7 @@ enum RadialMouseTrigger: String, CaseIterable, Codable, Identifiable {
 enum RadialHold {
     static let tapTime: TimeInterval = 0.3
     enum Outcome: Equatable { case stayOpen, activate(Int), close }
-    static func release(heldFor t: TimeInterval, selected: Int?, moved: Bool) -> Outcome {
+    static func release(heldFor t: TimeInterval, selected: Int?, moved: Bool, tapTime: TimeInterval = RadialHold.tapTime) -> Outcome {
         if let selected, moved || t >= tapTime { return .activate(selected) }
         if t < tapTime || !moved { return .stayOpen }
         return .close
@@ -455,4 +455,26 @@ extension Hotkey {
         if modifiers & UInt32(shiftKey) != 0 { f.insert(.maskShift) }
         return f
     }
+}
+
+/// When slice names are drawn on the wheel.
+enum RadialLabels: String, CaseIterable, Codable, Identifiable {
+    case automatic, always, never
+    var id: String { rawValue }
+    var title: String { switch self { case .automatic: "When there is room"; case .always: "Always"; case .never: "Never" } }
+    func shows(segments n: Int, radius: CGFloat) -> Bool {
+        switch self { case .automatic: n <= 8 || radius >= 130; case .always: true; case .never: false }
+    }
+}
+
+/// Where the wheel opens.
+enum RadialPlacement: String, CaseIterable, Codable, Identifiable {
+    case pointer, screenCentre
+    var id: String { rawValue }
+    var title: String { self == .pointer ? "At the pointer" : "Centre of the display" }
+}
+
+/// Look of the open wheel.
+struct RadialStyle: Equatable {
+    var highlight = RGBA.accent, labels = RadialLabels.automatic, innerFraction: CGFloat = 0.3, shadow = true, opacity = 1.0, showCentre = true
 }

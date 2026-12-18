@@ -3,7 +3,7 @@ import QoLCore
 
 /// Something that starts by itself.
 struct StartupItem: Identifiable, Equatable, Sendable {
-    enum Kind: String, CaseIterable, Sendable { case userAgent = "Your agents", globalAgent = "Agents for all users", daemon = "System daemons" }
+    enum Kind: String, CaseIterable, Codable, Sendable { case userAgent = "Your agents", globalAgent = "Agents for all users", daemon = "System daemons" }
     let label: String, kind: Kind, plist: String
     var program: String?
     var runAtLoad = false, keepAlive = false, scheduled = false
@@ -116,8 +116,26 @@ enum LaunchSequence {
         return abs(login - last) > 1 && now - login >= 0 && now - login < window
     }
     /// The Dock starts with the session. (`loginwindow` may have been waiting at the login screen for hours.)
+    /// Whether the list may run now, given the power source.
+    static func allowed(onBattery: Bool?, skipOnBattery: Bool) -> Bool { !(skipOnBattery && onBattery == true) }
     static func loginTime() -> TimeInterval? {
         NSRunningApplicationLookup.pid("com.apple.dock").flatMap(Procs.startTime)
+    }
+}
+enum StartupFilter {
+    /// What the list shows. Sorting is done by the caller.
+    static func visible(_ items: [StartupItem], showApple: Bool, kinds: [StartupItem.Kind]) -> [StartupItem] {
+        items.filter { (showApple || !$0.isApple) && kinds.contains($0.kind) }
+    }
+    static func sorted(_ items: [StartupItem], by sort: String) -> [StartupItem] {
+        items.sorted {
+            switch sort {
+            case "Name": $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            case "Developer": ($0.developer, $0.name) < ($1.developer, $1.name)
+            case "Kind": ($0.kind.rawValue, $0.name) < ($1.kind.rawValue, $1.name)
+            default: ($0.impact, $0.memory, $1.name) > ($1.impact, $1.memory, $0.name)
+            }
+        }
     }
 }
 enum NSRunningApplicationLookup { static func pid(_ id: String) -> Int32? { NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.processIdentifier } }

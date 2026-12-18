@@ -13,6 +13,13 @@ struct AgendaReminder: Identifiable, Equatable {
     var done = false
     func overdue(_ now: Date = .now) -> Bool { due.map { hasTime ? $0 < now : $0 < Calendar.current.startOfDay(for: now) } ?? false }
 
+    static func sorted(_ r: [AgendaReminder], by order: ReminderSort) -> [AgendaReminder] {
+        switch order {
+        case .due: sorted(r)
+        case .priority: r.sorted { ($0.priority == 0 ? 10 : $0.priority, $0.due ?? .distantFuture, $0.title) < ($1.priority == 0 ? 10 : $1.priority, $1.due ?? .distantFuture, $1.title) }
+        case .title: r.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        }
+    }
     static func sorted(_ r: [AgendaReminder]) -> [AgendaReminder] {
         // EventKit: 1 is highest, 0 is none
         r.sorted { (($0.due ?? .distantFuture), $0.priority == 0 ? 10 : $0.priority, $0.title) < (($1.due ?? .distantFuture), $1.priority == 0 ? 10 : $1.priority, $1.title) }
@@ -25,6 +32,11 @@ final class RemindersFeature: Feature {
     @Published private(set) var lists: [(id: String, title: String, color: Color)] = []
     @Setting("reminders-widget.list") var target = ""
     @Setting("reminders-widget.onlyDue") var onlyDue = false
+    @Setting("reminders-widget.sort") var sort = ReminderSort.due
+    @Setting("reminders-widget.tileCount") var tileCount = 3
+    @Setting("reminders-widget.showList") var showList = false
+    @Setting("reminders-widget.showDates") var showDates = true
+    @Setting("reminders-widget.clock") var clock = ClockFormat.system
     private var store: EKEventStore?
     private var token: NSObjectProtocol?
 
@@ -73,7 +85,8 @@ final class RemindersFeature: Feature {
         }
         do { try store.save(r, commit: true); reload(); return nil } catch { return error.localizedDescription }
     }
-    var shown: [AgendaReminder] { onlyDue ? items.filter { $0.due != nil } : items }
+    /// Items arrive sorted by due date already.
+    var shown: [AgendaReminder] { let r = onlyDue ? items.filter { $0.due != nil } : items; return sort == .due ? r : AgendaReminder.sorted(r, by: sort) }
     func inject(_ r: [AgendaReminder]) { items = r }
 
     override var commands: [QoLCommand] {
@@ -86,14 +99,31 @@ final class RemindersFeature: Feature {
     override var settingsView: AnyView? { AnyView(RemindersSettings(f: self)) }
 }
 
+enum ReminderSort: String, Codable, CaseIterable, Identifiable {
+    case due, priority, title
+    var id: String { rawValue }
+    var title: String { switch self { case .due: "Due date"; case .priority: "Priority"; case .title: "Title" } }
+}
+
 private struct RemindersSettings: View {
     @ObservedObject var f: RemindersFeature
     var body: some View {
-        SettingsGroup("Reminders") {
-            SettingsRow("Add new reminders to") {
-                Picker("List", selection: $f.target) { Text("Default list").tag(""); ForEach(f.lists, id: \.id) { Text($0.title).tag($0.id) } }.fixedSize()
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup("Content") {
+                ChoiceRow("Order", ReminderSort.allCases, selection: $f.sort) { $0.title }
+                StepperRow("Reminders on the Home widget", value: $f.tileCount, in: 1...3)
+                SwitchRow("Only show reminders with a date", isOn: $f.onlyDue)
+                SwitchRow("Due dates", isOn: $f.showDates)
+                SwitchRow("Name of the list", isOn: $f.showList)
             }
-            SettingsRow("Only show reminders with a date") { Toggle("", isOn: $f.onlyDue).toggleStyle(.switch) }
+            SettingsGroup("Appearance") {
+                ChoiceRow("Times", ClockFormat.allCases, selection: $f.clock) { $0.title }
+            }
+            SettingsGroup("Adding") {
+                SettingsRow("Add new reminders to") {
+                    Picker("List", selection: $f.target) { Text("Default list").tag(""); ForEach(f.lists, id: \.id) { Text($0.title).tag($0.id) } }.fixedSize()
+                }
+            }
         }
     }
 }
@@ -107,9 +137,10 @@ struct ReminderRow: View {
                 Image(systemName: r.done ? "checkmark.circle.fill" : "circle").font(.system(size: 15, weight: .medium)).foregroundStyle(r.color).contentTransition(.symbolEffect(.replace))
             }.buttonStyle(PressStyle()).accessibilityLabel(r.done ? "Mark \(r.title) as not done" : "Complete \(r.title)")
             Text(r.title).font(.system(size: 12.5, weight: .medium)).lineLimit(1).strikethrough(r.done).foregroundStyle(r.done ? Ink.tertiary : Ink.primary)
+            if f.showList, !r.list.isEmpty { Text(r.list).font(.system(size: 10.5, weight: .medium)).foregroundStyle(r.color).lineLimit(1).fixedSize() }
             Spacer(minLength: 4)
-            if let d = r.due {
-                Text(Calendar.current.isDateInToday(d) ? (r.hasTime ? d.formatted(.dateTime.hour().minute()) : "Today") : Calendar.current.isDateInTomorrow(d) ? "Tomorrow" : d.formatted(.dateTime.day().month(.abbreviated)))
+            if f.showDates, let d = r.due {
+                Text(Calendar.current.isDateInToday(d) ? (r.hasTime ? f.clock.time(d) : "Today") : Calendar.current.isDateInTomorrow(d) ? "Tomorrow" : d.formatted(.dateTime.day().month(.abbreviated)))
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(r.overdue() && !r.done ? Ink.red : Ink.secondary)
             }
         }.frame(height: 24)
@@ -120,7 +151,7 @@ struct RemindersTile: View {
     @ObservedObject var f: RemindersFeature
     var body: some View {
         if f.shown.isEmpty { EmptyHint(icon: "checkmark.circle", title: "All done") }
-        else { VStack(spacing: 8) { ForEach(f.shown.prefix(3)) { ReminderRow(f: f, r: $0) } }.frame(maxHeight: .infinity) }
+        else { VStack(spacing: 8) { ForEach(f.shown.prefix(f.tileCount.clamped(1...3))) { ReminderRow(f: f, r: $0) } }.frame(maxHeight: .infinity) }
     }
 }
 

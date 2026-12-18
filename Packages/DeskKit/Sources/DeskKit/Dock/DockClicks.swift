@@ -12,22 +12,30 @@ enum DockClickAction: String, Codable, CaseIterable, Identifiable {
 
 enum DockClickLogic {
     /// What to do after a Dock click, from what was true when the button went down. nil: leave it to the Dock.
-    static func decide(_ choice: DockClickAction, clicked: String?, front: String?, frontHidden: Bool, visibleWindows: Int, excluded: [String]) -> DockClickAction? {
+    /// `hideWithoutWindows`: hiding also applies when the front app has no window open.
+    static func decide(_ choice: DockClickAction, clicked: String?, front: String?, frontHidden: Bool, visibleWindows: Int, excluded: [String],
+                       hideWithoutWindows: Bool = false) -> DockClickAction? {
         guard let clicked, !clicked.isEmpty, clicked == front, !frontHidden, !excluded.contains(clicked) else { return nil }
         // No window to act on: the Dock brings back a minimised one or opens a new one, as usual.
-        guard visibleWindows > 0 else { return nil }
+        guard visibleWindows > 0 || (choice == .hide && hideWithoutWindows) else { return nil }
         if choice == .cycle, visibleWindows < 2 { return nil }
         return choice
     }
     /// A short press without movement. Long presses open the Dock menu, drags move icons.
-    static func isClick(down: CGPoint, up: CGPoint, duration: TimeInterval) -> Bool {
-        hypot(up.x - down.x, up.y - down.y) < 6 && duration < 0.6
+    static func isClick(down: CGPoint, up: CGPoint, duration: TimeInterval, longest: TimeInterval = 0.6) -> Bool {
+        hypot(up.x - down.x, up.y - down.y) < 6 && duration < longest
     }
 }
 
 final class DockClickActionsFeature: Feature {
     @Setting("dock-click-actions.action") var action = DockClickAction.minimize
     @Setting("dock-click-actions.excluded") var excluded: [String] = []
+    @Setting("dock-click-actions.scope") var scope = AppScope.allExcept
+    @Setting("dock-click-actions.included") var included: [String] = []
+    @Setting("dock-click-actions.requireKey") var requireKey = HoldKey.none
+    @Setting("dock-click-actions.longest") var longestPress = 0.6
+    @Setting("dock-click-actions.hideWithoutWindows") var hideWithoutWindows = false
+    @Setting("dock-click-actions.sound") var sound = SoundChoice.none
     private var tap: UUID?
     private var serial = 0
     private var down: (p: CGPoint, at: TimeInterval, pid: pid_t, bundle: String, hidden: Bool)?
@@ -58,8 +66,9 @@ final class DockClickActionsFeature: Feature {
 
     private func pressed(_ p: CGPoint) {
         serial += 1; probe = nil; released = nil; down = nil
-        guard let front = NSWorkspace.shared.frontmostApplication, let bundle = front.bundleIdentifier,
-              let dock = currentDock() else { return }
+        guard requireKey == .none || NSEvent.modifierFlags.contains(requireKey.nsFlag),
+              let front = NSWorkspace.shared.frontmostApplication, let bundle = front.bundleIdentifier,
+              scope.includes(bundle, list: scope == .allExcept ? excluded : included), let dock = currentDock() else { return }
         let n = serial, pid = front.processIdentifier, dockPID = dock.processIdentifier
         down = (p, ProcessInfo.processInfo.systemUptime, pid, bundle, front.isHidden)
         background({ () -> (String?, Int) in
@@ -84,9 +93,11 @@ final class DockClickActionsFeature: Feature {
     private func finish() {
         guard let d = down, let r = released, let pr = probe, r.serial == pr.serial else { return }
         down = nil; released = nil; probe = nil
-        guard DockClickLogic.isClick(down: d.p, up: r.p, duration: r.at - d.at),
-              let a = DockClickLogic.decide(action, clicked: pr.clicked, front: d.bundle, frontHidden: d.hidden, visibleWindows: pr.windows, excluded: excluded) else { return }
+        guard DockClickLogic.isClick(down: d.p, up: r.p, duration: r.at - d.at, longest: longestPress),
+              let a = DockClickLogic.decide(action, clicked: pr.clicked, front: d.bundle, frontHidden: d.hidden, visibleWindows: pr.windows,
+                                            excluded: scope == .allExcept ? excluded : [], hideWithoutWindows: hideWithoutWindows) else { return }
         let pid = d.pid
+        sound.play()
         after(0.05) { Self.perform(a, pid: pid) } // after the Dock has handled the same click
     }
 
@@ -134,8 +145,19 @@ struct DockClickSettings: View {
                 SettingsRow("When I click the front app's icon") {
                     Picker("When I click the front app's icon", selection: $f.action) { ForEach(DockClickAction.allCases) { Text($0.title).tag($0) } }.fixedSize()
                 }
+                if f.action == .hide { ToggleRow("Hide even without open windows", isOn: $f.hideWithoutWindows) }
             }
-            AppListEditor("Leave alone", apps: $f.excluded, footer: "Clicking these apps' icons does what the Dock normally does.")
+            SettingsGroup("Trigger", footer: "Longer presses open the Dock menu and are never taken over.") {
+                ChoiceRow("Only while holding", value: $f.requireKey, options: HoldKey.allCases.filter { $0 != .fn }, label: \.title)
+                SliderRow("Longest click", value: $f.longestPress, in: 0.2...1.0) { String(format: "%.1f s", $0) }
+                SoundRow(value: $f.sound)
+            }
+            SettingsGroup("Apps") { ChoiceRow("Applies to", value: $f.scope, options: AppScope.allCases, label: \.title) }
+            if f.scope == .allExcept {
+                AppListEditor("Leave alone", apps: $f.excluded, footer: "Clicking these apps' icons does what the Dock normally does.")
+            } else {
+                AppListEditor("Only these apps", apps: $f.included, empty: "No apps yet: the Dock behaves as usual")
+            }
         }
     }
 }
