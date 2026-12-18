@@ -19,6 +19,20 @@ public enum Settings {
         || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         || ProcessInfo.processInfo.processName.contains("swiftpm-testing-helper")
 
+    /// Bumped by `reset(prefix:)` so that every `@Setting` re-reads its value on next access.
+    nonisolated(unsafe) public static var generation = 0
+
+    /// Removes every stored value whose key starts with `prefix` (for example "scroll-reverser."), so they fall back to their defaults.
+    public static func reset(prefix: String) {
+        guard !prefix.isEmpty else { return }
+        for k in defaults.dictionaryRepresentation().keys where k.hasPrefix(prefix) { defaults.removeObject(forKey: k) }
+        generation += 1
+    }
+    /// Keys a feature has changed from their defaults.
+    public static func customisedKeys(prefix: String) -> [String] {
+        defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix(prefix) }.sorted()
+    }
+
     public static func load<T: Decodable>(_ key: String, as: T.Type = T.self) -> T? {
         defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
     }
@@ -42,10 +56,14 @@ public enum Settings {
 @propertyWrapper
 public struct Setting<Value: Codable> {
     private let key: String
+    private let initial: Value
     private var cached: Value
+    private var loaded: Int
     public init(wrappedValue: Value, _ key: String) {
         self.key = key
+        initial = wrappedValue
         cached = Settings.load(key) ?? wrappedValue
+        loaded = Settings.generation
     }
     @available(*, unavailable) public var wrappedValue: Value { get { fatalError() } set { fatalError() } }
 
@@ -54,7 +72,14 @@ public struct Setting<Value: Codable> {
         wrapped wrappedKeyPath: ReferenceWritableKeyPath<O, Value>,
         storage storageKeyPath: ReferenceWritableKeyPath<O, Self>
     ) -> Value where O.ObjectWillChangePublisher == ObservableObjectPublisher {
-        get { o[keyPath: storageKeyPath].cached }
+        get {
+            if o[keyPath: storageKeyPath].loaded != Settings.generation {
+                let k = o[keyPath: storageKeyPath].key
+                o[keyPath: storageKeyPath].cached = Settings.load(k) ?? o[keyPath: storageKeyPath].initial
+                o[keyPath: storageKeyPath].loaded = Settings.generation
+            }
+            return o[keyPath: storageKeyPath].cached
+        }
         set {
             o.objectWillChange.send()
             o[keyPath: storageKeyPath].cached = newValue

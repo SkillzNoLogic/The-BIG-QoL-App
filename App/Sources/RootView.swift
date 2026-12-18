@@ -174,6 +174,15 @@ struct FeaturePage: View {
                         ForEach(feature.commands) { c in CommandRow(command: c) }
                     }
                 }
+                if feature.settingsView != nil {
+                    SettingsGroup("Defaults") {
+                        SettingsRow("Reset this feature's settings", detail: feature.hasCustomSettings ? "Puts every option on this page back to how it started. Your shortcuts and whether the feature is on stay as they are." : "Everything on this page is at its default.") {
+                            Button("Reset…") {
+                                if confirm("Reset \(feature.info.title)?", "Every option on this page goes back to its default.", button: "Reset", destructive: false) { feature.resetSettings() }
+                            }.disabled(!feature.hasCustomSettings)
+                        }
+                    }
+                }
             }.padding(24).frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
         }
         .navigationTitle(feature.info.title)
