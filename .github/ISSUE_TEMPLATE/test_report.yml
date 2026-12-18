@@ -1,0 +1,41 @@
+name: Test report
+description: What you tested in one area and the result, so we know what has been covered.
+labels: ["test-report"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      placeholder: 1.0.0 beta 2
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options: [Input & gestures, Audio, Capture, Windows, Displays & power, Notch, Launcher & productivity, AI & integrations, Cleanup & system, Whole-app checks]
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: Mac model, macOS version, displays, mouse/trackpad, headphones, other utilities running.
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: Results
+      description: One line per feature. Link bug reports by number.
+      placeholder: |
+        - App Volume: pass
+        - Audio Switcher: fail, see #12
+        - Mute Microphone: not tested (no external mic)
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything confusing or worth improving

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Testing guide
+    url: https://github.com/SkillzNoLogic/The-BIG-QoL-App/blob/main/TESTING.md
+    about: Read this before testing.

@@ -40,7 +40,7 @@ The build script signs with your own Apple Development certificate if it is vali
 
 ## Status
 
-Version 1.0 is new. Logic is covered by automated tests, but many features that act on hardware or other apps have had little or no real-world use yet. Beta and Experimental features may misbehave or break with a macOS update. Please report what you find.
+Version 1.0 is new. Logic is covered by automated tests, but many features that act on hardware or other apps have had little or no real-world use yet. Beta and Experimental features may misbehave or break with a macOS update. Please report what you find; testers, start with [TESTING.md](TESTING.md).
 
 ## Automation
 

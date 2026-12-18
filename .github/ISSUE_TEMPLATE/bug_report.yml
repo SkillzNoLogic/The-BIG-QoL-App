@@ -1,0 +1,60 @@
+name: Bug report
+description: Something doesn't work, crashes, or isn't undone. One problem per report.
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: "Please read [TESTING.md](../blob/main/TESTING.md) first. Check logs and screenshots for private information before attaching them, and never paste API keys."
+  - type: input
+    id: feature
+    attributes:
+      label: Feature
+      placeholder: e.g. App Volume
+    validations:
+      required: true
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severity
+      options:
+        - Critical (data loss, security/privacy, stuck system)
+        - High (doesn't work, crash, not undone)
+        - Medium (wrong in some cases, high CPU)
+        - Low (cosmetic, wording)
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the app
+        2. Turn on ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and what happened
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often
+      options: [Every time, Sometimes, Once]
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: Mac model, macOS version, app version, displays and devices connected, other utilities running.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, crash report, screenshots
+      description: "Logs: `log show --predicate 'subsystem == \"com.skillznologic.bigqol\"' --last 30m --info > ~/Desktop/bigqol-log.txt`, then drag the file here. Crash reports are in ~/Library/Logs/DiagnosticReports."
