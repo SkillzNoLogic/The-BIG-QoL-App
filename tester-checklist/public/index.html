@@ -276,7 +276,14 @@ const S = ['pass', 'fail', 'blocked', 'untested'];
 const LABEL = { untested: 'Untested', pass: 'Pass', fail: 'Fail', blocked: 'Blocked' };
 const ICON = { pass: '✓', fail: '✕', blocked: '!', untested: '–' };
 const C = (s) => `var(--${s})`, SOFT = (s) => `var(--${s}-soft)`;
-const DEFAULT_VERSIONS = ['1.0.0-beta.10', '1.0.0-beta.9', '1.0.0-beta.8', '1.0.0-beta.7', '1.0.0-beta.6', '1.0.0-beta.5', '1.0.0-beta.4', '1.0.0-beta.3', '1.0.0-beta.2', '1.0.0-beta.1'];
+const DEFAULT_VERSIONS = ['1.0.0', '1.0.0-beta.10', '1.0.0-beta.9', '1.0.0-beta.8', '1.0.0-beta.7', '1.0.0-beta.6', '1.0.0-beta.5', '1.0.0-beta.4', '1.0.0-beta.3', '1.0.0-beta.2', '1.0.0-beta.1'];
+// Semver order: a release sorts after its own prereleases (1.0.0 > 1.0.0-beta.10).
+function cmpVer(a, b) {
+  const [ca, pa = ''] = a.split(/-(.*)/), [cb, pb = ''] = b.split(/-(.*)/);
+  const c = ca.localeCompare(cb, undefined, { numeric: true }); if (c) return c;
+  if (!pa || !pb) return pa ? -1 : pb ? 1 : 0;
+  return pa.localeCompare(pb, undefined, { numeric: true });
+}
 let features = [], evs = [], openHist = new Set(), statusFilter = '', prioFilter = '';
 const me = () => ({ tester: localStorage.getItem('tester') || '', code: localStorage.getItem('code') || '' });
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-');
@@ -308,7 +315,7 @@ async function loadVersions() {
   let vs = [];
   try { vs = (await (await fetch('/api/versions')).json()).versions || []; } catch {}
   const all = [...new Set([...vs, ...DEFAULT_VERSIONS, ...JSON.parse(localStorage.getItem('extraVersions') || '[]')])]
-    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+    .sort((a, b) => cmpVer(b, a));
   const sel = $('#version'); sel.replaceChildren(...all.map((v) => el('option', { value: v }, `Version ${v}`)));
   const want = new URLSearchParams(location.search).get('v') || localStorage.getItem('version');
   sel.value = all.includes(want) ? want : all[0];
@@ -437,7 +444,7 @@ $('#copyBtn').onclick = async () => {
   if (!others.length) return toast('There is no other version to copy from');
   $('#copyTo').textContent = to;
   $('#copyFrom').replaceChildren(...others.map((v) => el('option', { value: v }, v)));
-  const older = others.find((v) => v.localeCompare(to, undefined, { numeric: true }) < 0); if (older) $('#copyFrom').value = older;
+  const older = others.find((v) => cmpVer(v, to) < 0); if (older) $('#copyFrom').value = older;
   const d = $('#copyDlg');
   d.onclose = async () => {
     if (d.returnValue !== 'ok') return;
