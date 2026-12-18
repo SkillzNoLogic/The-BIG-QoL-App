@@ -117,6 +117,28 @@
   .activity .ev:first-child { border-top: 0; }
   .pill { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; border-radius: 99px; padding: 1px 8px; }
 
+  .tabs { display: inline-flex; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); margin-top: 16px; }
+  .tab { padding: 6px 14px; border-radius: 9px; color: var(--muted); font-weight: 600; font-size: 14px; }
+  .tab:hover { text-decoration: none; color: var(--ink); }
+  .tab[aria-selected=true] { background: var(--panel); color: var(--ink); box-shadow: var(--shadow); }
+  .tab .count { font-size: 12px; color: var(--muted); font-weight: 500; }
+  .ideas-wrap { max-width: 820px; padding-top: 26px; padding-bottom: 80px; display: grid; gap: 16px; }
+  .idea-form { display: grid; gap: 10px; border-left-width: 1px; }
+  .idea-form textarea { resize: vertical; }
+  .idea-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .idea { display: grid; grid-template-columns: 64px 1fr; gap: 14px; border-left-width: 1px; }
+  .vote { display: grid; place-items: center; align-content: center; gap: 2px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); cursor: pointer; padding: 8px 0; font-weight: 700; font-size: 17px; color: var(--ink); }
+  .vote span { font-size: 11px; font-weight: 500; color: var(--muted); }
+  .vote[aria-pressed=true] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+  .idea h3 { margin: 0; font-size: 15.5px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .idea p { margin: 4px 0 0; color: var(--muted); font-size: 14px; white-space: pre-wrap; }
+  .idea .by { margin-top: 8px; font-size: 12.5px; color: var(--muted); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .st-new { background: var(--untested-soft); color: var(--muted); }
+  .st-planned { background: var(--accent-soft); color: var(--accent); }
+  .st-in-progress { background: var(--blocked-soft); color: var(--blocked); }
+  .st-done { background: var(--pass-soft); color: var(--pass); }
+  .st-declined { background: var(--fail-soft); color: var(--fail); }
+  .idea select.field { padding: 3px 8px; font-size: 12.5px; }
   dialog { border: 1px solid var(--line); border-radius: 18px; background: var(--panel); color: var(--ink); padding: 24px; width: min(440px, 92vw); box-shadow: 0 20px 60px rgba(0,0,0,.3); }
   dialog::backdrop { background: rgba(10,10,20,.45); backdrop-filter: blur(3px); }
   dialog h3 { margin: 0 0 4px; font-size: 18px; }
@@ -141,6 +163,10 @@
       <div class="eyebrow"><i></i> Live tester checklist</div>
       <h1>The BIG QoL App</h1>
       <p class="lede">Pick the build you are testing, mark each feature <b>Pass</b>, <b>Fail</b> or <b>Blocked</b>, and leave a note. Start with <b>P1</b> features: they depend on real hardware. Every change is kept in the history.</p>
+      <div class="tabs" role="tablist">
+        <a class="tab" role="tab" href="#checklist" id="tabChecklist">Checklist</a>
+        <a class="tab" role="tab" href="#ideas" id="tabIdeas">Ideas <span class="count" id="ideaCount"></span></a>
+      </div>
       <div class="hero-actions">
         <a class="btn primary" href="https://github.com/SkillzNoLogic/The-BIG-QoL-App/blob/main/TESTING.md" target="_blank" rel="noopener">Testing guide</a>
         <a class="btn" href="https://github.com/SkillzNoLogic/The-BIG-QoL-App/issues/new/choose" target="_blank" rel="noopener">Report a bug</a>
@@ -154,6 +180,7 @@
   </div>
 </div>
 
+<div id="viewChecklist">
 <div class="toolbar">
   <div class="wrap">
     <div class="row1">
@@ -180,6 +207,29 @@
       <div class="activity" id="log"></div>
     </section>
   </main>
+</div>
+
+</div>
+
+<div id="viewIdeas" hidden>
+  <div class="wrap ideas-wrap">
+    <form class="card idea-form" id="ideaForm" autocomplete="off">
+      <div style="font-weight:650;font-size:16px">Suggest a feature</div>
+      <div class="muted" style="font-size:13.5px">Something the app should do, or a better way to do something it already does. Others can vote on it.</div>
+      <input class="field" id="ideaTitle" maxlength="80" placeholder="Short title, e.g. Per-app scroll speed" required>
+      <textarea class="field" id="ideaText" maxlength="300" rows="3" placeholder="What should it do, and why would it help? (optional)"></textarea>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+        <select class="field" id="ideaArea"><option value="">Area (optional)</option></select>
+        <span class="muted" style="font-size:12px;margin-left:auto" id="ideaLeft">300 left</span>
+        <button class="btn primary" type="submit">Post idea</button>
+      </div>
+    </form>
+    <div class="idea-bar">
+      <div class="chips" id="ideaChips"></div>
+      <select class="field" id="ideaSort" aria-label="Sort ideas"><option value="votes">Most votes</option><option value="new">Newest</option></select>
+    </div>
+    <div class="cards" id="ideaList"></div>
+  </div>
 </div>
 
 <dialog id="whoDlg">
@@ -404,9 +454,62 @@ for (const id of ['#copyFrom', '#cPass', '#cFail', '#cBlocked', '#cOverwrite']) 
 $('#version').onchange = () => { localStorage.setItem('version', $('#version').value); history.replaceState(null, '', '?v=' + encodeURIComponent($('#version').value)); loadEvents(); };
 $('#q').addEventListener('input', render);
 
+// Ideas
+const IST = { new: 'New', planned: 'Planned', 'in-progress': 'In progress', done: 'Done', declined: 'Declined' };
+let ideas = [], ideaFilter = '';
+async function loadIdeas() {
+  try { ideas = (await (await fetch('/api/ideas')).json()).ideas || []; } catch { toast('Could not load ideas'); }
+  renderIdeas();
+}
+async function ideaAct(body) {
+  if (!me().tester) { await askWho(); if (!me().tester) return false; }
+  const r = await fetch('/api/ideas', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, ...me() }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(j.error || 'Could not save'); if (r.status === 403) askWho(); return false; }
+  await loadIdeas(); return true;
+}
+function renderIdeas() {
+  $('#ideaCount').textContent = ideas.length ? String(ideas.length) : '';
+  const counts = Object.fromEntries(Object.keys(IST).map((k) => [k, ideas.filter((i) => i.status === k).length]));
+  const chip = (label, key, n) => el('button', { class: 'chip', type: 'button', 'aria-pressed': String(ideaFilter === key), onclick: () => { ideaFilter = ideaFilter === key ? '' : key; renderIdeas(); } }, label, el('b', {}, String(n)));
+  $('#ideaChips').replaceChildren(chip('All', '', ideas.length), ...Object.entries(IST).map(([k, v]) => chip(v, k, counts[k])));
+  const sort = $('#ideaSort').value, mine = me().tester;
+  const list = ideas.filter((i) => !ideaFilter || i.status === ideaFilter)
+    .sort((a, b) => sort === 'new' ? b.at - a.at : (b.votes - a.votes) || (b.at - a.at));
+  const box = $('#ideaList'); box.replaceChildren();
+  for (const i of list) {
+    const voted = mine && i.voters.includes(mine);
+    const status = el('select', { class: 'field', 'aria-label': 'Status', onchange: (e) => ideaAct({ action: 'status', id: i.id, status: e.target.value }) },
+      ...Object.entries(IST).map(([k, v]) => { const o = el('option', { value: k }, v); if (k === i.status) o.selected = true; return o; }));
+    box.append(el('article', { class: 'card idea' },
+      el('button', { class: 'vote', type: 'button', 'aria-pressed': String(!!voted), title: voted ? 'Remove your vote' : 'Vote for this', onclick: () => ideaAct({ action: voted ? 'unvote' : 'vote', id: i.id }) }, '▲', String(i.votes), el('span', {}, i.votes === 1 ? 'vote' : 'votes')),
+      el('div', {},
+        el('h3', {}, i.title, el('span', { class: 'tag st-' + i.status }, IST[i.status]), i.area ? el('span', { class: 'tag p3' }, i.area) : null),
+        i.text ? el('p', {}, i.text) : null,
+        el('div', { class: 'by' }, avatar(i.by), `${i.by} · ${ago(i.at)}`, i.voters.length > 1 ? ` · voted by ${i.voters.slice(0, 4).join(', ')}${i.voters.length > 4 ? ' and others' : ''}` : '', el('span', { style: 'margin-left:auto' }), status),
+        i.history.length ? el('div', { class: 'muted', style: 'font-size:12px;margin-top:6px' }, `Last change: ${IST[i.history.at(-1).status]} by ${i.history.at(-1).by}, ${ago(i.history.at(-1).at)}`) : null)));
+  }
+  if (!list.length) box.append(el('div', { class: 'empty' }, ideas.length ? 'No ideas with this status.' : 'No ideas yet. Suggest the first one above.'));
+}
+$('#ideaText').addEventListener('input', () => { $('#ideaLeft').textContent = `${300 - $('#ideaText').value.length} left`; });
+$('#ideaSort').addEventListener('change', renderIdeas);
+$('#ideaForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const ok = await ideaAct({ action: 'create', title: $('#ideaTitle').value, text: $('#ideaText').value, area: $('#ideaArea').value });
+  if (ok) { $('#ideaForm').reset(); $('#ideaLeft').textContent = '300 left'; toast('Idea posted'); }
+});
+function route() {
+  const ideasView = location.hash === '#ideas';
+  $('#viewIdeas').hidden = !ideasView; $('#viewChecklist').hidden = ideasView;
+  $('#tabIdeas').setAttribute('aria-selected', String(ideasView)); $('#tabChecklist').setAttribute('aria-selected', String(!ideasView));
+  if (ideasView) loadIdeas();
+}
+window.addEventListener('hashchange', () => { if (['#ideas', '#checklist', ''].includes(location.hash)) route(); });
+
 (async () => {
   features = await (await fetch('/features.json')).json();
-  showWho(); await loadVersions(); await loadEvents();
+  $('#ideaArea').append(...[...new Set(features.map((f) => f.category))].map((c) => el('option', { value: c }, c)));
+  showWho(); await loadVersions(); await loadEvents(); route(); loadIdeas();
   setInterval(() => { if (!document.hidden && !document.querySelector('dialog[open]')) loadEvents(); }, 20000);
 })();
 </script>
