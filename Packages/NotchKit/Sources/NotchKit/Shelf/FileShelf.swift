@@ -291,7 +291,7 @@ private struct ShelfSettings: View {
                 ForEach(f.pinned) { p in
                     FolderRow(folder: p, error: p.url == nil ? "The folder cannot be found." : nil) { f.unpin(p.id) }
                 }
-                Button("Pin Folder…") { pickFolders("Pin").forEach(f.pin) }
+                Button("Pin Folder…") { pickFolders("Pin").forEach(f.pin) }.glassButtonStyle()
             }
             SettingsGroup("Watched folders", footer: "New files appear once they stop changing. Downloads in progress (.crdownload, .download, .part and similar) and hidden files are ignored. Only the folder itself is watched, not the folders inside it.") {
                 ForEach(f.watched) { w in
@@ -305,7 +305,7 @@ private struct ShelfSettings: View {
                     Button("Watch Folder…") { pickFolders("Watch").forEach { f.watch($0) } }
                     Button("Downloads") { FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first.map { f.watch($0) } }
                     Button("Screenshots") { f.watch(FileShelfFeature.screenshotsFolder) }
-                }
+                }.glassButtonStyle()
             }
         }
     }
@@ -400,8 +400,7 @@ struct BasketView: View {
             }
             if !f.pinned.isEmpty { PinnedRow(f: f, items: items, compact: true) }
         }
-        .padding(12).background(Color(white: 0.09), in: .rect(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.14)))
+        .padding(12).background(NotchPanelBackground(radius: 22))
         .environment(\.colorScheme, .dark).foregroundStyle(Ink.primary)
     }
 }

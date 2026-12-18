@@ -78,6 +78,8 @@ enum LauncherKey: Equatable {
     @Setting("launcher.grouping") var grouping = true
     @Setting("launcher.copyFormatted") var copyFormatted = false
     @Published private(set) var learning = UsageLearning()
+    /// Counts openings, so the window can spring in each time.
+    @Published private(set) var openCount = 0
     private(set) var history: [String] = []
 
     private struct Memory: Codable { var learning = UsageLearning(); var history: [String] = [] }
@@ -128,6 +130,7 @@ enum LauncherKey: Equatable {
         model.prepare(initial: initial.isEmpty && restoreQuery ? model.query : initial)
         if p.frame.size != windowSize { p.setContentSize(windowSize) }
         if let f = (NSScreen.underMouse ?? NSScreen.main)?.visibleFrame { p.setFrameOrigin(Self.origin(size: p.frame.size, in: f, position)) }
+        openCount &+= 1
         present()
     }
     static func origin(size: CGSize, in f: CGRect, _ p: LauncherPosition) -> CGPoint {
@@ -300,9 +303,9 @@ struct LauncherSettings: View {
                 Toggle("Search inside files", isOn: $f.searchContents).disabled(!f.searchFiles)
                 SettingsRow("Most files listed") { Stepper("\(f.maxFileResults)", value: $f.maxFileResults, in: 5...100, step: 5) }.disabled(!f.searchFiles)
                 ForEach(f.fileScopes, id: \.self) { s in
-                    SettingsRow(s.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { Button { f.fileScopes.removeAll { $0 == s } } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain).accessibilityLabel("Remove \(s)").disabled(f.fileScopes.count == 1) }
+                    SettingsRow(s.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { Button { f.fileScopes.removeAll { $0 == s } } label: { RemoveIcon() }.buttonStyle(.plain).accessibilityLabel("Remove \(s)").disabled(f.fileScopes.count == 1) }
                 }
-                Button("Add Folder…") { f.fileScopes += pickFiles(folders: true).map(\.path).filter { !f.fileScopes.contains($0) } }
+                Button("Add Folder…", systemImage: "plus") { f.fileScopes += pickFiles(folders: true).map(\.path).filter { !f.fileScopes.contains($0) } }
                 SettingsRow("Never show", detail: "Folder names or paths, separated by commas") {
                     TextField("Exclusions", text: Binding(get: { f.exclusions.joined(separator: ", ") }, set: { f.exclusions = $0.split(separator: ",").map { String($0).trimmed }.filter { !$0.isEmpty } })).textFieldStyle(.roundedBorder).frame(width: 260)
                 }
@@ -326,13 +329,13 @@ struct LauncherSettings: View {
             SettingsGroup("Quick links", footer: "{query} is replaced by what you type after the name.") {
                 ForEach($f.quicklinks) { $l in
                     HStack { TextField("Name", text: $l.name).frame(width: 110); TextField("Address", text: $l.url)
-                        Button { let id = l.id; f.quicklinks.removeAll { $0.id == id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain).accessibilityLabel("Remove link") }.textFieldStyle(.roundedBorder)
+                        Button { let id = l.id; f.quicklinks.removeAll { $0.id == id } } label: { RemoveIcon() }.buttonStyle(.plain).accessibilityLabel("Remove link") }.textFieldStyle(.roundedBorder)
                 }
-                Button("Add Link") { f.quicklinks.append(Quicklink(name: "New link", url: "https://")) }
+                Button("Add Link", systemImage: "plus") { f.quicklinks.append(Quicklink(name: "New link", url: "https://")) }
             }
             SettingsGroup("Aliases", footer: "Typing an alias exactly puts its item first. ⌘K → Set Alias… works on any result.") {
                 ForEach(f.aliases.keys.sorted(), id: \.self) { k in SettingsRow(k, detail: f.aliases[k].map(Self.target)) { Button("Remove") { f.aliases[k] = nil } } }
-                Button("Add Alias for an App…") {
+                Button("Add Alias for an App…", systemImage: "plus") {
                     guard let app = pickApplication(), let s = askText("Alias for \(app.deletingPathExtension().lastPathComponent)", "Typing exactly this opens the app.") else { return }
                     f.setAlias(s, for: "app:\(app.path)")
                 }

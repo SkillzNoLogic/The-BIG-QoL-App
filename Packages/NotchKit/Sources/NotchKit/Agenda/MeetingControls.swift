@@ -200,8 +200,8 @@ struct MeetingPage: View {
                     HStack(spacing: 6) { Circle().fill(Ink.green).frame(width: 7, height: 7); Text(c.since, style: .timer).monospacedDigit(); if c.camera { Text("· Camera on") } }.font(.system(size: 12)).foregroundStyle(Ink.secondary)
                 }
                 HStack(spacing: 26) {
-                    big(f.micMuted ? "mic.slash.fill" : "mic.fill", f.micMuted ? "Unmute" : "Mute", f.micMuted ? .white : Ink.card, f.micMuted ? .black : .white) { f.setMuted(!f.micMuted) }
-                    big("macwindow", "Show", Ink.card, .white) { f.showCall() }
+                    big(f.micMuted ? "mic.slash.fill" : "mic.fill", f.micMuted ? "Unmute" : "Mute", f.micMuted ? .white : nil, f.micMuted ? .black : .white) { f.setMuted(!f.micMuted) }
+                    big("macwindow", "Show", nil, .white) { f.showCall() }
                     if c.app?.leave != nil { big("phone.down.fill", "Leave", Ink.red, .white) { f.leave() } }
                 }
             } else {
@@ -213,10 +213,10 @@ struct MeetingPage: View {
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    private func big(_ icon: String, _ label: String, _ bg: Color, _ fg: Color, _ a: @escaping () -> Void) -> some View {
+    private func big(_ icon: String, _ label: String, _ bg: Color?, _ fg: Color, _ a: @escaping () -> Void) -> some View {
         Button(action: a) {
             VStack(spacing: 7) {
-                Image(systemName: icon).font(.system(size: 20, weight: .semibold)).foregroundStyle(fg).frame(width: 56, height: 56).background(bg, in: .circle)
+                Image(systemName: icon).font(.system(size: 20, weight: .semibold)).foregroundStyle(fg).frame(width: 56, height: 56).notchGlass(Circle(), tint: bg?.opacity(0.95), interactive: true)
                 Text(label).font(.system(size: 11, weight: .medium)).foregroundStyle(Ink.secondary)
             }
         }.buttonStyle(PressStyle()).accessibilityLabel(label)

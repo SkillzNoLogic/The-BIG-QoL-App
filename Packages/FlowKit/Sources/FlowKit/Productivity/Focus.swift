@@ -115,12 +115,15 @@ struct FocusWidget: View {
         VStack(spacing: 6) {
             if let p = f.plan {
                 let s = p.state(f.now)
-                Text(FocusPlan.clock(s.left)).font(.title2.monospacedDigit().weight(.semibold))
+                Text(FocusPlan.clock(s.left)).font(.title2.monospacedDigit().weight(.semibold)).contentTransition(.numericText(countsDown: true))
                 Text(p.pausedAt != nil ? "Paused" : s.phase == .rest ? "Break" : p.rounds > 1 ? "Round \(s.round) of \(p.rounds)" : "Focus").font(.caption).foregroundStyle(.secondary)
-                HStack { Button { f.togglePause() } label: { Image(systemName: p.pausedAt == nil ? "pause.fill" : "play.fill") }.accessibilityLabel("Pause or resume"); Button { _ = f.requestEnd() } label: { Image(systemName: "stop.fill") }.accessibilityLabel("End") }
+                HStack(spacing: 6) {
+                    Button { f.togglePause() } label: { Image(systemName: p.pausedAt == nil ? "pause.fill" : "play.fill").contentTransition(.symbolEffect(.replace)) }.glassButtonStyle(prominent: true).buttonBorderShape(.circle).accessibilityLabel("Pause or resume")
+                    Button { _ = f.requestEnd() } label: { Image(systemName: "stop.fill") }.glassButtonStyle().buttonBorderShape(.circle).accessibilityLabel("End")
+                }.glassGroup(spacing: 6)
             } else {
                 Text("\(Int(f.minutes)) min").font(.title2.weight(.semibold))
-                Button("Start") { f.begin() }
+                Button("Start", systemImage: "play.fill") { f.begin() }.glassButtonStyle(prominent: true)
                 Text(FocusFeature.goalText(f.todayMinutes, goal: f.dailyGoal)).font(.caption).foregroundStyle(f.dailyGoal > 0 && f.todayMinutes >= f.dailyGoal ? .green : .secondary)
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -132,9 +135,9 @@ struct AppListEditor: View {
         if ids.isEmpty { Text(empty).foregroundStyle(.secondary) }
         ForEach(ids, id: \.self) { id in
             let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id), n = u?.deletingPathExtension().lastPathComponent ?? id
-            HStack { if let u { Image(nsImage: IconCache.icon(u.path)).resizable().frame(width: 18, height: 18) }; Text(n); Spacer(); Button { ids.removeAll { $0 == id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain).accessibilityLabel("Remove \(n)") }
+            HStack { if let u { Image(nsImage: IconCache.icon(u.path)).resizable().frame(width: 18, height: 18) }; Text(n); Spacer(); Button { ids.removeAll { $0 == id } } label: { RemoveIcon() }.buttonStyle(.plain).accessibilityLabel("Remove \(n)") }
         }
-        Button("Add App…") { if let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier, !ids.contains(id) { ids.append(id) } }
+        Button("Add App…", systemImage: "plus") { if let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier, !ids.contains(id) { ids.append(id) } }
     }
 }
 struct FocusSettings: View {
@@ -155,7 +158,7 @@ struct FocusSettings: View {
             SettingsGroup("Distracting apps") { AppListEditor(ids: $f.apps); Toggle("Quit these apps instead of hiding them", isOn: $f.quit) }
             SettingsGroup("Distracting websites") {
                 ForEach(f.sites, id: \.self) { s in SettingsRow(s) { Button("Remove") { f.sites.removeAll { $0 == s } } } }
-                HStack { TextField("example.com", text: $site).textFieldStyle(.roundedBorder); Button("Add") { f.sites.append(site.trimmed.lowercased()); site = "" }.disabled(!site.contains(".") || f.sites.contains(site.trimmed.lowercased())) }
+                HStack { TextField("example.com", text: $site).textFieldStyle(.roundedBorder); Button("Add", systemImage: "plus") { f.sites.append(site.trimmed.lowercased()); site = "" }.disabled(!site.contains(".") || f.sites.contains(site.trimmed.lowercased())) }
             }
         }
     }
@@ -225,8 +228,8 @@ struct HabitsView: View {
             ScrollView { VStack(spacing: 6) { ForEach(f.habits) { h in HStack(spacing: 4) {
                 Text(h.name).lineLimit(1); Spacer(minLength: 4)
                 ForEach(keys, id: \.self) { d in let k = Dates.dayKey(d), on = h.days.contains(k), due = h.weekdays.contains(Calendar.current.component(.weekday, from: d))
-                    Button { f.toggle(h, k) } label: { Image(systemName: on ? "checkmark.circle.fill" : due ? "circle" : "circle.dotted").foregroundStyle(on ? .green : .secondary.opacity(d == today ? 1 : 0.5)) }.buttonStyle(.plain).help(d.formatted(date: .abbreviated, time: .omitted)).accessibilityLabel("\(h.name), \(d.formatted(date: .abbreviated, time: .omitted)), \(on ? "done" : "open")") }
-                if f.showStreak { Text("\(h.streak())").font(.caption.monospacedDigit()).frame(width: 26, alignment: .trailing); Image(systemName: "flame.fill").font(.caption2).foregroundStyle(h.streak() > 0 ? .orange : .secondary).accessibilityHidden(true) }
+                    Button { Motion.animate { f.toggle(h, k) } } label: { Image(systemName: on ? "checkmark.circle.fill" : due ? "circle" : "circle.dotted").symbolRenderingMode(.hierarchical).contentTransition(.symbolEffect(.replace)).foregroundStyle(on ? .green : .secondary.opacity(d == today ? 1 : 0.5)) }.buttonStyle(.plain).help(d.formatted(date: .abbreviated, time: .omitted)).accessibilityLabel("\(h.name), \(d.formatted(date: .abbreviated, time: .omitted)), \(on ? "done" : "open")") }
+                if f.showStreak { Text("\(h.streak())").font(.caption.monospacedDigit()).frame(width: 26, alignment: .trailing); Image(systemName: "flame.fill").symbolRenderingMode(.hierarchical).font(.caption2).foregroundStyle(h.streak() > 0 ? .orange : .secondary).accessibilityHidden(true) }
             }.font(.caption) } } }
         }
     }
@@ -325,7 +328,7 @@ struct UsageView: View {
         if t.isEmpty { EmptyState("Nothing recorded yet", "chart.pie") }
         else { VStack(alignment: .leading, spacing: 5) {
             if f.showTotal { Text("Total \(Dates.duration(sum))").font(.caption.weight(.semibold)) }
-            ForEach(t.prefix(limit), id: \.id) { r in HStack(spacing: 6) { Text(r.name).lineLimit(1).frame(width: 100, alignment: .leading); GeometryReader { g in RoundedRectangle(cornerRadius: 3).fill(Color.accentColor).frame(width: max(3, g.size.width * r.seconds / top)) }.frame(height: 7); Text(Dates.duration(r.seconds)).foregroundStyle(.secondary).frame(width: 52, alignment: .trailing) }.font(.caption) }
+            ForEach(t.prefix(limit), id: \.id) { r in HStack(spacing: 6) { Text(r.name).lineLimit(1).frame(width: 100, alignment: .leading); GeometryReader { g in Capsule().fill(Color.secondary.opacity(0.15)).overlay(alignment: .leading) { Capsule().fill(Color.accentColor.gradient).frame(width: max(7, g.size.width * r.seconds / top)) } }.frame(height: 7); Text(Dates.duration(r.seconds)).foregroundStyle(.secondary).frame(width: 52, alignment: .trailing) }.font(.caption) }
             Spacer(minLength: 0)
         } }
     }
@@ -334,7 +337,7 @@ struct TimeSettings: View {
     @ObservedObject var f: TimeTrackerFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            SettingsGroup(footer: "The period chosen here is remembered.") { Picker("Period", selection: $f.period) { Text("Today").tag(1); Text("7 Days").tag(7); Text("30 Days").tag(30) }.pickerStyle(.segmented).labelsHidden(); UsageView(f: f, days: f.period, limit: 15).frame(minHeight: 80); HStack { Button("Export…") { f.export() }; Button("Delete Record…") { f.clear() } } }
+            SettingsGroup(footer: "The period chosen here is remembered.") { GlassTabs(items: [1, 7, 30], selection: $f.period, title: { $0 == 1 ? "Today" : "\($0) Days" }, fill: true).accessibilityLabel("Period"); UsageView(f: f, days: f.period, limit: 15).frame(minHeight: 80); HStack { Button("Export…", systemImage: "square.and.arrow.up") { f.export() }; Button("Delete Record…", systemImage: "trash") { f.clear() } } }
             SettingsGroup("Recording") { SliderRow("Stop counting after", value: $f.idleMinutes, in: 1...30) { "\(Int($0)) min" }; SliderRow("Keep", value: $f.keepDays, in: 7...365) { "\(Int($0)) days" } }
             SettingsGroup("Display and alerts") {
                 SettingsRow("Apps in the notch") { Stepper("\(f.widgetCount)", value: $f.widgetCount, in: 1...4) }

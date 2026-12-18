@@ -131,7 +131,7 @@ struct ExtensionsSettings: View {
             SettingsRow("Folder", detail: f.directory.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { HStack { Button("Choose…") { f.choose() }; Button("Open") { NSWorkspace.shared.open(f.directory) } } }
             if f.scripts.isEmpty { Text(f.isRunning ? "No scripts in this folder yet." : "Turn the feature on to see your scripts.").foregroundStyle(.secondary) }
             ForEach(f.scripts) { s in SettingsRow(s.title, detail: "\(s.details ?? (s.path as NSString).lastPathComponent) · \(s.mode.rawValue)") { Toggle("Show \(s.title)", isOn: shown(s)) } }
-            HStack { Button("Add Example") { f.addSample() }; Button("Reload") { f.reload() }.disabled(!f.isRunning) }
+            HStack { Button("Add Example", systemImage: "plus") { f.addSample() }; Button("Reload") { f.reload() }.disabled(!f.isRunning) }
         }
         SettingsGroup("Running", footer: "Scripts that take longer than the time limit are stopped.") {
             SettingsRow("Time limit") { Picker("", selection: $f.timeout) { ForEach([10.0, 30, 60, 300, 900, 3600], id: \.self) { Text(Dates.duration($0)) } }.frame(width: 120) }

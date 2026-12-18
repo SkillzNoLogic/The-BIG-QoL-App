@@ -194,7 +194,7 @@ private struct NotificationSettings: View {
                 }
                 HStack {
                     TextField("App name", text: $app).textFieldStyle(.roundedBorder).onSubmit(add)
-                    Button("Ignore", action: add).disabled(app.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("Ignore", action: add).glassButtonStyle().disabled(app.trimmingCharacters(in: .whitespaces).isEmpty)
                     if !f.recentApps.isEmpty {
                         Menu("Recent") { ForEach(f.recentApps.filter { a in !f.ignored.contains(a) }, id: \.self) { a in Button(a) { f.ignored.append(a) } } }.fixedSize()
                     }
@@ -235,9 +235,9 @@ struct NotificationsPage: View {
                             Text(f.clock.time(e.at)).notchCaption()
                         }.padding(.horizontal, 10).frame(height: 42).notchCard(11)
                     }
-                }
+                }.notchGlassGroup(spacing: 3)
             }.scrollIndicators(.never)
-            .overlay(alignment: .bottomTrailing) { Button("Clear", action: f.clear).buttonStyle(PillButtonStyle()).background(.black, in: .capsule) }
+            .overlay(alignment: .bottomTrailing) { Button("Clear", action: f.clear).buttonStyle(PillButtonStyle()).background(Capsule().fill(.black.opacity(0.6)).blur(radius: 6)) }
         }
     }
 }

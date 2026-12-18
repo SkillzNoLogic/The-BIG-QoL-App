@@ -16,7 +16,7 @@ struct FloatingPlayerView: View {
 
     var body: some View {
         ZStack {
-            PlayerBackground(translucent: f.translucent)
+            NotchPanelBackground(radius: f.cornerRadius, translucent: f.translucent)
             WindowDragArea()
             Group {
                 if let music { Content(f: f, m: music, lyrics: lyrics) }
@@ -29,7 +29,6 @@ struct FloatingPlayerView: View {
             }
         }
         .clipShape(.rect(cornerRadius: f.cornerRadius, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: f.cornerRadius, style: .continuous).strokeBorder(.white.opacity(0.12)))
         .environment(\.colorScheme, .dark).foregroundStyle(Ink.primary)
     }
 
@@ -178,15 +177,15 @@ private struct PanePicker: View {
     var tint: Color
     var body: some View {
         HStack(spacing: 6) {
-            item(.lyrics, "Lyrics", "quote.bubble")
-            item(.upNext, "Up Next", "list.bullet")
+            HStack(spacing: 2) {
+                item(.lyrics, "Lyrics", "quote.bubble")
+                item(.upNext, "Up Next", "list.bullet")
+            }.padding(2).notchGlass(Capsule())
             Spacer()
         }
     }
     private func item(_ p: FloatingPlayerFeature.Pane, _ title: String, _ icon: String) -> some View {
-        Button { f.setPane(p) } label: { Label(title, systemImage: icon) }
-            .buttonStyle(PillButtonStyle(tint: f.pane == p ? tint : .white, prominent: f.pane == p))
-            .accessibilityAddTraits(f.pane == p ? .isSelected : [])
+        GlassSegment(title: title, icon: icon, on: f.pane == p, tint: tint) { f.setPane(p) }
     }
 }
 
@@ -247,24 +246,6 @@ struct UpNextList: View {
             }
         }
     }
-}
-
-private struct PlayerBackground: View {
-    var translucent: Bool
-    var body: some View {
-        if translucent { ZStack { VisualEffect(); Color.black.opacity(0.35) } }
-        else { Color(white: 0.09) }
-    }
-}
-
-/// Blurs what is behind the window.
-private struct VisualEffect: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let v = NSVisualEffectView()
-        v.material = .hudWindow; v.blendingMode = .behindWindow; v.state = .active
-        return v
-    }
-    func updateNSView(_ v: NSVisualEffectView, context: Context) {}
 }
 
 /// Empty parts of the window move it; controls on top keep their clicks.

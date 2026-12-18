@@ -113,7 +113,7 @@ struct NotchSettingsView: View {
                         Image(systemName: "folder.fill").frame(width: 20).foregroundStyle(.secondary)
                         TextField("Name", text: Binding(get: { folder.title }, set: { f.folders.rename(folder.id, $0) })).textFieldStyle(.plain)
                         Menu("Add") { ForEach(loose) { w in Button(w.title) { f.stack(w.id, onto: folder.id) } } }.fixedSize().disabled(loose.isEmpty)
-                        Button("Unstack") { f.dissolve(folder.id) }
+                        Button("Unstack") { f.dissolve(folder.id) }.glassButtonStyle()
                     }
                     ForEach(folder.members, id: \.self) { id in
                         HStack {

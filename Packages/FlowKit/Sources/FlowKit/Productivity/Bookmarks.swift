@@ -106,14 +106,23 @@ struct BookmarksPanel: View {
     var body: some View {
         let items = f.filtered(later: later)
         VStack(spacing: 10) {
-            HStack { Picker("List", selection: $later) { Text("Bookmarks").tag(false); Text("Reading List").tag(true) }.pickerStyle(.segmented).labelsHidden(); TextField("Search", text: $f.query).textFieldStyle(.roundedBorder).frame(width: 150); Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction) }
-            HStack { TextField("Add address and #tags", text: $new).textFieldStyle(.roundedBorder).onSubmit { f.add(new, later: later); new = "" }; Button("Add") { f.add(new, later: later); new = "" }.disabled(new.trimmed.isEmpty) }
+            HStack(spacing: 8) {
+                GlassTabs(items: [false, true], selection: $later, title: { $0 ? "Reading List" : "Bookmarks" }, icon: { $0 ? "eyeglasses" : "bookmark.fill" })
+                Spacer(minLength: 4)
+                HStack(spacing: 6) { Image(systemName: "magnifyingglass").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary); TextField("Search", text: $f.query).textFieldStyle(.plain) }.glassField(height: 30).frame(width: 150)
+                CloseButton(action: close).keyboardShortcut(.cancelAction)
+            }
+            HStack(spacing: 8) {
+                HStack(spacing: 6) { Image(systemName: "link").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary); TextField("Add address and #tags", text: $new).textFieldStyle(.plain).onSubmit { f.add(new, later: later); new = "" } }.glassField(height: 32)
+                Button("Add", systemImage: "plus") { f.add(new, later: later); new = "" }.glassButtonStyle(prominent: true).disabled(new.trimmed.isEmpty)
+            }
             if items.isEmpty { EmptyState(f.query.isEmpty ? "No links yet" : "Nothing found", "bookmark") }
-            else { ScrollView { LazyVStack(spacing: 2) { ForEach(items) { l in HStack {
+            else { ScrollView { LazyVStack(spacing: 6) { ForEach(items) { l in HStack(spacing: 10) {
+                IconTile(l.readLater ? "eyeglasses" : "bookmark.fill", color: l.readLater ? .orange : .blue, size: 28).opacity(l.read ? 0.5 : 1)
                 VStack(alignment: .leading, spacing: 1) { Text(l.title).lineLimit(1).foregroundStyle(l.read ? .secondary : .primary); Text(([URL(string: l.url)?.host ?? l.url] + l.tags.map { "#" + $0 }).joined(separator: "  ")).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                Spacer(); if l.readLater { Button { if let i = f.links.firstIndex(where: { $0.id == l.id }) { f.links[i].read.toggle() } } label: { Image(systemName: l.read ? "checkmark.circle.fill" : "circle") }.buttonStyle(.plain).accessibilityLabel(l.read ? "Mark unread" : "Mark read") }
-                Button { f.links.removeAll { $0.id == l.id } } label: { Image(systemName: "trash") }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Delete")
-            }.padding(8).contentShape(.rect).onTapGesture { f.open(l) } } } } }
-        }.padding(14)
+                Spacer(); if l.readLater { Button { if let i = f.links.firstIndex(where: { $0.id == l.id }) { f.links[i].read.toggle() } } label: { Image(systemName: l.read ? "checkmark.circle.fill" : "circle").symbolRenderingMode(.hierarchical).foregroundStyle(l.read ? Color.green : .secondary).imageScale(.large) }.buttonStyle(.plain).accessibilityLabel(l.read ? "Mark unread" : "Mark read") }
+                Button { f.links.removeAll { $0.id == l.id } } label: { Image(systemName: "trash").symbolRenderingMode(.hierarchical) }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Delete")
+            }.padding(.horizontal, 10).padding(.vertical, 8).glassCard(radius: GlassStyle.control, interactive: true).contentShape(.rect).onTapGesture { f.open(l) } }.padding(2) }.glassGroup(spacing: 6) } }
+        }.padding(16)
     }
 }

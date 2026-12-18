@@ -203,8 +203,19 @@ extension View { func onFileDrop(_ over: Binding<Bool>, _ done: @escaping ([URL]
 struct DropZone: View {
     let text: String, icon: String; let over: Bool
     var body: some View {
-        VStack(spacing: 6) { Image(systemName: icon).font(.title); Text(text).font(.callout).multilineTextAlignment(.center) }.foregroundStyle(over ? Color.accentColor : .secondary).padding(8)
-            .frame(maxWidth: .infinity, maxHeight: .infinity).background(RoundedRectangle(cornerRadius: 10).strokeBorder(style: .init(lineWidth: 1.5, dash: [6, 4])).foregroundStyle(over ? Color.accentColor : .secondary.opacity(0.5))).contentShape(.rect)
+        let shape = RoundedRectangle(cornerRadius: GlassStyle.card, style: .continuous)
+        VStack(spacing: 8) {
+            Image(systemName: icon).font(.system(size: 26, weight: .regular)).symbolRenderingMode(.hierarchical)
+                .symbolEffect(.bounce, value: over)
+            Text(text).font(.callout).multilineTextAlignment(.center)
+        }
+        .foregroundStyle(over ? Color.accentColor : .secondary).padding(10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .glassSurface(shape, tint: over ? .accentColor : nil, interactive: true)
+        .overlay(shape.strokeBorder(style: .init(lineWidth: 1.2, dash: [6, 4])).foregroundStyle(over ? Color.accentColor : .secondary.opacity(0.35)).padding(5))
+        .scaleEffect(over && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1.02 : 1)
+        .animation(Motion.spring, value: over)
+        .contentShape(shape)
     }
 }
 struct LocalSendPanel: View {
@@ -212,12 +223,16 @@ struct LocalSendPanel: View {
     @State private var over = false
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack { Text("LocalSend").font(.headline); Spacer(); Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction) }
+            PanelHeader(title: "LocalSend", symbol: "paperplane.fill", color: .teal) { CloseButton(action: close).keyboardShortcut(.cancelAction) }
             DropZone(text: f.files.isEmpty ? "Drop files here" : f.files.count == 1 ? f.files[0].lastPathComponent : "\(f.files.count) items", icon: "arrow.up.doc", over: over).frame(height: 90).onFileDrop($over) { f.files = $0 }.onTapGesture { f.files = pickFiles() }
-            HStack { Text("Devices").font(.subheadline.weight(.semibold)); Spacer(); Button("Add by Address…") { f.addManually() }.controlSize(.small) }
+            HStack { Text("Devices").font(.subheadline.weight(.semibold)); Spacer(); Button("Add by Address…", systemImage: "plus") { f.addManually() }.glassButtonStyle().controlSize(.small) }
             if f.shownPeers.isEmpty { EmptyState(f.peers.isEmpty ? "Looking for devices. Open LocalSend on the other device." : "Only devices without encryption were found.", "wifi") }
-            else { ScrollView { VStack { ForEach(f.shownPeers) { p in HStack { Image(systemName: p.device.deviceType == "mobile" ? "iphone" : "desktopcomputer"); VStack(alignment: .leading) { Text(p.device.alias); Text("\(p.host)\(p.isHTTPS ? "" : " · not encrypted")").font(.caption).foregroundStyle(.secondary) }; Spacer(); Button("Send") { f.send(f.files, to: p) }.disabled(f.files.isEmpty || f.isSending) } } } } }
-            if let p = f.progress { HStack { ProgressView(value: min(1, p)); if f.isSending { Button("Cancel") { f.cancelSending() }.controlSize(.small) } } }
+            else { ScrollView { VStack(spacing: 6) { ForEach(f.shownPeers) { p in HStack(spacing: 10) {
+                IconTile(p.device.deviceType == "mobile" ? "iphone" : "desktopcomputer", color: p.isHTTPS ? .teal : .orange, size: 28)
+                VStack(alignment: .leading) { Text(p.device.alias); Text("\(p.host)\(p.isHTTPS ? "" : " · not encrypted")").font(.caption).foregroundStyle(.secondary) }; Spacer()
+                Button("Send", systemImage: "paperplane.fill") { f.send(f.files, to: p) }.glassButtonStyle(prominent: true).disabled(f.files.isEmpty || f.isSending)
+            }.padding(.horizontal, 10).padding(.vertical, 7).glassCard(radius: GlassStyle.control) } }.glassGroup(spacing: 6) } }
+            if let p = f.progress { HStack { ProgressView(value: min(1, p)); if f.isSending { Button("Cancel") { f.cancelSending() }.glassButtonStyle().controlSize(.small) } } }
             if let s = f.status { Text(s).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
         }.padding(16)
     }
@@ -316,6 +331,6 @@ struct AirDropZone: View {
     @State private var over = false
     var body: some View {
         DropZone(text: "Drop to AirDrop", icon: "dot.radiowaves.left.and.right", over: over).onFileDrop($over) { AirDrop.send($0); sent() }.onTapGesture { let u = pickFiles(prompt: "AirDrop"); if !u.isEmpty { AirDrop.send(u); sent() } }
-            .overlay(alignment: .topTrailing) { if let close { Button(action: close) { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.secondary).padding(8).accessibilityLabel("Close") } }
+            .overlay(alignment: .topTrailing) { if let close { CloseButton(action: close).controlSize(.small).padding(8) } }
     }
 }

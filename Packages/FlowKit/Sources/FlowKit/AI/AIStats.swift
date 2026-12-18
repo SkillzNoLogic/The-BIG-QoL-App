@@ -155,7 +155,7 @@ struct AIStatsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
         SettingsGroup("Usage", footer: "Cost at Anthropic's API list prices\(f.summary.unpriced ? "; models marked “–” have no known price" : "").") {
-            Picker("Period", selection: $f.days) { Text("Today").tag(1); Text("7 Days").tag(7); Text("30 Days").tag(30) }.pickerStyle(.segmented).labelsHidden()
+            GlassTabs(items: [1, 7, 30], selection: $f.days, title: { $0 == 1 ? "Today" : "\($0) Days" }, fill: true).accessibilityLabel("Period")
             if f.summary.rows.isEmpty { Text(!f.isRunning ? "Turn on to count tokens." : f.loaded ? "No use in this period." : "Counting…").foregroundStyle(.secondary) }
             ForEach(f.summary.rows) { r in HStack { VStack(alignment: .leading) { Text(r.model); Text("\(r.tool) · \(UsageSummary.tokens(r.use.input + r.use.cacheWrite5m + r.use.cacheWrite1h)) in, \(UsageSummary.tokens(r.use.cacheRead)) cached, \(UsageSummary.tokens(r.use.output)) out").font(.caption).foregroundStyle(.secondary) }; Spacer(); if f.showCost { Text(r.cost.map { $0.formatted(.currency(code: "USD")) } ?? "–").monospacedDigit() } } }
             if f.showCost, f.summary.cost > 0 { Divider(); HStack { Text("Total").fontWeight(.semibold); Spacer(); Text(f.summary.cost.formatted(.currency(code: "USD"))).monospacedDigit() } }

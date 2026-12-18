@@ -211,32 +211,38 @@ import QoLCore
 struct NotesPanel: View {
     @ObservedObject var f: NotesFeature; let close: () -> Void
     @FocusState private var editing: Bool
+    @Namespace private var selectionSpace
     var body: some View {
         HStack(spacing: 0) {
             if f.showList { VStack(spacing: 0) {
-                HStack { TextField("Search", text: $f.query).textFieldStyle(.roundedBorder); Button { f.new(); editing = true } label: { Image(systemName: "square.and.pencil") }.accessibilityLabel("New note") }.padding(10)
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) { Image(systemName: "magnifyingglass").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary); TextField("Search", text: $f.query).textFieldStyle(.plain) }.glassField(height: 30)
+                    Button { f.new(); editing = true } label: { Image(systemName: "square.and.pencil").symbolRenderingMode(.hierarchical) }.glassButtonStyle().buttonBorderShape(.circle).help("New note").accessibilityLabel("New note")
+                }.glassGroup().padding(10)
                 if f.notes.isEmpty { EmptyState(f.query.isEmpty ? "No notes yet" : "Nothing found", "note.text") }
                 else {
                     ScrollView { LazyVStack(spacing: 2) { ForEach(f.notes) { n in
                         VStack(alignment: .leading, spacing: 1) { Text(n.title).lineLimit(1); Text(n.preview.isEmpty ? Dates.ago(n.modified) : n.preview).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).padding(.vertical, 5).background(f.current?.url == n.url ? Color.accentColor.opacity(0.25) : .clear, in: .rect(cornerRadius: 6)).contentShape(.rect)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 6).glassSelection(f.current?.url == n.url, in: selectionSpace).contentShape(.rect)
                             .onTapGesture { f.open(n) }.accessibilityAddTraits(.isButton)
                             .contextMenu { Button("Rename…") { f.rename(n) }; Button("Show in Finder") { LauncherSources.reveal(n.url.path) }; Button("Move to Trash") { f.trash(n) } }
-                    } }.padding(6) }
+                    } }.padding(8).animation(Motion.spring, value: f.current?.url) }
                 }
-                Divider()
-                HStack { Button("Sync with Apple Notes") { f.syncAppleNotes() }.disabled(f.syncing).controlSize(.small); if f.syncing { ProgressView().controlSize(.mini) } }.padding(8)
-            }.frame(width: 220)
-            Divider() }
+                HStack { Button("Sync with Apple Notes", systemImage: "arrow.triangle.2.circlepath") { f.syncAppleNotes() }.glassButtonStyle().disabled(f.syncing).controlSize(.small); if f.syncing { ProgressView().controlSize(.mini) } }.padding(10)
+            }.frame(width: 224)
+            .glassCard(radius: GlassStyle.card).padding([.vertical, .leading], 10)
+            .transition(.move(edge: .leading).combined(with: .opacity)) }
             VStack(spacing: 0) {
                 NoteTabBar(f: f)
                 HStack {
-                    Text(f.current?.title ?? "New note").font(.headline).lineLimit(1); Spacer()
-                    Toggle(isOn: $f.preview) { Image(systemName: f.preview ? "eye.fill" : "eye") }.toggleStyle(.button).buttonStyle(.plain).help("Markdown preview (⇧⌘P)").accessibilityLabel("Markdown preview").keyboardShortcut("p", modifiers: [.command, .shift])
-                    Menu { ForEach(NoteExport.Format.allCases) { x in Button("\(x.title) (.\(x.rawValue))…") { f.export(x) } } } label: { Image(systemName: "square.and.arrow.up") }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Export").accessibilityLabel("Export note").disabled(f.text.trimmed.isEmpty)
-                    Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction)
-                }.padding(10)
+                    Text(f.current?.title ?? "New note").font(.title3.weight(.semibold)).lineLimit(1); Spacer()
+                    HStack(spacing: 6) {
+                        Toggle(isOn: $f.preview) { Image(systemName: f.preview ? "eye.fill" : "eye").symbolRenderingMode(.hierarchical).frame(width: 16) }.toggleStyle(.button).glassButtonStyle().buttonBorderShape(.circle).help("Markdown preview (⇧⌘P)").accessibilityLabel("Markdown preview").keyboardShortcut("p", modifiers: [.command, .shift])
+                        Menu { ForEach(NoteExport.Format.allCases) { x in Button("\(x.title) (.\(x.rawValue))…") { f.export(x) } } } label: { Image(systemName: "square.and.arrow.up").symbolRenderingMode(.hierarchical) }
+                            .menuStyle(.button).glassButtonStyle().buttonBorderShape(.circle).menuIndicator(.hidden).fixedSize().help("Export").accessibilityLabel("Export note").disabled(f.text.trimmed.isEmpty)
+                        CloseButton(action: close).keyboardShortcut(.cancelAction)
+                    }.glassGroup(spacing: 6)
+                }.padding(.horizontal, 16).padding(.vertical, 10)
                 if f.preview {
                     ScrollView { MessageText(text: f.text.isEmpty ? "*Nothing to preview*" : f.text).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.bottom, 10) }
                 } else {
@@ -248,7 +254,7 @@ struct NotesPanel: View {
         .background {
             // Keyboard-only buttons: new tab, close tab, next and previous tab.
             Group {
-                Button("New Tab") { f.new(); f.preview = false; editing = true }.keyboardShortcut("t")
+                Button("New Tab", systemImage: "plus") { f.new(); f.preview = false; editing = true }.keyboardShortcut("t")
                 Button("Close Tab") { if let n = f.current?.url.lastPathComponent { f.close(tab: n) } else { f.new() } }.keyboardShortcut("w")
                 Button("Next Tab") { f.cycleTab(1) }.keyboardShortcut(.tab, modifiers: .control)
                 Button("Previous Tab") { f.cycleTab(-1) }.keyboardShortcut(.tab, modifiers: [.control, .shift])
@@ -262,22 +268,28 @@ struct NoteTabBar: View {
     var body: some View {
         let open = f.current?.url.lastPathComponent
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 2) {
+            HStack(spacing: 6) {
                 ForEach(f.tabs.files, id: \.self) { name in tab(name.replacingOccurrences(of: "\\.(md|markdown|txt)$", with: "", options: .regularExpression), selected: name == open, select: { f.select(tab: name) }, close: { f.close(tab: name) }) }
                 // The note being written before its first save, or one whose tab was closed elsewhere.
                 if open == nil || !f.tabs.files.contains(open!) { tab(f.current?.title ?? "New note", selected: true, select: {}, close: nil) }
-                Button { f.new() } label: { Image(systemName: "plus") }.buttonStyle(.plain).padding(.horizontal, 6).help("New tab (⌘T)").accessibilityLabel("New tab")
-            }.padding(.horizontal, 8).padding(.top, 8)
+                Button { f.new() } label: { Image(systemName: "plus").font(.caption.weight(.semibold)).frame(width: 12, height: 12) }.glassButtonStyle().buttonBorderShape(.circle).controlSize(.small).help("New tab (⌘T)").accessibilityLabel("New tab")
+            }
+            .glassGroup(spacing: 6)
+            .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 2)
+            .animation(Motion.spring, value: f.tabs.files)
+            .animation(Motion.spring, value: open)
         }
     }
     private func tab(_ title: String, selected: Bool, select: @escaping () -> Void, close: (() -> Void)?) -> some View {
-        HStack(spacing: 4) {
+        let label = HStack(spacing: 6) {
             Text(title).lineLimit(1).frame(maxWidth: 130)
-            if let close { Button(action: close) { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)) }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Close tab \(title)") }
+            if let close { Button(action: close) { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).opacity(0.7) }.buttonStyle(.plain).accessibilityLabel("Close tab \(title)") }
         }
-        .font(.caption).padding(.horizontal, 8).padding(.vertical, 4)
-        .background(selected ? Color.accentColor.opacity(0.25) : Color.secondary.opacity(0.1), in: .rect(cornerRadius: 6))
-        .contentShape(.rect).onTapGesture(perform: select).accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .font(.caption.weight(selected ? .semibold : .regular)).padding(.horizontal, 12).padding(.vertical, 5)
+        return Group {
+            if selected { label.glassSelection(true, radius: 13) } else { label.foregroundStyle(.secondary).glassSurface(Capsule(), interactive: true) }
+        }
+        .contentShape(Capsule()).onTapGesture(perform: select).accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 }
 struct NotesWidget: View {
@@ -373,10 +385,13 @@ struct VaultSearch: View {
     @FocusState private var focus: Bool
     var body: some View {
         VStack(spacing: 0) {
-            TextField("Search vault", text: $f.query).textFieldStyle(.plain).font(.title3).padding(14).focused($focus).onChange(of: f.query) { f.search() }.onSubmit { if let r = f.results.first { f.open(r.url) } }
-            Divider()
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").font(.title3.weight(.medium)).symbolRenderingMode(.hierarchical).foregroundStyle(.secondary)
+                TextField("Search vault", text: $f.query).textFieldStyle(.plain).font(.title2).focused($focus).onChange(of: f.query) { f.search() }.onSubmit { if let r = f.results.first { f.open(r.url) } }
+            }.padding(.horizontal, 20).frame(height: 54)
+            Divider().opacity(0.6).padding(.horizontal, 14)
             if f.results.isEmpty { EmptyState(f.vault.isEmpty ? "Choose your vault in settings first" : f.query.isEmpty ? "Type to search titles and text" : "Nothing found", "diamond") }
-            else { List(f.results) { r in Button { f.open(r.url) } label: { VStack(alignment: .leading) { Text(r.title); Text(r.preview).font(.caption).foregroundStyle(.secondary).lineLimit(1) } }.buttonStyle(.plain) }.scrollContentBackground(.hidden) }
+            else { List(f.results) { r in Button { f.open(r.url) } label: { HStack(spacing: 10) { IconTile("doc.text.fill", color: .purple, size: 26); VStack(alignment: .leading) { Text(r.title); Text(r.preview).font(.caption).foregroundStyle(.secondary).lineLimit(1) } } }.buttonStyle(.plain) }.scrollContentBackground(.hidden) }
         }.onAppear { focus = true }
     }
 }

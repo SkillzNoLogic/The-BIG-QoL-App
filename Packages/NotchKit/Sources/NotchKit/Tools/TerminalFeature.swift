@@ -119,7 +119,7 @@ private struct TerminalSettings: View {
         VStack(alignment: .leading, spacing: 18) {
             SettingsGroup("Session", footer: "Changes here apply to the next session; the arrow button on the tab starts one.") {
                 SettingsRow("Load my .zshrc", detail: "Adds your aliases. Prompt themes are replaced by a plain prompt.") { Toggle("", isOn: $f.loadRC).toggleStyle(.switch) }
-                SettingsRow("Start in", detail: f.folder) { Button("Choose…") { let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; NSApp.activate(); if p.runModal() == .OK, let u = p.url { f.folder = u.path } } }
+                SettingsRow("Start in", detail: f.folder) { Button("Choose…") { let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; NSApp.activate(); if p.runModal() == .OK, let u = p.url { f.folder = u.path } }.glassButtonStyle() }
                 ChoiceRow("Prompt shows", PromptPath.allCases, selection: $f.prompt) { $0.title }
             }
             SettingsGroup("Appearance") {

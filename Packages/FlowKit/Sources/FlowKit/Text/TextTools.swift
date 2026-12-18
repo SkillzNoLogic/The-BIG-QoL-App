@@ -180,28 +180,29 @@ enum TextTool: String, CaseIterable, Identifiable, Codable {
 }
 struct TextToolsPanel: View {
     @ObservedObject var f: TextToolsFeature; let close: () -> Void
+    @Namespace private var toolSpace
     var body: some View {
         let result = Result { try f.tool.run(f.input, options: f.options) }
         HStack(spacing: 0) {
-            ScrollView { VStack(spacing: 1) { ForEach(f.visibleTools) { t in
-                Button { f.tool = t } label: { Text(t.rawValue).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).padding(.vertical, 4).foregroundStyle(t == f.tool ? .white : .primary).background(t == f.tool ? Color.accentColor : .clear, in: .rect(cornerRadius: 6)).contentShape(.rect) }
+            ScrollView { VStack(spacing: 2) { ForEach(f.visibleTools) { t in
+                Button { Motion.animate { f.tool = t } } label: { Text(t.rawValue).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 5).glassSelection(t == f.tool, radius: 9, in: toolSpace).contentShape(.rect) }
                     .buttonStyle(.plain).accessibilityAddTraits(t == f.tool ? .isSelected : [])
-            } }.padding(8) }.frame(width: 190)
-            Divider()
+            } }.padding(10) }.frame(width: 200)
+            .glassCard(radius: GlassStyle.card).padding([.vertical, .leading], 10)
             VStack(alignment: .leading, spacing: 8) {
                 HStack { Text(f.tool == .lorem ? "Number of paragraphs" : "Input").font(.headline); Spacer()
-                    Button("Paste") { f.input = NSPasteboard.general.string(forType: .string) ?? "" }
-                    Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction) }
+                    Button("Paste", systemImage: "doc.on.clipboard") { f.input = NSPasteboard.general.string(forType: .string) ?? "" }.glassButtonStyle()
+                    CloseButton(action: close).keyboardShortcut(.cancelAction) }
                 editor($f.input)
-                HStack { Text("Result").font(.headline); Spacer(); if case .success(let s) = result { Button("Use as Input") { f.input = s }; Button("Copy") { LauncherSources.copy(s) } } }
+                HStack { Text("Result").font(.headline); Spacer(); if case .success(let s) = result { HStack { Button("Use as Input", systemImage: "arrow.uturn.up") { f.input = s }.glassButtonStyle(); Button("Copy", systemImage: "doc.on.doc") { LauncherSources.copy(s) }.glassButtonStyle(prominent: true) }.glassGroup() } }
                 switch result {
-                case .success(let s): ScrollView { Text(s).font(.system(size: f.fontSize, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(8) }.frame(maxHeight: .infinity).background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
+                case .success(let s): ScrollView { Text(s).font(.system(size: f.fontSize, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(8) }.frame(maxHeight: .infinity).glassWell()
                 case .failure(let e): Group { if f.input.isEmpty { Color.clear } else { ErrorLine(e.localizedDescription) } }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
-            }.padding(14)
+            }.padding(16)
         }
     }
-    private func editor(_ t: Binding<String>) -> some View { TextEditor(text: t).font(.system(size: f.fontSize, design: .monospaced)).scrollContentBackground(.hidden).padding(6).background(.background.opacity(0.6), in: .rect(cornerRadius: 8)).frame(maxHeight: .infinity) }
+    private func editor(_ t: Binding<String>) -> some View { TextEditor(text: t).font(.system(size: f.fontSize, design: .monospaced)).scrollContentBackground(.hidden).padding(6).glassWell().frame(maxHeight: .infinity) }
 }
 
 struct TextToolsSettings: View {

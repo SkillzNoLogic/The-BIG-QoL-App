@@ -65,6 +65,8 @@ struct HomeGrid: View {
                 }
             }
             .frame(width: width, height: height, alignment: .topLeading)
+            // Tiles are separate glass that melts together only while one is dragged over another.
+            .notchGlassGroup(spacing: NotchLayout.gap / 2)
             .animation(Motion.content, value: tiles.map(\.id))
         }
         .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
@@ -76,15 +78,15 @@ struct HomeGrid: View {
             .allowsHitTesting(!display.editing).opacity(display.editing ? 0.55 : 1)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(12)
-            .notchCard(16)
             .clipShape(.rect(cornerRadius: 16, style: .continuous))
+            .notchCard(16)
             .overlay { if display.editing { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.28), style: StrokeStyle(lineWidth: 1, dash: [4, 3])) } }
             .overlay(alignment: .topTrailing) {
                 if display.editing {
                     Button {
                         withAnimation(Motion.content) { if inFolder { feature.unstack(w.id) } else { display.editHome { _ = $0.hidden.insert(w.id) } } }
                     } label: {
-                        Image(systemName: inFolder ? "arrow.up.forward" : "minus").font(.system(size: 10, weight: .black)).foregroundStyle(.black).frame(width: 18, height: 18).background(.white, in: .circle)
+                        Image(systemName: inFolder ? "arrow.up.forward" : "minus").font(.system(size: 10, weight: .black)).foregroundStyle(.black).frame(width: 18, height: 18).notchGlass(Circle(), tint: .white.opacity(0.9), interactive: true)
                     }.buttonStyle(PressStyle()).padding(6).accessibilityLabel(inFolder ? "Take \(w.title) out of the folder" : "Hide \(w.title)")
                 }
             }
@@ -137,7 +139,7 @@ struct FolderTile: View {
             VStack(spacing: 8) {
                 LazyVGrid(columns: [GridItem(.fixed(26), spacing: 6), GridItem(.fixed(26), spacing: 6)], spacing: 6) {
                     ForEach(Array(icons.prefix(4).enumerated()), id: \.offset) { _, i in
-                        Image(systemName: i).font(.system(size: 12, weight: .semibold)).frame(width: 26, height: 26).background(.white.opacity(0.12), in: .rect(cornerRadius: 7, style: .continuous))
+                        Image(systemName: i).font(.system(size: 12, weight: .semibold)).frame(width: 26, height: 26).notchCard(7)
                     }
                 }.frame(width: 58)
                 Text(title).font(.system(size: 11.5, weight: .semibold)).lineLimit(1)

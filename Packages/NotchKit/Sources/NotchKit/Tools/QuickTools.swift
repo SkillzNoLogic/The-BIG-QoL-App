@@ -68,7 +68,7 @@ private struct NoteSettings: View {
                 ChoiceRow("Clicking the Home widget", NoteClick.allCases, selection: $f.tileClick) { $0.title }
             }
             SettingsGroup("Files", footer: "Each note is a plain text file you can open in any editor.") {
-                SettingsRow("Files") { Button("Show in Finder") { f.save(); NSWorkspace.shared.open(f.folder) } }
+                SettingsRow("Files") { Button("Show in Finder") { f.save(); NSWorkspace.shared.open(f.folder) }.glassButtonStyle() }
             }
         }
     }
@@ -182,7 +182,7 @@ private struct LaunchSettings: View {
                     Button { f.remove(i.id) } label: { Image(systemName: "minus.circle") }.accessibilityLabel("Remove \(i.title)")
                 }.buttonStyle(.borderless)
             }
-            HStack { Button("Add apps or files…") { f.pick() }; TextField("Add a web address and press Return", text: $link).textFieldStyle(.roundedBorder).onSubmit { if let i = LaunchItem.link(link) { f.items.append(i); link = "" } else { NSSound.beep() } } }
+            HStack { Button("Add apps or files…") { f.pick() }.glassButtonStyle(); TextField("Add a web address and press Return", text: $link).textFieldStyle(.roundedBorder).onSubmit { if let i = LaunchItem.link(link) { f.items.append(i); link = "" } else { NSSound.beep() } } }
         }
         if !f.folders.isEmpty {
             SettingsGroup("Folders") {
@@ -250,7 +250,7 @@ struct LaunchTile: View {
         return Button { withAnimation(Motion.content) { open = folder.id } } label: {
             LazyVGrid(columns: [GridItem(.fixed((f.iconSize.side - 8) / 2), spacing: 2), GridItem(.fixed((f.iconSize.side - 8) / 2), spacing: 2)], spacing: 2) {
                 ForEach(m.prefix(4)) { LaunchIcon(item: $0, size: (f.iconSize.side - 8) / 2) }
-            }.frame(width: f.iconSize.side, height: f.iconSize.side).background(.white.opacity(0.14), in: .rect(cornerRadius: 9, style: .continuous))
+            }.frame(width: f.iconSize.side, height: f.iconSize.side).notchCard(9)
         }.buttonStyle(PressStyle()).help(folder.title).accessibilityLabel("Folder \(folder.title), \(m.count) items")
     }
 }
@@ -377,7 +377,7 @@ private struct TogglesSettings: View {
             }
             Menu("Add command") { ForEach(reg.commands.filter { c in !c.isDestructive && !f.extra.contains(c.id) }) { c in Button(c.title) { f.extra.append(c.id) } } }.fixedSize()
         }
-        if !f.original.isEmpty { Button("Put Finder settings back") { f.revert(); DispatchQueue.main.asyncAfter(deadline: .now() + 2) { f.refresh() } } }
+        if !f.original.isEmpty { Button("Put Finder settings back") { f.revert(); DispatchQueue.main.asyncAfter(deadline: .now() + 2) { f.refresh() } }.glassButtonStyle() }
     }
 }
 struct TogglesTile: View {
@@ -395,7 +395,7 @@ struct TogglesTile: View {
     private func cell(_ icon: String, _ title: String, _ on: Bool, _ a: @escaping () -> Void) -> some View {
         Button(action: a) {
             VStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(on ? .black : .white).frame(width: 30, height: 30).background(on ? f.onColor.color(.white) : .white.opacity(0.13), in: .circle)
+                Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(on ? .black : .white).frame(width: 30, height: 30).notchGlass(Circle(), tint: on ? f.onColor.color(.white).opacity(0.95) : nil, interactive: true)
                 if f.labels { Text(title).font(.system(size: 9.5, weight: .medium)).foregroundStyle(Ink.secondary).lineLimit(1).minimumScaleFactor(0.8) }
             }.frame(maxWidth: .infinity).contentShape(.rect)
         }.buttonStyle(PressStyle()).help(title).accessibilityLabel(title)

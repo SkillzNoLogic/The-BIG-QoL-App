@@ -146,14 +146,14 @@ struct SnippetSettings: View {
                         HStack {
                             Toggle("Enabled", isOn: $s.enabled).labelsHidden()
                             TextField("Name", text: $s.name); TextField("Trigger", text: $s.trigger).font(.body.monospaced()).frame(width: 110)
-                            Button(editing == s.id ? "Done" : "Edit") { editing = editing == s.id ? nil : s.id }
-                            Button { let id = s.id; f.snippets.removeAll { $0.id == id } } label: { Image(systemName: "trash") }.buttonStyle(.plain).accessibilityLabel("Delete \(s.name)")
+                            Button(editing == s.id ? "Done" : "Edit") { Motion.animate { editing = editing == s.id ? nil : s.id } }
+                            Button { let id = s.id; f.snippets.removeAll { $0.id == id } } label: { Image(systemName: "trash").symbolRenderingMode(.hierarchical).foregroundStyle(.red) }.buttonStyle(.plain).accessibilityLabel("Delete \(s.name)")
                         }.textFieldStyle(.roundedBorder)
                         if let p = f.problem(s) { ErrorLine(p) }
-                        if editing == s.id { TextEditor(text: $s.text).font(.body.monospaced()).frame(height: 110).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator)) }
+                        if editing == s.id { TextEditor(text: $s.text).font(.body.monospaced()).scrollContentBackground(.hidden).padding(6).frame(height: 110).glassWell(radius: GlassStyle.control).transition(.opacity) }
                     }
                 }
-                Button("Add Snippet") { let s = Snippet(name: "New snippet", trigger: ";new\(f.snippets.count)", text: ""); f.snippets.append(s); editing = s.id }
+                Button("Add Snippet", systemImage: "plus") { let s = Snippet(name: "New snippet", trigger: ";new\(f.snippets.count)", text: ""); f.snippets.append(s); editing = s.id }
             }
             SettingsGroup("Behaviour") {
                 Toggle("Only at the start of a word", isOn: $f.wordBoundary)

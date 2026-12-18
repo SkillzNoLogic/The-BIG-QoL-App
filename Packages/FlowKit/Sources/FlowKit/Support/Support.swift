@@ -147,13 +147,161 @@ enum Dates {
     }
 }
 
+/// The look of every FlowKit window: a Liquid Glass panel (frosted material before macOS 26) that springs in when it opens.
 struct PanelChrome<C: View>: View {
     @ViewBuilder let content: C
     var body: some View {
+        // GlassPanel's glass without its SwiftUI shadow: the window is exactly the panel's size, so the window server draws the shadow.
         content.frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(.regularMaterial)
-            .clipShape(.rect(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.separator))
+            .clipShape(.rect(cornerRadius: GlassStyle.panel, style: .continuous))
+            .glassCard(radius: GlassStyle.panel)
+            .springIn()
+    }
+}
+
+// MARK: Glass building blocks shared by FlowKit's windows
+
+enum Motion {
+    /// The spring every FlowKit transition uses, or none when Reduce Motion is on.
+    @MainActor static var spring: Animation? { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82) }
+    /// Changes `body` with the FlowKit spring.
+    @MainActor static func animate(_ body: () -> Void) { withAnimation(spring, body) }
+}
+
+extension View {
+    /// Scales up softly from 97 % when shown; fades only when Reduce Motion is on.
+    func springIn(trigger: Int = 0) -> some View { modifier(SpringIn(trigger: trigger)) }
+    /// The selection highlight of a list row: tinted glass on macOS 26, an accent fill before. Text on it is white.
+    func glassSelection(_ on: Bool, tint: Color = .accentColor, radius: CGFloat = GlassStyle.control, in ns: Namespace.ID? = nil) -> some View {
+        modifier(GlassSelection(on: on, tint: tint, radius: radius, ns: ns))
+    }
+    /// A search or input field set in a glass capsule-like control.
+    func glassField(radius: CGFloat = GlassStyle.control, height: CGFloat? = nil) -> some View {
+        padding(.horizontal, 12).frame(minHeight: height ?? 34).glassCard(radius: radius)
+    }
+    /// A quiet inset well for text and previews inside a glass window.
+    func glassWell(radius: CGFloat = GlassStyle.control) -> some View {
+        background(.quaternary.opacity(0.45), in: .rect(cornerRadius: radius, style: .continuous))
+    }
+}
+
+private struct SpringIn: ViewModifier {
+    let trigger: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown = false
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(shown || reduceMotion ? 1 : 0.97)
+            .opacity(shown ? 1 : 0)
+            .onAppear { pop() }
+            .onChange(of: trigger) { shown = false; DispatchQueue.main.async { pop() } }
+    }
+    private func pop() {
+        // Offscreen pictures and tests show the finished state.
+        guard !Settings.isTesting else { shown = true; return }
+        withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.34, dampingFraction: 0.78)) { shown = true }
+    }
+}
+
+private struct GlassSelection: ViewModifier {
+    let on: Bool, tint: Color, radius: CGFloat, ns: Namespace.ID?
+    func body(content: Content) -> some View {
+        content
+            .foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+            .background { if on { highlight } }
+    }
+    @ViewBuilder private var highlight: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let base = Group {
+            if #available(macOS 26, *) { Color.clear.glassSurface(shape, tint: tint) }
+            else { shape.fill(tint.gradient) }
+        }
+        if let ns { base.matchedGeometryEffect(id: "selection", in: ns) } else { base }
+    }
+}
+
+/// A row of capsule tabs on glass; the chosen tab is a tinted glass pill that slides between tabs.
+struct GlassTabs<T: Hashable>: View {
+    let items: [T]
+    @Binding var selection: T
+    let title: (T) -> String
+    var icon: ((T) -> String)? = nil
+    var tint: Color = .accentColor
+    /// Share the full width equally instead of hugging the titles.
+    var fill = false
+    @Namespace private var ns
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(items, id: \.self) { t in
+                let on = t == selection
+                Button { Motion.animate { selection = t } } label: {
+                    Group {
+                        if let icon { Label(title(t), systemImage: icon(t)).symbolRenderingMode(.hierarchical) } else { Text(title(t)) }
+                    }
+                    .font(.callout.weight(on ? .semibold : .regular)).lineLimit(1).minimumScaleFactor(0.75)
+                    .padding(.horizontal, fill ? 6 : 12).padding(.vertical, 6).frame(maxWidth: fill ? .infinity : nil)
+                    .foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
+                    .background { if on { pill.matchedGeometryEffect(id: "tab", in: ns) } }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? [.isSelected] : [])
+            }
+        }
+        .padding(3)
+        .glassSurface(Capsule())
+    }
+    @ViewBuilder private var pill: some View {
+        if #available(macOS 26, *) { Color.clear.glassSurface(Capsule(), tint: tint) } else { Capsule().fill(tint.gradient) }
+    }
+}
+
+/// A key cap and what it does, for the hint strips at the foot of FlowKit windows.
+struct KeyHint: View {
+    let key: String, label: String
+    init(_ key: String, _ label: String) { self.key = key; self.label = label }
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(label).lineLimit(1)
+            Text(key).font(.caption2.weight(.semibold)).monospaced().padding(.horizontal, 6).padding(.vertical, 2)
+                .glassSurface(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A window title with its icon tile and room for buttons on the right.
+struct PanelHeader<Trailing: View>: View {
+    let title: String, symbol: String, color: Color
+    var subtitle: String? = nil
+    @ViewBuilder var trailing: Trailing
+    var body: some View {
+        HStack(spacing: 10) {
+            IconTile(symbol, color: color, size: 26)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title).font(.headline)
+                if let subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 6) { trailing }.glassGroup(spacing: 6)
+        }
+    }
+}
+extension PanelHeader where Trailing == EmptyView {
+    init(title: String, symbol: String, color: Color, subtitle: String? = nil) { self.init(title: title, symbol: symbol, color: color, subtitle: subtitle) { EmptyView() } }
+}
+
+/// The red minus used to remove an entry from a list.
+struct RemoveIcon: View {
+    var body: some View { Image(systemName: "minus.circle.fill").symbolRenderingMode(.hierarchical).foregroundStyle(.red).imageScale(.large) }
+}
+
+/// The round close button of a FlowKit window.
+struct CloseButton: View {
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).frame(width: 14, height: 14) }
+            .glassButtonStyle().buttonBorderShape(.circle).help("Close").accessibilityLabel("Close")
     }
 }
 
@@ -205,14 +353,17 @@ struct EmptyState: View {
     let text: String, icon: String
     init(_ text: String, _ icon: String) { self.text = text; self.icon = icon }
     var body: some View {
-        VStack(spacing: 6) { Image(systemName: icon).font(.title2); Text(text).font(.callout).multilineTextAlignment(.center) }
-            .foregroundStyle(.secondary).padding().frame(maxWidth: .infinity, maxHeight: .infinity)
+        VStack(spacing: 10) {
+            Image(systemName: icon).font(.system(size: 30, weight: .regular)).symbolRenderingMode(.hierarchical).foregroundStyle(.secondary)
+            Text(text).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .padding().frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 struct ErrorLine: View {
     let text: String
     init(_ t: String) { text = t }
-    var body: some View { Label(text, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).lineLimit(3).textSelection(.enabled) }
+    var body: some View { Label(text, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor).font(.caption).foregroundStyle(.orange).lineLimit(3).textSelection(.enabled) }
 }
 
 extension View {

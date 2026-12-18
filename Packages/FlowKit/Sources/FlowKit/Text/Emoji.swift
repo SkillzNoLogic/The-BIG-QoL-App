@@ -172,8 +172,10 @@ struct EmojiPanel: View {
     var body: some View {
         let found = q.isEmpty ? [] : EmojiData.shared.search(q)
         VStack(spacing: 0) {
-            HStack { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField("Search emoji", text: $q).textFieldStyle(.plain).font(.title3).focused($focused).onSubmit { if let e = found.first { f.use(e) } }; TonePicker(f: f).labelsHidden().frame(width: 60) }.padding(12)
-            Divider()
+            HStack(spacing: 8) {
+                HStack { Image(systemName: "magnifyingglass").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary); TextField("Search emoji", text: $q).textFieldStyle(.plain).font(.title3).focused($focused).onSubmit { if let e = found.first { f.use(e) } } }.glassField(height: 36)
+                TonePicker(f: f).labelsHidden().frame(width: 60)
+            }.padding(12)
             ScrollView {
                 if q.isEmpty {
                     let byID = Dictionary(EmojiData.shared.all.map { ($0.symbol, $0) }, uniquingKeysWith: { a, _ in a })
@@ -182,16 +184,18 @@ struct EmojiPanel: View {
                     ForEach(EmojiData.groups, id: \.self) { g in section(g, EmojiData.shared.all.filter { $0.group == g }) }
                 } else if found.isEmpty { EmptyState("No emoji named “\(q)”", "face.dashed") } else { grid(found).padding(10) }
             }
-            Divider()
-            Text(hover?.name.capitalized ?? "Press ↩ to insert the first result").font(.caption).foregroundStyle(.secondary).frame(height: 26)
+            Text(hover?.name.capitalized ?? "Press ↩ to insert the first result").font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: .infinity).frame(height: 30)
+                .background(alignment: .top) { Divider().opacity(0.6).padding(.horizontal, 14) }
         }.onAppear { focused = true }
     }
-    private func section(_ t: String, _ e: [EmojiEntry]) -> some View { VStack(alignment: .leading, spacing: 4) { Text(t).font(.caption.weight(.semibold)).foregroundStyle(.secondary); grid(e) }.padding(.horizontal, 10).padding(.top, 8) }
+    private func section(_ t: String, _ e: [EmojiEntry]) -> some View { VStack(alignment: .leading, spacing: 6) { Text(t).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.leading, 4); grid(e) }.padding(.horizontal, 12).padding(.top, 8) }
     private func grid(_ e: [EmojiEntry]) -> some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: f.columns.clamped(to: 5...16)), spacing: 2) {
             ForEach(e) { x in
-                Button { f.use(x) } label: { Text(x.tones ? EmojiData.apply(tone: f.tone, to: x.symbol) : x.symbol).font(.system(size: f.size)).frame(width: f.size + 12, height: f.size + 10).background(hover == x ? Color.accentColor.opacity(0.25) : .clear, in: .rect(cornerRadius: 6)) }
-                    .buttonStyle(.plain).onHover { if $0 { hover = x } }.accessibilityLabel(x.name)
+                Button { f.use(x) } label: { Text(x.tones ? EmojiData.apply(tone: f.tone, to: x.symbol) : x.symbol).font(.system(size: f.size)).frame(width: f.size + 12, height: f.size + 10)
+                    .background { if hover == x { RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor.opacity(0.22)) } }
+                    .scaleEffect(hover == x && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1.12 : 1) }
+                    .buttonStyle(.plain).onHover { if $0 { Motion.animate { hover = x } } }.accessibilityLabel(x.name)
             }
         }
     }

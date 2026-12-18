@@ -223,14 +223,22 @@ struct HoldKey: Equatable {
     override var settingsView: AnyView? { AnyView(VoiceSettings(f: self)) }
 }
 struct Waveform: View { let levels: [Float]
-    var body: some View { HStack(spacing: 3) { ForEach(Array(levels.enumerated()), id: \.offset) { _, l in Capsule().fill(Color.accentColor).frame(width: 4, height: 4 + CGFloat(l) * 30) } }.frame(height: 36).animation(.linear(duration: 0.08), value: levels).accessibilityHidden(true) } }
+    var body: some View { HStack(spacing: 3) { ForEach(Array(levels.enumerated()), id: \.offset) { _, l in Capsule().fill(Color.accentColor.gradient).frame(width: 4, height: 4 + CGFloat(l) * 30) } }.frame(height: 36).animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .linear(duration: 0.08), value: levels).accessibilityHidden(true) } }
 struct DictationPanel: View {
     @ObservedObject var f: VoiceFeature
     var body: some View {
         VStack(spacing: 6) {
-            HStack { Image(systemName: "mic.fill").foregroundStyle(f.phase == .listening ? .red : .secondary); if f.phase == .listening { Waveform(levels: f.levels) } else { Text(f.status).font(.callout); ProgressView().controlSize(.small) }; Spacer(); Button { f.end() } label: { Image(systemName: "checkmark.circle.fill") }.accessibilityLabel("Finish"); Button { f.cancel() } label: { Image(systemName: "xmark.circle.fill") }.accessibilityLabel("Cancel") }.buttonStyle(.plain).font(.title3)
+            HStack(spacing: 10) {
+                IconTile("mic.fill", color: f.phase == .listening ? .red : .gray, size: 30).symbolEffect(.pulse, isActive: f.phase == .listening)
+                if f.phase == .listening { Waveform(levels: f.levels) } else { Text(f.status).font(.callout); ProgressView().controlSize(.small) }
+                Spacer()
+                HStack(spacing: 6) {
+                    Button { f.cancel() } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).frame(width: 14, height: 14) }.glassButtonStyle().buttonBorderShape(.circle).help("Cancel").accessibilityLabel("Cancel")
+                    Button { f.end() } label: { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).frame(width: 14, height: 14) }.glassButtonStyle(prominent: true).buttonBorderShape(.circle).help("Finish").accessibilityLabel("Finish")
+                }.glassGroup(spacing: 6)
+            }
             if f.showText { Text(f.transcript.all.isEmpty ? (f.phase == .listening ? "Speak now" : " ") : String(f.transcript.all.suffix(140))).font(.callout).foregroundStyle(f.transcript.all.isEmpty ? .secondary : .primary).lineLimit(2, reservesSpace: true).truncationMode(.head).frame(maxWidth: .infinity, alignment: .leading) }
-        }.padding(14)
+        }.padding(.horizontal, 16).padding(.vertical, 12)
     }
 }
 struct TranscribePanel: View {
@@ -238,12 +246,12 @@ struct TranscribePanel: View {
     @State private var over = false
     var body: some View {
         VStack(spacing: 10) {
-            HStack { Text("Transcribe").font(.headline); Spacer(); Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction) }
+            PanelHeader(title: "Transcribe", symbol: "waveform", color: .orange) { CloseButton(action: close).keyboardShortcut(.cancelAction) }
             DropZone(text: "Drop an audio or video file, or click to choose", icon: "waveform", over: over).frame(height: 90).onFileDrop($over) { if let u = $0.first { f.transcribe(u) } }.onTapGesture { if let u = pickFiles(multiple: false).first { f.transcribe(u) } }
-            if f.fileBusy || !f.status.isEmpty { HStack { if f.fileBusy { ProgressView().controlSize(.small) }; Text(f.status).font(.caption).foregroundStyle(.secondary).lineLimit(2); Spacer(); if f.fileBusy { Button("Stop") { f.stopFile() }.controlSize(.small) } } }
-            ScrollView { Text(f.fileResult ?? "").textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-            HStack { Spacer(); Button("Copy") { LauncherSources.copy(f.fileResult ?? "") } }.disabled(f.fileResult?.isEmpty != false)
-        }.padding(14)
+            if f.fileBusy || !f.status.isEmpty { HStack { if f.fileBusy { ProgressView().controlSize(.small) }; Text(f.status).font(.caption).foregroundStyle(.secondary).lineLimit(2); Spacer(); if f.fileBusy { Button("Stop", systemImage: "stop.fill") { f.stopFile() }.glassButtonStyle().controlSize(.small) } } }
+            ScrollView { Text(f.fileResult ?? "").textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10) }.glassWell()
+            HStack { Spacer(); Button("Copy", systemImage: "doc.on.doc") { LauncherSources.copy(f.fileResult ?? "") }.glassButtonStyle(prominent: true) }.disabled(f.fileResult?.isEmpty != false)
+        }.padding(16)
     }
 }
 struct VoiceSettings: View {
@@ -263,7 +271,7 @@ struct VoiceSettings: View {
                 Toggle("Show the words as they are recognised", isOn: $f.showText)
                 Toggle("Play a sound when listening starts and ends", isOn: $f.sounds)
             }
-            SettingsGroup("Clean up with AI", footer: "Sends the dictated text to the provider chosen in AI Chat.") { Toggle("Remove filler words and fix punctuation", isOn: $f.clean); if f.clean { TextEditor(text: $f.cleanPrompt).font(.callout).frame(height: 60).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator)) } }
+            SettingsGroup("Clean up with AI", footer: "Sends the dictated text to the provider chosen in AI Chat.") { Toggle("Remove filler words and fix punctuation", isOn: $f.clean); if f.clean { TextEditor(text: $f.cleanPrompt).font(.callout).scrollContentBackground(.hidden).padding(6).frame(height: 60).glassWell() } }
             if f.clean { AIRequestSettings(temperature: $f.temperature, maxTokens: $f.maxTokens, provider: AISettings.shared.provider) }
             SettingsGroup("Files") { Toggle("Copy each file's transcript", isOn: $f.copyFile); Button("Transcribe a File…") { f.showFile() }.disabled(!f.isRunning) }
         }.task { if #available(macOS 26, *) { locales = await SpeechTranscriber.supportedLocales } else { locales = SFSpeechRecognizer.supportedLocales().map { $0 } }; locales.sort { (Locale.current.localizedString(forIdentifier: $0.identifier) ?? "") < (Locale.current.localizedString(forIdentifier: $1.identifier) ?? "") } }

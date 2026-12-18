@@ -12,7 +12,9 @@ struct MediaJob: Identifiable {
     var isActive: Bool { switch status { case .queued, .running: true; default: false } }
 }
 
-enum MediaTab: String, CaseIterable, Codable { case video = "Video", images = "Images", watermark = "Watermark", shrink = "Shrink", archive = "Zip", text = "Text" }
+enum MediaTab: String, CaseIterable, Codable { case video = "Video", images = "Images", watermark = "Watermark", shrink = "Shrink", archive = "Zip", text = "Text"
+    var symbol: String { switch self { case .video: "film"; case .images: "photo"; case .watermark: "signature"; case .shrink: "arrow.down.right.and.arrow.up.left"; case .archive: "doc.zipper"; case .text: "text.viewfinder" } }
+}
 
 @MainActor final class MediaToolsFeature: Feature {
     @Setting("media-tools.compress") var compress = VideoCompressOptions()
@@ -199,16 +201,13 @@ struct MediaToolsPanel: View {
     @State private var over = false
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Media Tools").font(.headline); Spacer()
-                Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction)
-            }
-            Picker("Tool", selection: $f.tab) { ForEach(MediaTab.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden()
+            PanelHeader(title: "Media Tools", symbol: "photo.stack.fill", color: .pink) { CloseButton(action: close).keyboardShortcut(.cancelAction) }
+            GlassTabs(items: MediaTab.allCases, selection: $f.tab, title: \.rawValue, icon: \.symbol, fill: true).accessibilityLabel("Tool")
             inputArea
-            ScrollView { options.frame(maxWidth: .infinity, alignment: .leading) }.frame(height: 300)
-            Divider()
+            ScrollView { options.frame(maxWidth: .infinity, alignment: .leading).padding(14) }.frame(height: 300).glassCard(radius: GlassStyle.card)
+                .id(f.tab).transition(.opacity).animation(Motion.spring, value: f.tab)
             MediaJobList(f: f)
-        }.padding(14)
+        }.padding(16)
     }
 
     private var inputArea: some View {
@@ -218,19 +217,19 @@ struct MediaToolsPanel: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(f.inputs.count == 1 ? f.inputs[0].lastPathComponent : "\(f.inputs.count) files: " + f.inputs.prefix(4).map(\.lastPathComponent).joined(separator: ", ") + (f.inputs.count > 4 ? "…" : ""))
                         .lineLimit(2).font(.callout)
-                    HStack { Button("Add…") { add(pickFiles()) }; Button("Clear") { f.inputs = [] } }.controlSize(.small)
+                    HStack { Button("Add…", systemImage: "plus") { add(pickFiles()) }.glassButtonStyle(); Button("Clear", systemImage: "xmark") { f.inputs = [] }.glassButtonStyle() }.glassGroup().controlSize(.small)
                 }.padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 10).strokeBorder(over ? Color.accentColor : .secondary.opacity(0.4)))
+                    .glassCard(radius: GlassStyle.card, tint: over ? .accentColor : nil)
             }
         }.frame(height: 64).onFileDrop($over, add)
             .overlay(alignment: .topTrailing) {
-                Button("Finder Selection") { Task { do { add(try await TextBridge.finderSelection()) } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") } } }
-                    .controlSize(.small).padding(6)
+                Button("Finder Selection", systemImage: "folder") { Task { do { add(try await TextBridge.finderSelection()) } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") } } }
+                    .glassButtonStyle().controlSize(.small).padding(8)
             }
     }
     private func add(_ u: [URL]) { let have = Set(f.inputs); f.inputs += u.filter { !have.contains($0) } }
     private func go(_ a: MediaAction) -> some View {
-        Button(a.title) { f.run(a, f.inputs) }.disabled(f.inputs.isEmpty).buttonStyle(.borderedProminent)
+        Button(a.title) { f.run(a, f.inputs) }.disabled(f.inputs.isEmpty).glassButtonStyle(prominent: true)
     }
 
     @ViewBuilder private var options: some View {
@@ -249,7 +248,7 @@ struct MediaToolsPanel: View {
             }
         case .watermark:
             VStack(alignment: .leading, spacing: 8) {
-                Picker("Kind", selection: $f.watermark.kind) { Text("Text").tag(WatermarkOptions.Kind.text); Text("Picture").tag(WatermarkOptions.Kind.image) }.pickerStyle(.segmented).frame(width: 200)
+                GlassTabs(items: [WatermarkOptions.Kind.text, .image], selection: $f.watermark.kind, title: { $0 == .text ? "Text" : "Picture" }, icon: { $0 == .text ? "textformat" : "photo" }).accessibilityLabel("Kind")
                 if f.watermark.kind == .text { TextField("Watermark text", text: $f.watermark.text).textFieldStyle(.roundedBorder) }
                 else {
                     HStack { Button("Choose Picture…") { if let u = pickFiles(multiple: false).first { f.watermark.imagePath = u.path } }; Text(f.watermark.imagePath.isEmpty ? "None" : URL(fileURLWithPath: f.watermark.imagePath).lastPathComponent).foregroundStyle(.secondary).lineLimit(1) }
@@ -273,7 +272,7 @@ struct MediaToolsPanel: View {
             VStack(alignment: .leading, spacing: 8) {
                 Toggle("Put several items into one Archive.zip", isOn: $f.zipTogether)
                 Text("Archives are created and opened next to the originals. Existing files and folders are never replaced.").font(.caption).foregroundStyle(.secondary)
-                HStack { go(.zip); go(.unzip) }
+                HStack { go(.zip); go(.unzip) }.glassGroup()
             }
         case .text:
             VStack(alignment: .leading, spacing: 8) {
@@ -308,7 +307,7 @@ struct MediaToolsPanel: View {
                 Stepper("GIF \(Int(f.gif.fps)) fps", value: $f.gif.fps, in: 2...30)
                 Stepper("width \(f.gif.width) px", value: $f.gif.width, in: 120...1280, step: 40)
             }
-            HStack { go(.edit); go(.extractAudio); Button("Make GIF") { f.gif.range = f.edit.range; f.run(.gif, f.inputs) }.disabled(f.inputs.isEmpty).buttonStyle(.borderedProminent) }
+            HStack { go(.edit); go(.extractAudio); Button("Make GIF") { f.gif.range = f.edit.range; f.run(.gif, f.inputs) }.disabled(f.inputs.isEmpty).glassButtonStyle(prominent: true) }.glassGroup()
         }
     }
 }
@@ -337,20 +336,22 @@ struct MediaJobList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Jobs").font(.subheadline.bold()); Spacer()
+                Label("Jobs", systemImage: "square.stack.3d.up.fill").symbolRenderingMode(.hierarchical).font(.subheadline.bold()); Spacer()
                 OutputFolderRow(f: f).controlSize(.small).font(.caption)
             }
             if f.jobs.isEmpty { EmptyState("Results appear here", "square.stack.3d.up") }
             else {
                 ScrollView {
-                    VStack(spacing: 6) { ForEach(f.jobs) { j in row(j) } }
+                    VStack(spacing: 6) { ForEach(f.jobs) { j in row(j).transition(.move(edge: .top).combined(with: .opacity)) } }.glassGroup(spacing: 6)
+                        .animation(Motion.spring, value: f.jobs.map(\.id))
                 }
-                HStack { Spacer(); if f.hasActiveJobs { Button("Cancel All") { f.cancelAll() } }; Button("Clear Finished") { f.clearFinished() } }.controlSize(.small)
+                HStack { Spacer(); if f.hasActiveJobs { Button("Cancel All") { f.cancelAll() }.glassButtonStyle() }; Button("Clear Finished") { f.clearFinished() }.glassButtonStyle() }.glassGroup().controlSize(.small)
             }
         }.frame(maxHeight: .infinity)
     }
     @ViewBuilder private func row(_ j: MediaJob) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
+            IconTile(j.action.symbol, color: j.status.tint, size: 28)
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(j.action.title): \(j.name)").lineLimit(1).font(.callout)
                 switch j.status {
@@ -362,8 +363,20 @@ struct MediaJobList: View {
                 }
             }
             Spacer()
-            if j.isActive { Button { f.cancel(j.id) } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plain).accessibilityLabel("Cancel") }
-            if case .done(let u?, _) = j.status { Button { NSWorkspace.shared.activateFileViewerSelecting([u]) } label: { Image(systemName: "magnifyingglass.circle") }.buttonStyle(.plain).accessibilityLabel("Show in Finder") }
-        }.padding(6).background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 8))
+            if j.isActive { Button { f.cancel(j.id) } label: { Image(systemName: "xmark.circle.fill").symbolRenderingMode(.hierarchical).imageScale(.large) }.buttonStyle(.plain).foregroundStyle(.secondary).help("Cancel").accessibilityLabel("Cancel") }
+            if case .done(let u?, _) = j.status { Button { NSWorkspace.shared.activateFileViewerSelecting([u]) } label: { Image(systemName: "magnifyingglass.circle.fill").symbolRenderingMode(.hierarchical).imageScale(.large) }.buttonStyle(.plain).foregroundStyle(Color.accentColor).help("Show in Finder").accessibilityLabel("Show in Finder") }
+        }.padding(.horizontal, 10).padding(.vertical, 8).glassCard(radius: GlassStyle.control)
     }
+}
+
+extension MediaAction {
+    var symbol: String {
+        switch self {
+        case .compress: "film.stack"; case .edit: "scissors"; case .extractAudio: "waveform"; case .gif: "photo.on.rectangle.angled"
+        case .convert: "photo"; case .watermark: "signature"; case .shrink: "arrow.down.right.and.arrow.up.left"; case .zip: "doc.zipper"; case .unzip: "archivebox"; case .text: "text.viewfinder"
+        }
+    }
+}
+extension MediaJob.Status {
+    var tint: Color { switch self { case .queued: .gray; case .running: .blue; case .done: .green; case .failed: .orange; case .cancelled: .gray } }
 }

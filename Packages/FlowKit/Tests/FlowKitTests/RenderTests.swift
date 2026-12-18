@@ -7,6 +7,8 @@ import QoLCore
 @MainActor final class RenderTests: XCTestCase {
     private var out: URL!
     private func shot<V: View>(_ name: String, _ size: CGSize, _ v: V) throws {
+        // FLOWKIT_RENDER_ONLY=launcher,clipboard renders only pictures whose names start with one of these.
+        if let only = ProcessInfo.processInfo.environment["FLOWKIT_RENDER_ONLY"], !only.split(separator: ",").contains(where: { name.hasPrefix($0) }) { return }
         for dark in [false, true] {
             let h = NSHostingView(rootView: v.frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, dark ? .dark : .light))
             let w = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false); w.isReleasedWhenClosed = false

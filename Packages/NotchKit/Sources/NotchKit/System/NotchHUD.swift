@@ -228,7 +228,7 @@ private struct HUDSettings: View {
                 if f.feedback { SoundRow("Sound", name: $f.feedbackSound) }
             }
             if !Permissions.shared.isGranted(.accessibility) {
-                Button("Allow Accessibility…") { Permissions.shared.request(.accessibility) }
+                Button("Allow Accessibility…") { Permissions.shared.request(.accessibility) }.glassButtonStyle(prominent: true)
             }
         }
     }

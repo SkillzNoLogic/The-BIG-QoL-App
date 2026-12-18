@@ -115,7 +115,7 @@ struct SalesSummary: Equatable {
     override var settingsView: AnyView? { AnyView(SalesSettings(f: self)) }
 }
 struct Bars: View { let values: [Double]; var color = Color.accentColor
-    var body: some View { let m = max(values.max() ?? 0, 0.0001); HStack(alignment: .bottom, spacing: 2) { ForEach(Array(values.enumerated()), id: \.offset) { _, v in GeometryReader { g in VStack { Spacer(minLength: 0); RoundedRectangle(cornerRadius: 1.5).fill(v > 0 ? AnyShapeStyle(color) : AnyShapeStyle(.quaternary)).frame(height: max(2, g.size.height * max(0, v) / m)) } } } }.accessibilityHidden(true) } }
+    var body: some View { let m = max(values.max() ?? 0, 0.0001); HStack(alignment: .bottom, spacing: 2) { ForEach(Array(values.enumerated()), id: \.offset) { _, v in GeometryReader { g in VStack { Spacer(minLength: 0); UnevenRoundedRectangle(topLeadingRadius: 2.5, topTrailingRadius: 2.5, style: .continuous).fill(v > 0 ? AnyShapeStyle(color.gradient) : AnyShapeStyle(.quaternary)).frame(height: max(2, g.size.height * max(0, v) / m)) } } } }.accessibilityHidden(true) } }
 struct SalesWidget: View {
     @ObservedObject var f: SalesFeature
     var body: some View {

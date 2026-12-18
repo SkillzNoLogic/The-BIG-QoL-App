@@ -151,7 +151,7 @@ struct MCPSettings: View {
                     HStack { Toggle("On", isOn: $s.enabled).labelsHidden(); TextField("Name", text: $s.name).frame(width: 120); TextField("Command, for example npx -y some-server", text: $s.line) }.textFieldStyle(.roundedBorder)
                     HStack { Text(f.status[s.id] ?? "Not connected").font(.caption).foregroundStyle(.secondary).lineLimit(2); Spacer(); Button("Test") { let x = s; Task { await f.connect(x) } }.disabled(!f.isRunning); Button("Remove") { let id = s.id; f.servers.removeAll { $0.id == id } } }.controlSize(.small)
                 } }
-                Button("Add Server") { f.servers.append(MCPServerConfig(name: "server\(f.servers.count + 1)", line: "")) }
+                Button("Add Server", systemImage: "plus") { f.servers.append(MCPServerConfig(name: "server\(f.servers.count + 1)", line: "")) }
             }
         }
     }

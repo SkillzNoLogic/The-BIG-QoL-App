@@ -64,7 +64,7 @@ struct ShelfPage: View {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: f.thumbSize.cell, maximum: f.thumbSize.cell + 22), spacing: 8)], spacing: 8) {
                         ForEach(f.sortedItems) { cell($0) }
-                    }
+                    }.notchGlassGroup(spacing: 4)
                 }.scrollIndicators(.never).frame(maxHeight: .infinity)
                 bar
             }
@@ -80,7 +80,7 @@ struct ShelfPage: View {
                 if f.showNames { Text(i.name).font(.system(size: 10.5, weight: .medium)).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.center).frame(height: 26, alignment: .top) }
             }
             .frame(maxWidth: .infinity).padding(7)
-            .background(on ? Ink.blue.opacity(0.28) : Ink.card, in: .rect(cornerRadius: 12, style: .continuous))
+            .notchCard(12, tint: on ? Ink.blue.opacity(0.45) : nil)
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(on ? Ink.blue.opacity(0.8) : .clear, lineWidth: 1.5))
         }
         .help(f.showNames ? "" : i.name)
@@ -94,7 +94,7 @@ struct ShelfPage: View {
         let t = store.target, n = store.selection.count
         return HStack(spacing: 6) {
             Text(n > 0 ? "\(n) selected" : "\(store.items.count) item\(store.items.count == 1 ? "" : "s")").notchCaption()
-            if n > 0 { Button("Deselect") { store.selection = [] }.buttonStyle(.plain).font(.system(size: 11, weight: .semibold)).foregroundStyle(Ink.blue) }
+            if n > 0 { Button("Deselect") { store.selection = [] }.buttonStyle(PillButtonStyle(tint: Ink.blue)) }
             Spacer()
             GlyphButton("eye", "Quick Look") { f.quickLook(t) }
             GlyphButton("doc.on.doc", "Copy") { f.copy(t) }
@@ -106,7 +106,7 @@ struct ShelfPage: View {
             ShareButton(urls: store.urls(t))
             GlyphButton("folder", "Show in Finder") { f.reveal(t) }
             GlyphButton("trash", n > 0 ? "Remove from shelf" : "Clear shelf", tint: Ink.red) { n > 0 ? store.remove(store.selection) : f.clear() }
-        }.frame(height: 28)
+        }.frame(height: 28).notchGlassGroup(spacing: 3)
     }
 }
 
@@ -258,7 +258,7 @@ struct PinnedChip: View {
             if !compact || f.pinned.count < 3 { Text(folder.name).font(.system(size: 11, weight: .medium)).lineLimit(1).frame(maxWidth: 110) }
         }
         .padding(.horizontal, 9).frame(height: 26)
-        .background(targeted ? Ink.blue.opacity(0.3) : Ink.card, in: .capsule)
+        .notchGlass(Capsule(), tint: targeted ? Ink.blue.opacity(0.45) : nil)
         .overlay(Capsule().strokeBorder(targeted ? Ink.blue.opacity(0.9) : .clear, lineWidth: 1.2))
         .overlay(FolderDropHost(f: f, folder: folder, items: items, targeted: $targeted))
         .help("\(folder.name) – drop files to copy them here, click to open")

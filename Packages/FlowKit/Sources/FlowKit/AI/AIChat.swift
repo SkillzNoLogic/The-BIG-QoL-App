@@ -128,9 +128,9 @@ struct MessageText: View {
                 case .text(let t): Text(ChatMarkdown.styled(t)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 case .code(let c, let l):
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack { Text(l.isEmpty ? "Code" : l).font(.caption2).foregroundStyle(.secondary); Spacer(); Button { LauncherSources.copy(c) } label: { Image(systemName: "doc.on.doc") }.buttonStyle(.plain).font(.caption2).accessibilityLabel("Copy code") }
+                        HStack { Text(l.isEmpty ? "Code" : l).font(.caption2).foregroundStyle(.secondary); Spacer(); Button { LauncherSources.copy(c) } label: { Image(systemName: "doc.on.doc").symbolRenderingMode(.hierarchical) }.buttonStyle(.plain).font(.caption2).help("Copy code").accessibilityLabel("Copy code") }
                         ScrollView(.horizontal) { Text(c).font(.system(size: 12, design: .monospaced)).textSelection(.enabled).fixedSize() }
-                    }.padding(8).background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 8))
+                    }.padding(10).glassWell()
                 }
             }
         }
@@ -148,41 +148,63 @@ struct ChatThread: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 12) {
                             ForEach(msgs) { m in bubble(m) }
-                            if let s = f.streaming { if s.isEmpty { HStack { ProgressView().controlSize(.small); Text("Thinking…").foregroundStyle(.secondary) } } else { MessageText(text: s) } }
-                            if let e = f.error { HStack { ErrorLine(e); Button("Try Again") { f.retry() }.controlSize(.small) } }
+                            if let s = f.streaming {
+                                Group { if s.isEmpty { HStack { ProgressView().controlSize(.small); Text("Thinking…").foregroundStyle(.secondary) } } else { MessageText(text: s) } }
+                                    .padding(.horizontal, 13).padding(.vertical, 9).glassCard(radius: GlassStyle.card).transition(.opacity)
+                            }
+                            if let e = f.error { HStack { ErrorLine(e); Button("Try Again", systemImage: "arrow.clockwise") { f.retry() }.glassButtonStyle().controlSize(.small) } }
                             Color.clear.frame(height: 1).id("end")
-                        }.padding(.horizontal, compact ? 4 : 14).padding(.top, 8)
+                        }.padding(.horizontal, compact ? 4 : 16).padding(.top, 10)
+                        .glassGroup(spacing: 12)
+                        .animation(Motion.spring, value: msgs.count)
                     }.defaultScrollAnchor(.bottom).onChange(of: f.streaming) { p.scrollTo("end", anchor: .bottom) }.onChange(of: msgs.count) { p.scrollTo("end", anchor: .bottom) }
                 }
             }
-            if let a = f.attachment, let i = NSImage(data: a) { HStack { Image(nsImage: i).resizable().scaledToFit().frame(height: 46).clipShape(.rect(cornerRadius: 6)); Text("Picture attached").font(.caption); Button { f.attachment = nil } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).accessibilityLabel("Remove picture"); Spacer() }.padding(.horizontal, 12) }
-            HStack(alignment: .bottom) {
+            if let a = f.attachment, let i = NSImage(data: a) { HStack { Image(nsImage: i).resizable().scaledToFit().frame(height: 46).clipShape(.rect(cornerRadius: 8, style: .continuous)); Text("Picture attached").font(.caption); Button { f.attachment = nil } label: { Image(systemName: "xmark.circle.fill").symbolRenderingMode(.hierarchical) }.buttonStyle(.plain).accessibilityLabel("Remove picture"); Spacer() }.padding(.horizontal, 14) }
+            HStack(alignment: .bottom, spacing: 8) {
                 TextField("Message", text: $f.draft, axis: .vertical).lineLimit(1...(compact ? 2 : 6)).textFieldStyle(.plain).focused($focus).onSubmit { f.send(f.draft) }
-                if f.streaming != nil { Button { f.cancel() } label: { Image(systemName: "stop.circle.fill").font(.title2) }.buttonStyle(.plain).accessibilityLabel("Stop") }
-                else { Button { f.send(f.draft) } label: { Image(systemName: "arrow.up.circle.fill").font(.title2).foregroundStyle(f.draft.trimmed.isEmpty ? .secondary : Color.accentColor) }.buttonStyle(.plain).disabled(f.draft.trimmed.isEmpty).accessibilityLabel("Send") }
-            }.padding(8).background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 10)).padding([.horizontal, .bottom], compact ? 0 : 10)
+                    .padding(.vertical, compact ? 3 : 5)
+                if f.streaming != nil { Button { f.cancel() } label: { Image(systemName: "stop.fill").font(.system(size: 11, weight: .bold)).frame(width: 14, height: 14) }.glassButtonStyle().buttonBorderShape(.circle).accessibilityLabel("Stop") }
+                else { Button { f.send(f.draft) } label: { Image(systemName: "arrow.up").font(.system(size: 12, weight: .bold)).frame(width: 14, height: 14) }.glassButtonStyle(prominent: true).buttonBorderShape(.circle).disabled(f.draft.trimmed.isEmpty).accessibilityLabel("Send") }
+            }
+            .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 5)
+            .glassCard(radius: compact ? GlassStyle.control : 20)
+            .padding([.horizontal, .bottom], compact ? 0 : 12)
         }.font(.system(size: compact ? 12 : f.fontSize)).onAppear { focus = !compact }
     }
     @ViewBuilder private func bubble(_ m: ChatMessage) -> some View {
         if m.role == .user {
-            HStack { Spacer(minLength: 60); VStack(alignment: .trailing, spacing: 4) { if let d = m.image, let i = NSImage(data: d) { Image(nsImage: i).resizable().scaledToFit().frame(maxHeight: 120).clipShape(.rect(cornerRadius: 8)) }; Text(m.text).textSelection(.enabled).padding(.horizontal, 11).padding(.vertical, 7).background(Color.accentColor.opacity(0.22), in: .rect(cornerRadius: 12)) } }
+            HStack { Spacer(minLength: 60); VStack(alignment: .trailing, spacing: 4) { if let d = m.image, let i = NSImage(data: d) { Image(nsImage: i).resizable().scaledToFit().frame(maxHeight: 120).clipShape(.rect(cornerRadius: GlassStyle.control, style: .continuous)) }; Text(m.text).textSelection(.enabled).padding(.horizontal, 13).padding(.vertical, 8).glassCard(radius: GlassStyle.card, tint: .accentColor) } }
         } else {
-            VStack(alignment: .leading, spacing: 4) { MessageText(text: m.text); HStack { if let n = m.note { Text(n).font(.caption).foregroundStyle(.orange) }; Button { LauncherSources.copy(m.text) } label: { Image(systemName: "doc.on.doc") }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary).accessibilityLabel("Copy answer") } }
+            VStack(alignment: .leading, spacing: 6) {
+                MessageText(text: m.text).padding(.horizontal, 13).padding(.vertical, 9).glassCard(radius: GlassStyle.card)
+                HStack { if let n = m.note { Label(n, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.hierarchical).font(.caption).foregroundStyle(.orange) }; Button { LauncherSources.copy(m.text) } label: { Image(systemName: "doc.on.doc").symbolRenderingMode(.hierarchical) }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary).help("Copy answer").accessibilityLabel("Copy answer") }.padding(.leading, 6)
+            }.padding(.trailing, 40)
         }
     }
 }
 struct ChatPanel: View {
     @ObservedObject var f: AIChatFeature; @ObservedObject var s: AISettings; let close: () -> Void
+    @Namespace private var selectionSpace
     var body: some View {
         HStack(spacing: 0) {
             if f.showList { VStack(spacing: 4) {
-                Button { f.new() } label: { Label("New Chat", systemImage: "plus.bubble").frame(maxWidth: .infinity) }.padding(10).keyboardShortcut("n")
-                ScrollView { LazyVStack(spacing: 2) { ForEach(f.conversations) { c in Text(c.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).padding(.vertical, 5).background(c.id == f.currentID ? Color.accentColor.opacity(0.25) : .clear, in: .rect(cornerRadius: 6)).contentShape(.rect).onTapGesture { f.select(c.id) }.accessibilityAddTraits(.isButton).contextMenu { Button("Delete") { f.delete(c.id) } } } }.padding(.horizontal, 6) }
-            }.frame(width: 180)
-            Divider() }
+                Button { f.new() } label: { Label("New Chat", systemImage: "plus.bubble").frame(maxWidth: .infinity) }.glassButtonStyle(prominent: true).padding(10).keyboardShortcut("n")
+                ScrollView { LazyVStack(spacing: 2) { ForEach(f.conversations) { c in Text(c.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 6).glassSelection(c.id == f.currentID, in: selectionSpace).contentShape(.rect).onTapGesture { f.select(c.id) }.accessibilityAddTraits(c.id == f.currentID ? [.isButton, .isSelected] : .isButton).contextMenu { Button("Delete") { f.delete(c.id) } } } }.padding(.horizontal, 8).animation(Motion.spring, value: f.currentID) }
+            }.frame(width: 190)
+            .glassCard(radius: GlassStyle.card).padding([.vertical, .leading], 10) }
             VStack(spacing: 0) {
-                HStack { if !f.showList { Button { f.new() } label: { Image(systemName: "plus.bubble") }.buttonStyle(.plain).keyboardShortcut("n").accessibilityLabel("New chat") }; Menu { ForEach(AIProvider.allCases) { p in Button(p.rawValue) { s.provider = p } } } label: { Text(s.provider == .apple ? s.provider.rawValue : "\(s.provider.rawValue) · \(s.model)").lineLimit(1) }.menuStyle(.borderlessButton).fixedSize(); Spacer(); Button { f.screenshot() } label: { Image(systemName: "camera.viewfinder") }.buttonStyle(.plain).help("Ask about part of the screen").accessibilityLabel("Attach part of the screen"); Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction) }.padding(10)
-                Divider(); ChatThread(f: f)
+                HStack(spacing: 8) {
+                    IconTile("sparkles", color: .purple, size: 26)
+                    if !f.showList { Button { f.new() } label: { Image(systemName: "plus.bubble").symbolRenderingMode(.hierarchical) }.glassButtonStyle().buttonBorderShape(.circle).keyboardShortcut("n").help("New chat").accessibilityLabel("New chat") }
+                    Menu { ForEach(AIProvider.allCases) { p in Button(p.rawValue) { s.provider = p } } } label: { Text(s.provider == .apple ? s.provider.rawValue : "\(s.provider.rawValue) · \(s.model)").lineLimit(1) }.menuStyle(.button).glassButtonStyle().fixedSize()
+                    Spacer()
+                    HStack(spacing: 6) {
+                        Button { f.screenshot() } label: { Image(systemName: "camera.viewfinder").symbolRenderingMode(.hierarchical) }.glassButtonStyle().buttonBorderShape(.circle).help("Ask about part of the screen").accessibilityLabel("Attach part of the screen")
+                        CloseButton(action: close).keyboardShortcut(.cancelAction)
+                    }.glassGroup(spacing: 6)
+                }.padding(.horizontal, 14).padding(.vertical, 10)
+                ChatThread(f: f)
             }
         }
     }
@@ -201,7 +223,7 @@ struct AIProviderSettings: View {
                 if let e = s.error { ErrorLine(e) }
                 if !s.available.isEmpty {
                     ScrollView { LazyVStack(alignment: .leading, spacing: 1) { ForEach(s.available.filter { filter.isEmpty || FuzzyMatcher.fold($0.name + $0.id).contains(FuzzyMatcher.fold(filter)) }) { m in
-                        HStack { VStack(alignment: .leading) { Text(m.name).lineLimit(1); Text([m.price, m.context.map { "\($0 / 1000)K context" }].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }; Spacer(); if m.id == s.model { Image(systemName: "checkmark") } }.padding(5).contentShape(.rect).onTapGesture { s.model = m.id }.accessibilityAddTraits(.isButton)
+                        HStack { VStack(alignment: .leading) { Text(m.name).lineLimit(1); Text([m.price, m.context.map { "\($0 / 1000)K context" }].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }; Spacer(); if m.id == s.model { Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.hierarchical).foregroundStyle(Color.accentColor) } }.padding(5).contentShape(.rect).onTapGesture { s.model = m.id }.accessibilityAddTraits(.isButton)
                     } } }.frame(height: 190)
                 }
             }
@@ -214,7 +236,7 @@ struct AIChatSettings: View {
         VStack(alignment: .leading, spacing: 18) {
             AIProviderSettings(s: s)
             SettingsGroup("Instructions", footer: "Sent with every chat. Pick a preset to fill them in, or save your own.") {
-                TextEditor(text: $f.system).font(.body).frame(height: 70).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
+                TextEditor(text: $f.system).font(.body).scrollContentBackground(.hidden).padding(6).frame(height: 70).glassWell()
                 AIPresetPicker(presets: $f.presets, text: $f.system)
             }
             AIRequestSettings(temperature: $f.temperature, maxTokens: $f.maxTokens, provider: s.provider)
@@ -315,11 +337,11 @@ struct ActionResult: View {
     @ObservedObject var f: AIActionsFeature; let close: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack { Text(f.title).font(.headline); if f.busy { ProgressView().controlSize(.small) }; Spacer(); Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction) }
-            ScrollView { MessageText(text: f.result).font(.system(size: f.fontSize)).frame(maxWidth: .infinity, alignment: .leading) }
+            PanelHeader(title: f.title, symbol: "wand.and.stars", color: .purple) { if f.busy { ProgressView().controlSize(.small) }; CloseButton(action: close).keyboardShortcut(.cancelAction) }
+            ScrollView { MessageText(text: f.result).font(.system(size: f.fontSize)).frame(maxWidth: .infinity, alignment: .leading).padding(12) }.glassCard(radius: GlassStyle.card)
             if let e = f.error { ErrorLine(e) }
-            HStack { Spacer(); Button("Copy") { LauncherSources.copy(f.result) }; Button("Replace Selection") { f.replace() }.keyboardShortcut(.defaultAction) }.disabled(f.busy || f.result.isEmpty)
-        }.padding(16)
+            HStack { Spacer(); Button("Copy", systemImage: "doc.on.doc") { LauncherSources.copy(f.result) }.glassButtonStyle(); Button("Replace Selection", systemImage: "text.insert") { f.replace() }.keyboardShortcut(.defaultAction).glassButtonStyle(prominent: true) }.glassGroup().disabled(f.busy || f.result.isEmpty)
+        }.padding(18)
     }
 }
 struct AIActionsSettings: View {
@@ -337,8 +359,8 @@ struct AIActionsSettings: View {
             SliderRow("Text size", value: $f.fontSize, in: 10...22) { "\(Int($0)) pt" }
         }
         SettingsGroup("Actions", footer: "Each action can have its own keyboard shortcut.") {
-            ForEach($f.actions) { $a in VStack(alignment: .leading, spacing: 5) { HStack { TextField("Name", text: $a.title).textFieldStyle(.roundedBorder).frame(width: 200); Spacer(); if let d = AIActionsFeature.defaults.first(where: { $0.id == a.id }) { if d != a { Button("Reset") { a = d } } } else { Button("Remove") { let id = a.id; f.actions.removeAll { $0.id == id } } } }; TextEditor(text: $a.prompt).font(.callout).frame(height: 52).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator)) } }
-            Button("Add Action") { f.actions.append(AIAction(id: "custom-\(UUID().uuidString.prefix(8).lowercased())", title: "New action", prompt: "")) }
+            ForEach($f.actions) { $a in VStack(alignment: .leading, spacing: 5) { HStack { TextField("Name", text: $a.title).textFieldStyle(.roundedBorder).frame(width: 200); Spacer(); if let d = AIActionsFeature.defaults.first(where: { $0.id == a.id }) { if d != a { Button("Reset") { a = d } } } else { Button("Remove") { let id = a.id; f.actions.removeAll { $0.id == id } } } }; TextEditor(text: $a.prompt).font(.callout).scrollContentBackground(.hidden).padding(4).frame(height: 52).glassWell() } }
+            Button("Add Action", systemImage: "plus") { f.actions.append(AIAction(id: "custom-\(UUID().uuidString.prefix(8).lowercased())", title: "New action", prompt: "")) }
         }
         }
     }

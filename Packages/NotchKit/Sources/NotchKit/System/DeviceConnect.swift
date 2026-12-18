@@ -232,7 +232,7 @@ final class DeviceConnectFeature: Feature {
             }
         }.accessibilityElement(children: .ignore).accessibilityLabel(gone ? "\(d.name) disconnected" : spoken.isEmpty ? "\(d.name) connected" : "\(d.name) connected, \(spoken)")
         var a = LiveActivity(id: activityID, kind: .device, title: "\(d.name) \(gone ? "disconnected" : "connected")", subtitle: spoken, leadingWidth: 0, trailingWidth: 0, tint: tint) { EmptyView() } trailing: { EmptyView() }
-            .detail(CGSize(width: width, height: 32)) { row.padding(.horizontal, 4).padding(.bottom, 4) }
+            .detail(CGSize(width: width, height: 32)) { row.padding(.horizontal, 10).frame(maxHeight: .infinity).notchGlass(Capsule()).padding(.horizontal, 2).padding(.bottom, 5) }
         a.inline = (width, { AnyView(row.padding(.horizontal, 14)) })
         return a
     }

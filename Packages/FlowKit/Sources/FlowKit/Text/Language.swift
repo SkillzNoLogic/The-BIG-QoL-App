@@ -70,12 +70,12 @@ struct TranslatePanel: View {
     @State private var config: TranslationSession.Configuration?
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack { LanguagePicker(title: "To", languages: f.languages, id: $f.target).frame(width: 220); Spacer(); Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction) }
-            TextEditor(text: $f.source).font(.system(size: f.fontSize)).scrollContentBackground(.hidden).padding(6).background(.background.opacity(0.6), in: .rect(cornerRadius: 8))
+            HStack(spacing: 10) { IconTile("translate", color: .blue, size: 26); LanguagePicker(title: "To", languages: f.languages, id: $f.target).frame(width: 220); Spacer(); CloseButton(action: close).keyboardShortcut(.cancelAction) }
+            TextEditor(text: $f.source).font(.system(size: f.fontSize)).scrollContentBackground(.hidden).padding(8).glassWell()
             if let problem { ErrorLine(problem) }
-            ScrollView { Text(result.isEmpty ? "The translation appears here." : result).font(.system(size: f.fontSize)).foregroundStyle(result.isEmpty ? .secondary : .primary).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(8) }.background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
-            HStack { Spacer(); Button("Copy") { LauncherSources.copy(result) }; Button("Insert") { close(); Task { await TextBridge.insert(result) } } }.disabled(result.isEmpty)
-        }.padding(14)
+            ScrollView { Text(result.isEmpty ? "The translation appears here." : result).font(.system(size: f.fontSize)).foregroundStyle(result.isEmpty ? .secondary : .primary).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10) }.glassCard(radius: GlassStyle.control, tint: result.isEmpty ? nil : .blue)
+            HStack { Spacer(); Button("Copy", systemImage: "doc.on.doc") { LauncherSources.copy(result) }.glassButtonStyle(); Button("Insert", systemImage: "text.insert") { close(); Task { await TextBridge.insert(result) } }.glassButtonStyle(prominent: true) }.glassGroup().disabled(result.isEmpty)
+        }.padding(16)
         .task(id: f.source + "\u{0}" + f.target) {
             try? await Task.sleep(for: .milliseconds(Int(f.delay.clamped(to: 0...3000))))
             guard !Task.isCancelled, !f.source.trimmed.isEmpty else { return }
@@ -133,10 +133,10 @@ struct DefinitionPanel: View {
     var body: some View {
         let d = DictionaryLookup.define(word)
         VStack(alignment: .leading, spacing: 8) {
-            TextField("Word", text: $word).textFieldStyle(.plain).font(.title2.weight(.semibold))
-            Divider()
-            if let d { ScrollView { Text(d).font(.system(size: fontSize)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }; HStack { Spacer(); Button("Open in Dictionary") { DictionaryLookup.openApp(word) } } }
+            HStack(spacing: 10) { IconTile("character.book.closed.fill", color: .brown, size: 28); TextField("Word", text: $word).textFieldStyle(.plain).font(.title2.weight(.semibold)) }
+            Divider().opacity(0.6)
+            if let d { ScrollView { Text(d).font(.system(size: fontSize)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }; HStack { Spacer(); Button("Open in Dictionary", systemImage: "book") { DictionaryLookup.openApp(word) }.glassButtonStyle() } }
             else { EmptyState(word.isEmpty ? "Type a word" : "No definition for “\(word)”", "character.book.closed") }
-        }.padding(16)
+        }.padding(18)
     }
 }

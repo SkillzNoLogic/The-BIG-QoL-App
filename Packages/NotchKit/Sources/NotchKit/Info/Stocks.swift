@@ -231,7 +231,7 @@ struct StocksPage: View {
                                 else { Text(f.problems[t.id] ?? "Loading…").notchCaption().frame(maxHeight: .infinity) }
                             }.padding(10).frame(height: 96).notchCard(13)
                         }
-                    }
+                    }.notchGlassGroup(spacing: 4)
                 }.scrollIndicators(.never)
                 HStack { Text("May be delayed · Yahoo Finance, CoinGecko"); Spacer(); if let u = f.updated { Text("Updated \(u.formatted(.dateTime.hour().minute()))") }; GlyphButton("arrow.clockwise", "Refresh", size: 20) { f.refresh() } }.font(.system(size: 10)).foregroundStyle(Ink.tertiary)
             }

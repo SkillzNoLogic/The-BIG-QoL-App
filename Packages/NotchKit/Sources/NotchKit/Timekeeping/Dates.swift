@@ -81,7 +81,7 @@ private struct CountdownSettings: View {
                     Button { f.items.removeAll { $0.id == i.id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).accessibilityLabel("Remove \(i.title)")
                 }
             }
-            Button("Add countdown") { f.items.append(Countdown(title: "New countdown", date: Calendar.current.date(byAdding: .day, value: 30, to: .now) ?? .now, hue: Double.random(in: 0...1))) }
+            Button("Add countdown") { f.items.append(Countdown(title: "New countdown", date: Calendar.current.date(byAdding: .day, value: 30, to: .now) ?? .now, hue: Double.random(in: 0...1))) }.glassButtonStyle()
         }
     }
 }

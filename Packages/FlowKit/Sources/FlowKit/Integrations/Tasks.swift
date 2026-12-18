@@ -55,13 +55,13 @@ struct TaskList: View {
     @State private var text = ""
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let add { TextField("Add task", text: $text).textFieldStyle(.roundedBorder).onSubmit { if !text.trimmed.isEmpty { add(text.trimmed); text = "" } } }
+            if let add { HStack(spacing: 6) { Image(systemName: "plus.circle.fill").symbolRenderingMode(.hierarchical).foregroundStyle(Color.accentColor); TextField("Add task", text: $text).textFieldStyle(.plain).onSubmit { if !text.trimmed.isEmpty { add(text.trimmed); text = "" } } }.font(.caption).glassField(radius: 10, height: 26) }
             if let error { ErrorLine(error) } else if rows.isEmpty { Text(loaded ? empty : "Loading…").font(.caption).foregroundStyle(.secondary) }
             ScrollView {
                 VStack(spacing: 3) {
                     ForEach(rows) { r in
                         HStack(spacing: 6) {
-                            if let complete { Button { complete(r) } label: { Image(systemName: "circle") }.buttonStyle(.plain).accessibilityLabel("Complete \(r.title)") }
+                            if let complete { Button { complete(r) } label: { Image(systemName: "circle").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary) }.buttonStyle(.plain).accessibilityLabel("Complete \(r.title)") }
                             Button { if let u = r.url { NSWorkspace.shared.open(u) } } label: { Text(r.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading) }.buttonStyle(.plain).disabled(r.url == nil)
                             Text(r.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }.font(.caption)

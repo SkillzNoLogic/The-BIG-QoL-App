@@ -84,7 +84,7 @@ struct BuildsView: View {
         if f.builds.isEmpty { EmptyState(f.isRunning ? "No builds found" : "Turn on to see builds", "hammer") }
         else { VStack(spacing: 4) { ForEach(f.builds.prefix(limit)) { b in
             HStack(spacing: 6) {
-                Image(systemName: b.status == .failed ? "xmark.circle.fill" : b.status == .warnings ? "exclamationmark.triangle.fill" : b.status == .succeeded ? "checkmark.circle.fill" : "stop.circle").foregroundStyle(b.status == .failed ? .red : b.status == .warnings ? .yellow : b.status == .succeeded ? .green : .secondary).accessibilityLabel(b.status.rawValue)
+                Image(systemName: b.status == .failed ? "xmark.circle.fill" : b.status == .warnings ? "exclamationmark.triangle.fill" : b.status == .succeeded ? "checkmark.circle.fill" : "stop.circle").symbolRenderingMode(.hierarchical).foregroundStyle(b.status == .failed ? .red : b.status == .warnings ? .yellow : b.status == .succeeded ? .green : .secondary).accessibilityLabel(b.status.rawValue)
                 Text(b.scheme).lineLimit(1); Spacer(minLength: 4)
                 if b.errors > 0 { Text("\(b.errors) errors").foregroundStyle(.red) }
                 Text("\(Dates.duration(b.duration)) · \(Dates.ago(b.end))").foregroundStyle(.secondary).lineLimit(1)
@@ -171,7 +171,7 @@ struct StatusDot: View { let s: String?
     var body: some View {
         let x = s?.lowercased()
         let (c, i): (Color, String) = switch x { case "success": (.green, "checkmark.circle.fill"); case "failure", "error", "startup_failure", "timed_out": (.red, "xmark.circle.fill"); case "pending", "expected", "in_progress", "queued", "waiting": (.orange, "clock.fill"); default: (.secondary, "circle") }
-        Image(systemName: i).foregroundStyle(c).accessibilityLabel(x ?? "no checks")
+        Image(systemName: i).symbolRenderingMode(.hierarchical).foregroundStyle(c).accessibilityLabel(x ?? "no checks")
     } }
 struct GitHubView: View {
     @ObservedObject var f: GitHubFeature
@@ -180,7 +180,7 @@ struct GitHubView: View {
             if let e = f.error { ErrorLine(e) }
             HStack(alignment: .top, spacing: 12) {
                 column("Pull requests", f.shownPRs.map { p in (p.id, AnyView(StatusDot(s: p.checks)), "\(p.mine ? "" : "Review: ")\(p.title)", "\(p.repo) #\(p.number)\(p.draft ? " draft" : "")", p.url) }, f.error != nil ? "Not available" : f.loaded ? "No open pull requests" : "Loading…")
-                column("Notifications", f.notes.map { n in (n.id, AnyView(Image(systemName: "bell")), n.title, "\(n.repo) · \(n.reason)", n.url) }, f.noteProblem ?? (f.error != nil ? "Not available" : f.loaded ? "All read" : "Loading…"))
+                column("Notifications", f.notes.map { n in (n.id, AnyView(Image(systemName: "bell.fill").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary)), n.title, "\(n.repo) · \(n.reason)", n.url) }, f.noteProblem ?? (f.error != nil ? "Not available" : f.loaded ? "All read" : "Loading…"))
                 if !f.repos.isEmpty { column("Workflows", f.runs.map { r in (r.id, AnyView(StatusDot(s: r.status)), r.name, r.repo, r.url) }, "No runs") }
             }
         }.padding(8)
@@ -210,7 +210,7 @@ struct GitHubSettings: View {
             SettingsGroup("Workflow runs", footer: "Repositories as owner/name.") {
                 SettingsRow("Runs per repository") { Stepper("\(f.runsPerRepo)", value: $f.runsPerRepo, in: 1...20) }
                 ForEach(f.repos, id: \.self) { r in SettingsRow(r) { Button("Remove") { f.repos.removeAll { $0 == r } } } }
-                HStack { TextField("owner/name", text: $repo).textFieldStyle(.roundedBorder); Button("Add") { f.repos.append(repo); repo = ""; Task { await f.refresh() } }.disabled(!GitHubAPI.validRepo(repo) || f.repos.contains(repo)) }
+                HStack { TextField("owner/name", text: $repo).textFieldStyle(.roundedBorder); Button("Add", systemImage: "plus") { f.repos.append(repo); repo = ""; Task { await f.refresh() } }.disabled(!GitHubAPI.validRepo(repo) || f.repos.contains(repo)) }
             }
         }
     }

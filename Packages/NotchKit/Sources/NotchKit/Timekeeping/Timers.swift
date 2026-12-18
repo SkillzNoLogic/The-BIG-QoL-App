@@ -165,7 +165,7 @@ private struct TimersSettings: View {
                         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.red.opacity(bad ? 0.8 : 0)))
                         .onSubmit(save).onChange(of: text) { bad = false }
                 }
-                HStack { ForEach(f.presets, id: \.self) { Text(TimersFeature.presetLabel($0)).font(.caption).padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: .capsule) }; Spacer(); Button("Save", action: save) }
+                HStack { ForEach(f.presets, id: \.self) { Text(TimersFeature.presetLabel($0)).font(.caption).padding(.horizontal, 7).padding(.vertical, 2).glassSurface(Capsule()) }; Spacer(); Button("Save", action: save).glassButtonStyle() }
             }
         }.onAppear { text = f.presets.map(String.init).joined(separator: ", ") }
     }

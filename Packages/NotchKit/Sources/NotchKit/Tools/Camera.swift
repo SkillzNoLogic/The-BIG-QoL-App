@@ -120,7 +120,7 @@ struct MirrorView: View {
         .padding(ring ? 12 : 0)
         .background { if ring { if f.shape == .circle { Circle().fill(CameraMirrorFeature.ring(f.ringWarmth)).aspectRatio(1, contentMode: .fit) } else { RoundedRectangle(cornerRadius: radius + 12, style: .continuous).fill(CameraMirrorFeature.ring(f.ringWarmth)) } } }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .bottomTrailing) { if large { GlyphButton("arrow.left.and.right", f.mirrored ? "Show as others see you" : "Show as a mirror") { f.mirrored.toggle() }.background(.black.opacity(0.5), in: .circle).padding(8) } }
+        .overlay(alignment: .bottomTrailing) { if large { GlyphButton("arrow.left.and.right", f.mirrored ? "Show as others see you" : "Show as a mirror") { f.mirrored.toggle() }.padding(8) } }
         .onAppear { f.appear() }.onDisappear { f.disappear() }.accessibilityLabel("Camera preview")
     }
 }
@@ -300,7 +300,7 @@ struct PrompterView: View {
                 GlyphButton(f.clock.running || (over && f.pauseOnHover) ? "playpause.fill" : "play.fill", "Play or pause", size: 32) { f.buttonToggle() }
                 GlyphButton("plus", "Faster") { f.setSpeed(f.speed + 5) }
                 GlyphButton("xmark", "Close") { f.hide() }
-            }.padding(6).background(Color(white: 0.14), in: .capsule).padding(.bottom, 8).opacity(over || !f.clock.running ? 1 : 0)
+            }.padding(6).notchGlass(Capsule()).notchGlassGroup(spacing: 4).padding(.bottom, 8).opacity(over || !f.clock.running ? 1 : 0)
         }
         .onHover { over = $0; f.hover($0) }.environment(\.colorScheme, .dark)
     }

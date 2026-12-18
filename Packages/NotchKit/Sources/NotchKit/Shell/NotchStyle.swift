@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import QoLCore
 
 /// The look shared by everything drawn on the black surface.
@@ -9,6 +10,8 @@ enum Ink {
     static let card = Color.white.opacity(0.075)
     static let cardHover = Color.white.opacity(0.11)
     static let hairline = Color.white.opacity(0.09)
+    /// Opaque stand-in for glass when Reduce Transparency is on.
+    static let solidCard = Color(white: 0.15)
 
     static let orange = Color(red: 1.00, green: 0.62, blue: 0.26)
     static let red = Color(red: 1.00, green: 0.40, blue: 0.38)
@@ -28,8 +31,107 @@ extension View {
     func notchNumber(_ size: CGFloat = 26) -> some View {
         font(.system(size: size, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(Ink.primary)
     }
-    func notchCard(_ radius: CGFloat = 14) -> some View {
-        background(Ink.card, in: .rect(cornerRadius: radius, style: .continuous))
+    /// A glass tile (Liquid Glass on macOS 26+, frosted before, a solid fill with Reduce Transparency).
+    func notchCard(_ radius: CGFloat = 14, tint: Color? = nil, interactive: Bool = false) -> some View {
+        notchGlass(RoundedRectangle(cornerRadius: radius, style: .continuous), tint: tint, interactive: interactive)
+    }
+    /// Glass in any shape, drawn behind the view.
+    func notchGlass<S: Shape>(_ shape: S, tint: Color? = nil, interactive: Bool = false) -> some View {
+        modifier(NotchGlass(shape: shape, tint: tint, interactive: interactive))
+    }
+}
+
+/// Whether system Liquid Glass is used. Off-screen snapshots (`cacheDisplay`) cannot capture it, so the render
+/// tests switch to the frosted macOS 15 look, which they can.
+@MainActor enum LiquidGlass {
+    static var snapshotSafe = false
+    static var available: Bool {
+        if #available(macOS 26, *) { return !snapshotSafe }
+        return false
+    }
+}
+
+extension View {
+    /// `glassGroup` that stays out of the way of off-screen snapshots.
+    @ViewBuilder func notchGlassGroup(spacing: CGFloat) -> some View {
+        if LiquidGlass.available { glassGroup(spacing: spacing) } else { self }
+    }
+}
+
+/// Chrome for NotchKit's own floating windows (basket, floating player): glass over the desktop, dark enough for
+/// white text. Solid with Reduce Transparency, or when `translucent` is off.
+struct NotchPanelBackground: View {
+    var radius: CGFloat
+    var translucent = true
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        if !translucent || reduceTransparency {
+            shape.fill(Color(white: 0.09)).overlay(shape.strokeBorder(.white.opacity(0.12)))
+        } else if LiquidGlass.available {
+            Color.clear.glassSurface(shape, tint: .black.opacity(0.32))
+        } else {
+            ZStack { PanelBlur(); Color.black.opacity(0.35) }.clipShape(shape).overlay(shape.strokeBorder(.white.opacity(0.14)))
+        }
+    }
+}
+
+/// Blurs what is behind the window (the frosted look before macOS 26).
+struct PanelBlur: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.material = .hudWindow; v.blendingMode = .behindWindow; v.state = .active
+        return v
+    }
+    func updateNSView(_ v: NSVisualEffectView, context: Context) {}
+}
+
+/// A row of choices in one glass capsule; the chosen one is lit. Used for tabs and panes.
+struct GlassSegment: View {
+    let title: String, icon: String
+    var on: Bool
+    var tint: Color = Ink.primary
+    var showsTitle = true
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 11.5, weight: .semibold))
+                if showsTitle { Text(title).font(.system(size: 11.5, weight: .semibold)).fixedSize() }
+            }
+            .foregroundStyle(on ? tint : Ink.secondary)
+            .padding(.horizontal, 10).frame(height: 24)
+            .background { if on { Capsule().fill(tint == Ink.primary ? .white.opacity(0.16) : tint.opacity(0.24)).overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 0.5)) } }
+            .contentShape(.capsule)
+        }
+        .buttonStyle(PressStyle()).help(title).accessibilityLabel(title).accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// The one place the notch decides how glass looks, so every tile, button and banner agrees.
+struct NotchGlass<S: Shape>: ViewModifier {
+    let shape: S
+    var tint: Color?
+    var interactive = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func body(content: Content) -> some View {
+        if reduceTransparency {
+            content.background { ZStack { shape.fill(Ink.solidCard); if let tint { shape.fill(tint) } } }
+        } else if LiquidGlass.available {
+            content.glassSurface(shape, tint: tint, interactive: interactive && !reduceMotion)
+        } else {
+            // The frosted look of `glassSurface` before macOS 26. Material over the black notch is nearly black
+            // on its own, so a faint fill keeps tiles visible.
+            content.background {
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    shape.fill(Ink.card)
+                    if let tint { shape.fill(tint) }
+                    shape.stroke(LinearGradient(colors: [.white.opacity(0.2), .white.opacity(0.06)], startPoint: .top, endPoint: .bottom), lineWidth: 0.6)
+                }
+            }
+        }
     }
 }
 
@@ -50,7 +152,7 @@ struct GlyphButton: View {
                 .font(.system(size: size * 0.46, weight: .semibold))
                 .foregroundStyle(tint)
                 .frame(width: size, height: size)
-                .background(filled || hover ? (hover ? Color.white.opacity(0.18) : Ink.card) : .clear, in: .circle)
+                .background { if filled || hover { Color.clear.notchGlass(Circle(), tint: hover ? .white.opacity(0.12) : nil, interactive: true) } }
                 .contentShape(.circle)
         }
         .buttonStyle(PressStyle()).onHover { hover = $0 }.help(label).accessibilityLabel(label)
@@ -73,8 +175,10 @@ struct PillButtonStyle: ButtonStyle {
             .font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
             .padding(.horizontal, 11).padding(.vertical, 5.5)
             .foregroundStyle(prominent ? Color.black : tint)
-            .background(prominent ? tint : tint.opacity(0.16), in: .capsule)
-            .opacity(configuration.isPressed ? 0.7 : 1)
+            .notchGlass(Capsule(), tint: prominent ? tint.opacity(0.9) : (tint == .white ? nil : tint.opacity(0.22)), interactive: true)
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
             .contentShape(.capsule)
     }
 }

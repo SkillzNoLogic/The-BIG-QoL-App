@@ -113,9 +113,9 @@ struct CleanURLSettings: View {
             }
             SettingsGroup("Leave alone in", footer: "Links copied while one of these apps is in front are not cleaned automatically.") {
                 ForEach(f.ignoredApps, id: \.self) { id in
-                    SettingsRow(NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.deletingPathExtension().lastPathComponent ?? id) { Button { f.ignoredApps.removeAll { $0 == id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain).accessibilityLabel("Remove \(id)") }
+                    SettingsRow(NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.deletingPathExtension().lastPathComponent ?? id) { Button { f.ignoredApps.removeAll { $0 == id } } label: { RemoveIcon() }.buttonStyle(.plain).accessibilityLabel("Remove \(id)") }
                 }
-                Button("Add App…") { if let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier, !f.ignoredApps.contains(id) { f.ignoredApps.append(id) } }
+                Button("Add App…", systemImage: "plus") { if let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier, !f.ignoredApps.contains(id) { f.ignoredApps.append(id) } }
             }
             SettingsGroup("Try it") {
                 TextField("Link", text: $sample).textFieldStyle(.roundedBorder)
@@ -125,7 +125,7 @@ struct CleanURLSettings: View {
             SettingsGroup("Rules", footer: "Sites: empty means every site; “example.com” includes its subdomains; “amazon.*” covers amazon.de, amazon.co.uk and so on. Parameters are separated by commas; a trailing * matches the start of a name, as in utm_*.") {
                 ForEach($f.rules) { $r in RuleRow(rule: $r) { f.rules.removeAll { $0.id == r.id } } ; Divider() }
                 HStack {
-                    Button("Add Rule") { f.rules.append(URLRule(name: "New rule")) }
+                    Button("Add Rule", systemImage: "plus") { f.rules.append(URLRule(name: "New rule")) }
                     Spacer()
                     Button("Restore Default Rules") { if confirm("Restore the default rules?", "Your own rules and changes are replaced by the built-in list.", button: "Restore") { f.resetRules() } }
                 }
@@ -145,7 +145,7 @@ private struct RuleRow: View {
                 Toggle("Enabled", isOn: $rule.enabled).labelsHidden()
                 TextField("Name", text: $rule.name).textFieldStyle(.plain).font(.headline)
                 if rule.rewrite == .amazonProduct { Text("+ product links → /dp/ID").font(.caption).foregroundStyle(.secondary) }
-                Button(action: remove) { Image(systemName: "minus.circle") }.buttonStyle(.plain).accessibilityLabel("Remove rule \(rule.name)")
+                Button(action: remove) { RemoveIcon() }.buttonStyle(.plain).accessibilityLabel("Remove rule \(rule.name)")
             }
             TextField("Sites (empty: all)", text: $hosts).textFieldStyle(.roundedBorder).font(.caption).onChange(of: hosts) { rule.hosts = Self.items(hosts) }
             TextField("Parameters", text: $params).textFieldStyle(.roundedBorder).font(.caption).onChange(of: params) { rule.params = Self.items(params) }

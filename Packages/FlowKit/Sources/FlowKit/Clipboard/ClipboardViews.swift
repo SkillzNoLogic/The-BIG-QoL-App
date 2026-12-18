@@ -5,10 +5,10 @@ struct ClipThumb: View {
     let e: ClipEntry; let f: ClipboardFeature; var size: CGFloat = 26
     var body: some View {
         Group {
-            if e.kind == .color, let c = ClipColor.parse(e.text) { RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: c)).overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.separator)) }
-            else if e.kind == .image, let u = f.store?.blobURL(e) { AsyncThumb(url: u, side: size * 2).clipShape(.rect(cornerRadius: 4)) }
+            if e.kind == .color, let c = ClipColor.parse(e.text) { RoundedRectangle(cornerRadius: size * 0.27, style: .continuous).fill(Color(nsColor: c)).overlay(RoundedRectangle(cornerRadius: size * 0.27, style: .continuous).strokeBorder(.white.opacity(0.3), lineWidth: 0.5)) }
+            else if e.kind == .image, let u = f.store?.blobURL(e) { AsyncThumb(url: u, side: size * 2).clipShape(.rect(cornerRadius: size * 0.2, style: .continuous)) }
             else if e.kind == .files, let p = e.files.first { Image(nsImage: IconCache.icon(p)).resizable() }
-            else { Image(systemName: e.icon).foregroundStyle(.secondary) }
+            else { IconTile(e.icon, color: e.kind.tint, size: size) }
         }.frame(width: size, height: size).accessibilityHidden(true)
     }
 }
@@ -26,32 +26,35 @@ struct ClipboardPanel: View {
     @ObservedObject var f: ClipboardFeature
     @ObservedObject var m: ClipboardListModel
     @FocusState private var focused: Bool
+    @Namespace private var selectionSpace
     var body: some View {
         let items = m.items
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search clipboard", text: $m.query).textFieldStyle(.plain).font(.title3).focused($focused)
+            HStack(spacing: 12) {
+                Image(systemName: "magnifyingglass").font(.title3.weight(.medium)).symbolRenderingMode(.hierarchical).foregroundStyle(.secondary)
+                TextField("Search clipboard", text: $m.query).textFieldStyle(.plain).font(.title2).focused($focused)
                 Picker("Type", selection: $m.kind) { Text("All").tag(ClipEntry.Kind?.none); ForEach(ClipEntry.Kind.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) } }.labelsHidden().frame(width: 110)
-            }.padding(.horizontal, 16).frame(height: 50)
-            Divider()
+            }.padding(.horizontal, 20).frame(height: 56)
+            Divider().opacity(0.6).padding(.horizontal, 14)
             if items.isEmpty { EmptyState(f.entries.isEmpty ? "Copy something and it appears here." : "Nothing found", "doc.on.clipboard") }
             else {
                 HStack(spacing: 0) {
                     ScrollViewReader { proxy in
                         ScrollView {
-                            LazyVStack(spacing: 2) { ForEach(Array(items.enumerated()), id: \.element.id) { i, e in row(e, i).id(e.id) } }.padding(8)
+                            LazyVStack(spacing: 2) { ForEach(Array(items.enumerated()), id: \.element.id) { i, e in row(e, i).id(e.id) } }.padding(10)
+                                .animation(Motion.spring, value: m.index)
                         }.onChange(of: m.index) { if let c = m.current { proxy.scrollTo(c.id) } }
                     }.frame(width: 400)
-                    Divider()
-                    if let c = m.current { ClipDetail(e: c, f: f).frame(maxWidth: .infinity, maxHeight: .infinity) }
+                    if let c = m.current { ClipDetail(e: c, f: f).glassWell(radius: GlassStyle.card).padding([.vertical, .trailing], 10).frame(maxWidth: .infinity, maxHeight: .infinity) }
                 }
             }
-            Divider()
             HStack(spacing: 14) {
-                Text(m.marked.count > 1 ? "↩ Paste \(m.marked.count) together" : f.returnAction == .copy ? "↩ Copy" : "↩ Paste"); Text("⌥↩ Plain"); Text("⌘↩ Copy"); Text("⇧↓ Select"); Text("⌘P Pin"); Text("⌘⌫ Delete"); Spacer()
-                if f.stackMode { Label("\(f.stack.count) in stack", systemImage: "square.stack") }
-            }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 14).frame(height: 28)
+                KeyHint("↩", m.marked.count > 1 ? "Paste \(m.marked.count) together" : f.returnAction == .copy ? "Copy" : "Paste"); KeyHint("⌥↩", "Plain"); KeyHint("⌘↩", "Copy"); KeyHint("⇧↓", "Select"); KeyHint("⌘P", "Pin"); KeyHint("⌘⌫", "Delete"); Spacer()
+                if f.stackMode { Label("\(f.stack.count) in stack", systemImage: "square.stack.3d.up.fill").symbolRenderingMode(.hierarchical).padding(.horizontal, 10).padding(.vertical, 4).glassSurface(Capsule(), tint: .accentColor) }
+            }
+            .glassGroup(spacing: 8)
+            .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 18).frame(height: 36)
+            .background(alignment: .top) { Divider().opacity(0.6).padding(.horizontal, 14) }
         }.onAppear { focused = true }
     }
     private func row(_ e: ClipEntry, _ i: Int) -> some View {
@@ -63,12 +66,12 @@ struct ClipboardPanel: View {
                 if f.showSource { Text([e.app, Dates.ago(e.date)].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(on ? .white.opacity(0.8) : .secondary).lineLimit(1) }
             }
             Spacer(minLength: 4)
-            if m.marked.contains(e.id) { Image(systemName: "checkmark.circle.fill") }
+            if m.marked.contains(e.id) { Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.hierarchical) }
             if e.pinned { Image(systemName: "pin.fill").font(.caption) }
             if e.sensitive == true { Image(systemName: "lock.fill").font(.caption).accessibilityLabel("Sensitive") }
             if i < 9 { Text("⌘\(i + 1)").font(.caption2).foregroundStyle(on ? .white.opacity(0.8) : .secondary) }
         }
-        .padding(.horizontal, 8).padding(.vertical, 5).foregroundStyle(on ? .white : .primary).background(on ? Color.accentColor : .clear, in: .rect(cornerRadius: 7)).contentShape(.rect)
+        .padding(.horizontal, 8).padding(.vertical, 6).glassSelection(on, in: selectionSpace).contentShape(.rect)
         .onTapGesture { if NSEvent.modifierFlags.contains(.command) { m.toggleMark(e) } else if on { f.paste(e) } else { m.index = i } }
         .contextMenu { Button("Paste") { f.paste(e) }; Button("Paste as Plain Text") { f.paste(e, plain: true) }; Button("Copy") { f.copy(e) }; Button(e.pinned ? "Unpin" : "Pin") { f.pin(e) }; Button(e.sensitive == true ? "Unmark Sensitive" : "Mark as Sensitive") { f.toggleSensitive(e) }; Button("Delete") { f.delete([e.id]) } }
         .accessibilityElement(children: .combine).accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
@@ -80,10 +83,10 @@ struct ClipDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if e.kind == .image, let u = f.store?.blobURL(e) { AsyncThumb(url: u, side: 340).frame(maxWidth: .infinity, maxHeight: 220) }
-            if e.kind == .color, let c = ClipColor.parse(e.text) { RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: c)).frame(height: 90) }
+            if e.kind == .color, let c = ClipColor.parse(e.text) { RoundedRectangle(cornerRadius: GlassStyle.control, style: .continuous).fill(Color(nsColor: c)).frame(height: 90).shadow(color: Color(nsColor: c).opacity(0.35), radius: 8, y: 3) }
             if !e.text.isEmpty { ScrollView { Text(e.text.prefix(8000)).font(e.kind == .image ? .caption : .system(size: 12)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) } } else { Spacer() }
             Text("\(e.kind.rawValue) · \(e.kind == .image ? "" : "\(e.text.count) characters · ")\(e.date.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary)
-        }.padding(12)
+        }.padding(14)
     }
 }
 
@@ -95,7 +98,7 @@ struct ClipboardWidget: View {
             VStack(spacing: 2) {
                 ForEach(f.search("").prefix(max(1, f.widgetCount))) { e in
                     Button { if f.copy(e) { Toast.show("Copied") } } label: {
-                        HStack(spacing: 7) { ClipThumb(e: e, f: f, size: 16); Text(e.title).lineLimit(1).font(.caption); Spacer(minLength: 0); if e.pinned { Image(systemName: "pin.fill").font(.caption2) } }.padding(.horizontal, 6).frame(height: 24).contentShape(.rect)
+                        HStack(spacing: 7) { ClipThumb(e: e, f: f, size: 16); Text(e.title).lineLimit(1).font(.caption); Spacer(minLength: 0); if e.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary) } }.padding(.horizontal, 6).frame(height: 24).contentShape(.rect(cornerRadius: 8, style: .continuous))
                     }.buttonStyle(.plain)
                 }
                 Spacer(minLength: 0)
@@ -145,10 +148,15 @@ struct ClipboardSettings: View {
                 SettingsRow("Paste stack", detail: "Copy several things, then paste them one after another.") { Button(f.stackMode ? "Stop" : "Start") { f.toggleStack() }.disabled(!f.isRunning) } }
             SettingsGroup("Never save from", footer: "Anything marked as a password is skipped in every app.") {
                 ForEach(f.denied, id: \.self) { id in
-                    SettingsRow(NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.deletingPathExtension().lastPathComponent ?? Self.names[id] ?? id) { Button { f.denied.removeAll { $0 == id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain).accessibilityLabel("Remove \(id)") }
+                    SettingsRow(NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.deletingPathExtension().lastPathComponent ?? Self.names[id] ?? id) { Button { f.denied.removeAll { $0 == id } } label: { RemoveIcon() }.buttonStyle(.plain).accessibilityLabel("Remove \(id)") }
                 }
-                Button("Add App…") { if let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier, !f.denied.contains(id) { f.denied.append(id) } }
+                Button("Add App…", systemImage: "plus") { if let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier, !f.denied.contains(id) { f.denied.append(id) } }
             }
         }
     }
+}
+
+extension ClipEntry.Kind {
+    /// Colour of the icon tile for entries without a picture of their own.
+    var tint: Color { switch self { case .text: .gray; case .rich: .indigo; case .link: .blue; case .color: .orange; case .image: .teal; case .files: .blue } }
 }

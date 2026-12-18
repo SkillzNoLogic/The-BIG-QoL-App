@@ -122,27 +122,35 @@ struct AgentPanel: View {
     @FocusState private var focus: Bool
     var body: some View {
         VStack(spacing: 0) {
-            HStack { Text("AI Agent").font(.headline); if f.running { ProgressView().controlSize(.small) }; Spacer(); if f.running { Button("Stop") { f.cancel() } }; Button("New Task") { f.reset() }.disabled(f.entries.isEmpty); Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction) }.padding(12)
-            Divider()
+            PanelHeader(title: "AI Agent", symbol: "brain", color: .indigo) {
+                if f.running { ProgressView().controlSize(.small); Button("Stop", systemImage: "stop.fill") { f.cancel() }.glassButtonStyle() }
+                Button("New Task", systemImage: "plus") { f.reset() }.glassButtonStyle().disabled(f.entries.isEmpty)
+                CloseButton(action: close).keyboardShortcut(.cancelAction)
+            }.padding(.horizontal, 16).padding(.vertical, 12)
             if f.entries.isEmpty { EmptyState("Describe a task, for example “Find the newest invoice PDF in Downloads”.", "brain") }
-            else { ScrollView { LazyVStack(alignment: .leading, spacing: 10) { ForEach(f.entries) { row($0) } }.padding(14) }.defaultScrollAnchor(.bottom) }
+            else { ScrollView { LazyVStack(alignment: .leading, spacing: 10) { ForEach(f.entries) { row($0).transition(.opacity) } }.padding(16).glassGroup(spacing: 10).animation(Motion.spring, value: f.entries.count) }.defaultScrollAnchor(.bottom) }
             if let p = f.pending {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label(p.title, systemImage: "exclamationmark.shield").font(.headline)
-                    ScrollView([.vertical, .horizontal]) { Text(p.detail).font(.system(size: 12, design: .monospaced)).textSelection(.enabled).fixedSize().frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 130).padding(8).background(.background.opacity(0.7), in: .rect(cornerRadius: 6))
-                    HStack { Spacer(); Button("Don’t Allow") { f.respond(false) }; Button("Allow Once") { f.respond(true) } }
-                }.padding(12).background(.orange.opacity(0.15))
+                    Label(p.title, systemImage: "exclamationmark.shield.fill").symbolRenderingMode(.hierarchical).foregroundStyle(.orange).font(.headline)
+                    ScrollView([.vertical, .horizontal]) { Text(p.detail).font(.system(size: 12, design: .monospaced)).textSelection(.enabled).fixedSize().frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 130).padding(8).glassWell()
+                    HStack { Spacer(); Button("Don’t Allow") { f.respond(false) }.glassButtonStyle(); Button("Allow Once") { f.respond(true) }.glassButtonStyle(prominent: true) }.glassGroup()
+                }.padding(14).glassCard(radius: GlassStyle.card, tint: .orange).padding(.horizontal, 12).padding(.bottom, 8)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            Divider()
-            HStack { TextField("Task", text: $f.draft, axis: .vertical).lineLimit(1...5).textFieldStyle(.plain).focused($focus).onSubmit { f.send(f.draft) }; Button { f.send(f.draft) } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }.buttonStyle(.plain).disabled(f.running || f.draft.trimmed.isEmpty).accessibilityLabel("Send") }.padding(12)
-        }.onAppear { focus = true }
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("Task", text: $f.draft, axis: .vertical).lineLimit(1...5).textFieldStyle(.plain).focused($focus).onSubmit { f.send(f.draft) }.padding(.vertical, 5)
+                Button { f.send(f.draft) } label: { Image(systemName: "arrow.up").font(.system(size: 12, weight: .bold)).frame(width: 14, height: 14) }.glassButtonStyle(prominent: true).buttonBorderShape(.circle).disabled(f.running || f.draft.trimmed.isEmpty).accessibilityLabel("Send")
+            }
+            .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 5)
+            .glassCard(radius: 20).padding([.horizontal, .bottom], 12)
+        }.animation(Motion.spring, value: f.pending != nil).onAppear { focus = true }
     }
     @ViewBuilder private func row(_ e: AgentFeature.Entry) -> some View {
         switch e.kind {
-        case .user: HStack { Spacer(minLength: 60); Text(e.text).padding(.horizontal, 11).padding(.vertical, 7).background(Color.accentColor.opacity(0.22), in: .rect(cornerRadius: 12)) }
-        case .text: MessageText(text: e.text)
-        case .tool: VStack(alignment: .leading, spacing: 2) { Label(e.text, systemImage: "wrench.and.screwdriver").font(.callout.weight(.medium)); Text(e.detail).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(4).textSelection(.enabled) }
-        case .result, .failure: DisclosureGroup { Text(e.text).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) } label: { Label(e.kind == .failure ? "Failed" : "Result", systemImage: e.kind == .failure ? "xmark.circle" : "checkmark.circle").font(.caption).foregroundStyle(e.kind == .failure ? .orange : .secondary) }
+        case .user: HStack { Spacer(minLength: 60); Text(e.text).textSelection(.enabled).padding(.horizontal, 13).padding(.vertical, 8).glassCard(radius: GlassStyle.card, tint: .accentColor) }
+        case .text: MessageText(text: e.text).padding(.horizontal, 13).padding(.vertical, 9).glassCard(radius: GlassStyle.card).padding(.trailing, 40)
+        case .tool: VStack(alignment: .leading, spacing: 2) { Label(e.text, systemImage: "wrench.and.screwdriver.fill").symbolRenderingMode(.hierarchical).font(.callout.weight(.medium)); Text(e.detail).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(4).textSelection(.enabled) }
+        case .result, .failure: DisclosureGroup { Text(e.text).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) } label: { Label(e.kind == .failure ? "Failed" : "Result", systemImage: e.kind == .failure ? "xmark.circle.fill" : "checkmark.circle.fill").symbolRenderingMode(.hierarchical).font(.caption).foregroundStyle(e.kind == .failure ? .orange : .secondary) }
         case .note: Text(e.text).font(.callout).foregroundStyle(.orange)
         }
     }
@@ -161,7 +169,7 @@ struct AgentSettings: View {
                 Button("Open Agent") { f.show() }.disabled(!f.isRunning)
             }
             SettingsGroup("Instructions", footer: "Sent at the start of every task.") {
-                TextEditor(text: $f.system).font(.callout).frame(height: 80).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
+                TextEditor(text: $f.system).font(.callout).scrollContentBackground(.hidden).padding(6).frame(height: 80).glassWell()
                 if f.system != AgentFeature.defaultSystem { Button("Restore Default Instructions") { f.system = AgentFeature.defaultSystem } }
             }
             AIRequestSettings(temperature: $f.temperature, maxTokens: $f.maxTokens, provider: AISettings.shared.provider)
@@ -287,11 +295,11 @@ struct CodingAgentsView: View {
         if f.agents.isEmpty && f.sessions.isEmpty { EmptyState("No coding agents running", "terminal") }
         else {
             VStack(spacing: 5) {
-                ForEach(f.agents) { a in let on = f.activity.busy.contains(a.pid); HStack { Circle().fill(on ? .green : .secondary).frame(width: 7, height: 7).accessibilityHidden(true); Text(a.tool); Text(a.folder.map { ($0 as NSString).lastPathComponent } ?? "").foregroundStyle(.secondary).lineLimit(1); Spacer(); Text("\(on ? "Working" : "Quiet") · \(a.elapsed)").foregroundStyle(.secondary) }.font(.caption) }
+                ForEach(f.agents) { a in let on = f.activity.busy.contains(a.pid); HStack { Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(on ? .green : .secondary).symbolEffect(.pulse, isActive: on).accessibilityHidden(true); Text(a.tool); Text(a.folder.map { ($0 as NSString).lastPathComponent } ?? "").foregroundStyle(.secondary).lineLimit(1); Spacer(); Text("\(on ? "Working" : "Quiet") · \(a.elapsed)").foregroundStyle(.secondary) }.font(.caption) }
                 ForEach(f.sessions) { s in
                     let on = s.isWorking(f.now)
                     HStack {
-                        Circle().fill(on ? .green : .secondary).frame(width: 7, height: 7).accessibilityHidden(true)
+                        Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(on ? .green : .secondary).symbolEffect(.pulse, isActive: on).accessibilityHidden(true)
                         Text(s.tool); Text(s.folder.map { ($0 as NSString).lastPathComponent } ?? "").foregroundStyle(.secondary).lineLimit(1)
                         Spacer()
                         Text(on ? (["Working", s.activity, s.started.map { Dates.duration(f.now.timeIntervalSince($0)) }].compactMap { $0 }.joined(separator: " · ")) : "Idle · \(Dates.ago(s.lastActivity))").foregroundStyle(.secondary).lineLimit(1)

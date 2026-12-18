@@ -237,12 +237,12 @@ struct CalendarPage: View {
                             Text(d, format: .dateTime.weekday(.narrow)).font(.system(size: 9.5, weight: .semibold)).foregroundStyle(on ? Color.black.opacity(0.6) : Ink.tertiary)
                             Text(d, format: .dateTime.day()).font(.system(size: 14, weight: .semibold, design: .rounded)).foregroundStyle(on ? .black : i == 0 ? f.badge.color(Ink.red) : i < 0 ? Ink.tertiary : Ink.primary)
                             Circle().fill(on ? .black.opacity(0.5) : Ink.secondary).frame(width: 3.5, height: 3.5).opacity(AgendaEvent.on(d, f.events).isEmpty ? 0 : 1)
-                        }.frame(maxWidth: .infinity).frame(height: 44).background(on ? Color.white : .clear, in: .rect(cornerRadius: 11, style: .continuous)).contentShape(.rect)
+                        }.frame(maxWidth: .infinity).frame(height: 44).background { if on { Color.clear.notchCard(11, tint: .white.opacity(0.95)) } }.contentShape(.rect)
                     }.buttonStyle(PressStyle()).accessibilityLabel(d.formatted(date: .complete, time: .omitted)).accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
             if list.isEmpty { EmptyHint(icon: "sun.max", title: cal.isDateInToday(f.day) ? "Nothing today" : "Nothing planned") }
-            else { ScrollView { LazyVStack(spacing: 6) { ForEach(list) { e in EventRow(e: e, clock: f.clock, showLocation: f.showLocation, showJoin: f.showJoin) { f.join(e) } } } }.scrollIndicators(.never) }
+            else { ScrollView { LazyVStack(spacing: 6) { ForEach(list) { e in EventRow(e: e, clock: f.clock, showLocation: f.showLocation, showJoin: f.showJoin) { f.join(e) }.padding(.leading, 8).padding(.trailing, 6).padding(.vertical, 3).notchCard(11) } }.notchGlassGroup(spacing: 3) }.scrollIndicators(.never) }
             NotchField("New event, for example “Lunch with Sam Friday at 12:30”", text: $text, icon: "plus") { error = f.quickAdd(text); if error == nil { text = "" } }
                 .overlay(alignment: .trailing) { if let error { Text(error).font(.system(size: 11)).foregroundStyle(Ink.red).padding(.trailing, 10) } }
         }

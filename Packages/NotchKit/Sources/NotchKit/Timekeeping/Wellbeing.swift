@@ -132,7 +132,7 @@ struct MeditationPage: View {
                         ForEach(f.patterns) { p in
                             Button { f.patternID = p.id } label: {
                                 HStack { Text(p.title).font(.system(size: 12.5, weight: .medium)); Spacer(); if f.patternID == p.id { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(f.tint) } }
-                                    .padding(.horizontal, 11).frame(height: 28).background(f.patternID == p.id ? f.tint.opacity(0.16) : Ink.card, in: .rect(cornerRadius: 9, style: .continuous))
+                                    .padding(.horizontal, 11).frame(height: 28).notchCard(9, tint: f.patternID == p.id ? f.tint.opacity(0.3) : nil)
                             }.buttonStyle(PressStyle()).accessibilityAddTraits(f.patternID == p.id ? .isSelected : [])
                         }
                     }

@@ -154,15 +154,18 @@ struct ImageToolsPanel: View {
     private func go(_ u: [URL]) { convert ? f.convert(u) : f.removeBackground(u) }
     var body: some View {
         VStack(spacing: 10) {
-            HStack { Picker("Mode", selection: $convert) { Text("Remove Background").tag(false); Text("Convert to \(f.format)").tag(true) }.pickerStyle(.segmented).labelsHidden(); Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction) }
+            HStack { GlassTabs(items: [false, true], selection: $convert, title: { $0 ? "Convert to \(f.format)" : "Remove Background" }, icon: { $0 ? "arrow.triangle.2.circlepath" : "person.crop.rectangle" }); Spacer(minLength: 4); CloseButton(action: close).keyboardShortcut(.cancelAction) }
             ZStack {
-                if let r = f.result { Image(nsImage: r).resizable().scaledToFit().padding(8).frame(maxWidth: .infinity, maxHeight: .infinity).background(Checkerboard().clipShape(.rect(cornerRadius: 10))).onDrag { NSItemProvider(object: r) } }
+                if let r = f.result { Image(nsImage: r).resizable().scaledToFit().padding(8).frame(maxWidth: .infinity, maxHeight: .infinity).background(Checkerboard().clipShape(.rect(cornerRadius: GlassStyle.card, style: .continuous))).transition(.scale(scale: 0.96).combined(with: .opacity)).onDrag { NSItemProvider(object: r) } }
                 else { DropZone(text: "Drop pictures here or click to choose", icon: "photo.badge.arrow.down", over: over).onTapGesture { go(pickFiles()) } }
-                if f.busy { ProgressView().padding().background(.regularMaterial, in: .rect(cornerRadius: 10)) }
-            }.onFileDrop($over, go)
+                if f.busy { ProgressView().padding().glassCard(radius: GlassStyle.control) }
+            }.animation(Motion.spring, value: f.result).onFileDrop($over, go)
             if let m = f.message { Text(m).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-            HStack { Button("Choose…") { go(pickFiles()) }; Button("From Clipboard") { f.fromClipboard() }; Spacer(); Button("Copy") { f.copy() }.disabled(f.result == nil) }
-        }.padding(14)
+            HStack {
+                HStack { Button("Choose…", systemImage: "folder") { go(pickFiles()) }.glassButtonStyle(); Button("From Clipboard", systemImage: "doc.on.clipboard") { f.fromClipboard() }.glassButtonStyle() }.glassGroup()
+                Spacer(); Button("Copy", systemImage: "doc.on.doc") { f.copy() }.glassButtonStyle(prominent: true).disabled(f.result == nil)
+            }
+        }.padding(16)
     }
 }
 enum CutoutFill: String, Codable, CaseIterable { case transparent = "Transparent", white = "White", black = "Black", grey = "Light grey"

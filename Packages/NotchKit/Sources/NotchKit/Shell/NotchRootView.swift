@@ -28,7 +28,7 @@ struct NotchRootView: View {
                 shape.fill(.black)
                     .shadow(color: .black.opacity(phase == .closed ? 0 : feature.shadow), radius: phase == .expanded ? 18 : 8, y: phase == .expanded ? 8 : 3)
                     .mask { Rectangle().padding(-NotchLayout.margin).overlay(shape.blendMode(.destinationOut)).compositingGroup() }
-                NotchFill(style: fill, tint: feature.tint.color(Ink.blue), tintStrength: feature.tintStrength, darkness: feature.glassDarkness).clipShape(shape)
+                NotchFill(style: fill, shape: shape, tint: feature.tint.color(Ink.blue), tintStrength: feature.tintStrength, darkness: feature.glassDarkness)
             }
             content.frame(width: size.width, height: size.height, alignment: .top).clipShape(shape.inset(shoulder: display.shoulder))
             // Keeps the edge readable on dark wallpapers and over dark windows.
@@ -128,9 +128,12 @@ struct PeekContent: View {
                     }
                     Spacer(minLength: 4)
                     ForEach(display.activities.dropFirst().prefix(3)) { o in
-                        o.leading().font(.system(size: 11, weight: .semibold)).frame(width: 24, height: 24).background(Ink.card, in: .circle).help(o.title)
+                        o.leading().font(.system(size: 11, weight: .semibold)).frame(width: 24, height: 24).notchGlass(Circle()).help(o.title)
                     }
-                }.padding(.horizontal, 18).frame(height: 38)
+                }
+                .padding(.leading, 12).padding(.trailing, 5).frame(height: 32)
+                .notchCard(12)
+                .padding(.horizontal, 6).frame(height: 38)
             } else {
                 if l.hasHardwareNotch { Color.clear.frame(height: l.stripHeight) }
                 HStack(alignment: .firstTextBaseline) {
@@ -172,7 +175,8 @@ struct ExpandedContent: View {
             }
             .font(.system(size: 12, weight: .semibold)).lineLimit(1)
             .padding(.horizontal, 14).frame(height: 32)
-            .background(Color(white: 0.17), in: .capsule).overlay(Capsule().stroke(Ink.hairline))
+            .notchGlass(Capsule())
+            .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
             .padding(.bottom, 10).transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
@@ -189,6 +193,9 @@ struct NotchHeader: View {
                     tab(NotchDisplay.homeTab, "Home", "square.grid.2x2.fill")
                     ForEach(display.visiblePages) { p in tab(p.id, p.title, p.icon) }
                 }
+                .padding(2)
+                .notchGlass(Capsule())
+                .padding(.vertical, 2).padding(.trailing, 10)
             }
             .onAppear { proxy.scrollTo(display.tab, anchor: .center) }
             .onChange(of: display.tab) { withAnimation(Motion.content) { proxy.scrollTo(display.tab, anchor: .center) } }
@@ -228,7 +235,7 @@ struct NotchHeader: View {
             }
             .foregroundStyle(on ? Ink.primary : Ink.secondary)
             .padding(.horizontal, on ? 9 : 6).frame(height: 24)
-            .background { if on { Capsule().fill(.white.opacity(0.14)).matchedGeometryEffect(id: "tab", in: ns) } }
+            .background { if on { Capsule().fill(.white.opacity(0.16)).overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 0.5)).matchedGeometryEffect(id: "tab", in: ns) } }
             .contentShape(.capsule)
         }
         .id(id).buttonStyle(PressStyle()).help(title).accessibilityLabel(title).accessibilityAddTraits(on ? .isSelected : [])
@@ -236,16 +243,27 @@ struct NotchHeader: View {
 }
 
 /// See-through fills of the shape. Solid black is drawn by the shape itself.
-struct NotchFill: View {
+/// Frosted is real Liquid Glass on macOS 26+, a behind-window blur before, and black with Reduce Transparency.
+struct NotchFill<S: Shape>: View {
     let style: NotchBackground
+    let shape: S
     var tint: Color
     var tintStrength: Double
     var darkness: Double
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     var body: some View {
         switch style {
-        case .solid: Color.black
-        case .tinted: ZStack { Color.black; tint.opacity(tintStrength.clamped(0...1)) }
-        case .glass: ZStack { BlurView(material: .hudWindow); Color.black.opacity(darkness.clamped(0...1)) }
+        case .solid: shape.fill(.black)
+        case .tinted: ZStack { Color.black; tint.opacity(tintStrength.clamped(0...1)) }.clipShape(shape)
+        case .glass:
+            if reduceTransparency {
+                shape.fill(.black)
+            } else if LiquidGlass.available, #available(macOS 26, *) {
+                // Darkness tints the glass itself, so the glass keeps its edge highlights.
+                Color.clear.glassEffect(.regular.tint(.black.opacity(darkness.clamped(0...1))), in: shape)
+            } else {
+                ZStack { BlurView(material: .hudWindow); Color.black.opacity(darkness.clamped(0...1)) }.clipShape(shape)
+            }
         }
     }
 }

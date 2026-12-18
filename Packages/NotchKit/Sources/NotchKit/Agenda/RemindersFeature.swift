@@ -164,7 +164,7 @@ struct RemindersPage: View {
             NotchField("New reminder, for example “Water plants tomorrow at 9”", text: $text, icon: "plus") { error = f.add(text); if error == nil { text = "" } }
                 .overlay(alignment: .trailing) { if let error { Text(error).font(.system(size: 11)).foregroundStyle(Ink.red).padding(.trailing, 10) } }
             if f.shown.isEmpty { EmptyHint(icon: "checkmark.circle", title: "All done") }
-            else { ScrollView { LazyVStack(spacing: 7) { ForEach(f.shown) { ReminderRow(f: f, r: $0) } } }.scrollIndicators(.never) }
+            else { ScrollView { LazyVStack(spacing: 6) { ForEach(f.shown) { ReminderRow(f: f, r: $0).padding(.horizontal, 10).frame(height: 32).notchCard(10) } }.notchGlassGroup(spacing: 3) }.scrollIndicators(.never) }
         }
     }
 }
