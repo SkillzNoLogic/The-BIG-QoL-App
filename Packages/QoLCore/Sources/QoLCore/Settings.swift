@@ -8,7 +8,7 @@ public enum Settings {
     /// Isolated suite under tests / self-test so that the user's settings are never touched.
     nonisolated(unsafe) public static let defaults: UserDefaults = {
         let p = ProcessInfo.processInfo
-        let isolated = p.arguments.contains { $0 == "--selftest" || $0 == "--snapshot" } || isTesting
+        let isolated = p.arguments.contains { $0 == "--selftest" || $0 == "--snapshot" || $0 == "--window-snapshot" } || isTesting
         guard isolated else { return .standard }
         let name = "com.skillznologic.bigqol.isolated"
         let d = UserDefaults(suiteName: name)!

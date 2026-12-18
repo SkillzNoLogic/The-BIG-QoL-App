@@ -25,6 +25,12 @@ MainActor.assumeIsolated {
         app.setActivationPolicy(.prohibited)
         exit(DevTools.selfTest())
     }
+    if let i = arguments.firstIndex(of: "--window-snapshot"), arguments.count > i + 1 {
+        app.setActivationPolicy(.accessory)
+        let dir = URL(fileURLWithPath: arguments[i + 1])
+        Task { @MainActor in await DevTools.windowSnapshot(to: dir); exit(0) }
+        app.run()
+    }
     if let i = arguments.firstIndex(of: "--snapshot"), arguments.count > i + 1 {
         app.setActivationPolicy(.prohibited)
         DevTools.snapshot(to: URL(fileURLWithPath: arguments[i + 1])); exit(0)

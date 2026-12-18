@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import ScreenCaptureKit
 import QoLCore
 
 /// Command line modes used by CI and for docs. They use an isolated settings suite and never start a feature.
@@ -47,6 +48,38 @@ import QoLCore
         print("\(fs.count) features, \(commands.count) commands, \(widgets.count) widgets, \(problems.count) problems")
         problems.forEach { print("  ✗ \($0)") }
         return problems.isEmpty ? 0 : 1
+    }
+
+    /// Real windows (so Liquid Glass is composited by the window server), kept behind the desktop icons and captured one by one.
+    static func windowSnapshot(to dir: URL) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        Settings.defaults.set(true, forKey: "app.onboarded")
+        for id in ["window-snap", "screenshot-tool", "calendar-widget", "trash-reminder", "notch", "launcher"] { Settings.defaults.set(true, forKey: "feature.\(id).enabled") }
+        let views: [(String, AnyView, CGSize)] = [
+            ("window-home", AnyView(RootView()), CGSize(width: 1100, height: 760)),
+            ("window-feature", AnyView(FeaturePage(feature: FeatureRegistry.shared.feature("window-snap")!) {}.background { AmbientBackground(colors: [.indigo, .blue, .purple, .teal]) }), CGSize(width: 820, height: 900)),
+            ("window-list", AnyView(FeatureList(title: "", features: FeatureRegistry.shared.features.filter { $0.info.category == .windows }) { _ in }.background { AmbientBackground(colors: [.indigo, .blue, .purple, .teal]) }), CGSize(width: 820, height: 760)),
+            ("window-setup", AnyView(PermissionSetupView {}), CGSize(width: 820, height: 560)),
+        ]
+        for (name, view, size) in views {
+            for dark in [false, true] {
+                let w = NSWindow(contentRect: CGRect(x: 40, y: 40, width: size.width, height: size.height), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+                w.titlebarAppearsTransparent = true; w.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) - 1)
+                w.contentView = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+                w.orderBack(nil)
+                try? await Task.sleep(for: .seconds(1.5))
+                if let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false),
+                   let sw = content.windows.first(where: { $0.windowID == CGWindowID(w.windowNumber) }) {
+                    let cfg = SCStreamConfiguration(); cfg.width = Int(size.width * 2); cfg.height = Int(size.height * 2); cfg.showsCursor = false
+                    if let img = try? await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: sw), configuration: cfg) {
+                        let rep = NSBitmapImageRep(cgImage: img)
+                        try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
+                    }
+                }
+                w.orderOut(nil)
+            }
+        }
     }
 
     static func snapshot(to dir: URL) {

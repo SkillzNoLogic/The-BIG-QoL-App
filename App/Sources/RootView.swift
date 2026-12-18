@@ -31,25 +31,37 @@ struct RootView: View {
     private var main: some View {
         NavigationSplitView {
             List(selection: $nav.selection) {
-                Label("Home", systemImage: "house").tag(Navigation.Item.home)
+                Label { Text("Home") } icon: { IconTile("house.fill", color: .accentColor, size: 22) }.tag(Navigation.Item.home)
                 Section("Features") {
                     ForEach(FeatureCategory.allCases) { c in
-                        Label(c.rawValue, systemImage: c.icon)
+                        Label { Text(c.rawValue) } icon: { IconTile(c.icon, color: c.color, size: 22) }
                             .badge(registry.features.filter { $0.info.category == c && $0.isRunning }.count)
                             .tag(Navigation.Item.category(c))
                     }
                 }
                 Section("App") {
-                    Label("Permissions", systemImage: "lock.shield").tag(Navigation.Item.permissions)
-                    Label("Shortcuts", systemImage: "command").tag(Navigation.Item.shortcuts)
-                    Label("General", systemImage: "gearshape").tag(Navigation.Item.general)
+                    Label { Text("Permissions") } icon: { IconTile("lock.shield.fill", color: .blue, size: 22) }.tag(Navigation.Item.permissions)
+                    Label { Text("Shortcuts") } icon: { IconTile("command", color: .gray, size: 22) }.tag(Navigation.Item.shortcuts)
+                    Label { Text("General") } icon: { IconTile("gearshape.fill", color: .gray, size: 22) }.tag(Navigation.Item.general)
                 }
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 215)
         } detail: {
             detail
+                .scrollContentBackground(.hidden)
+                .background { AmbientBackground(colors: ambient) }
         }
         .searchable(text: $query, placement: .sidebar, prompt: "Find a feature")
+    }
+
+    /// The backdrop follows the area you are in.
+    private var ambient: [Color] {
+        let c: Color = {
+            if let id = nav.feature, let f = registry.feature(id) { return f.info.category.color }
+            if case .category(let c) = nav.selection ?? .home { return c.color }
+            return .accentColor
+        }()
+        return [c, .indigo, c.mix(with: .purple, by: 0.5), .teal]
     }
 
     @ViewBuilder private var detail: some View {
@@ -113,8 +125,9 @@ struct Badges: View {
         if info.risk == .dangerous { tag("Lowers security", .red) }
     }
     private func tag(_ s: String, _ c: Color) -> some View {
-        Text(s).font(.caption2.weight(.medium)).foregroundStyle(c)
-            .padding(.horizontal, 6).padding(.vertical, 2).background(c.opacity(0.12), in: .capsule).fixedSize()
+        Text(s).font(.caption2.weight(.semibold)).foregroundStyle(c)
+            .padding(.horizontal, 7).padding(.vertical, 2).background(c.opacity(0.14), in: .capsule)
+            .overlay(Capsule().strokeBorder(c.opacity(0.25), lineWidth: 0.5)).fixedSize()
     }
 }
 
@@ -130,7 +143,7 @@ struct FeatureList: View {
                     HStack(spacing: 12) {
                         Button { open(f.id) } label: {
                             HStack(spacing: 12) {
-                                Image(systemName: f.info.icon).font(.title3).frame(width: 30).foregroundStyle(.tint)
+                                IconTile(f.info.icon, color: f.info.category.color, size: 36)
                                 VStack(alignment: .leading, spacing: 3) {
                                     HStack(spacing: 6) { Text(f.info.title).fontWeight(.medium); Badges(info: f.info) }
                                     Text(f.info.summary).font(.callout).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
@@ -142,10 +155,10 @@ struct FeatureList: View {
                         FeatureToggle(feature: f)
                         Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
                     }
-                    .padding(12)
-                    .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
+                    .padding(.horizontal, 14).padding(.vertical, 12)
+                    .glassCard(radius: GlassStyle.card, interactive: true)
                 }
-            }.padding(20)
+            }.padding(20).frame(maxWidth: 900).frame(maxWidth: .infinity)
         }
         .navigationTitle(title)
     }
@@ -158,19 +171,21 @@ struct FeaturePage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                HStack(alignment: .top, spacing: 14) {
-                    Image(systemName: feature.info.icon).font(.largeTitle).foregroundStyle(.tint).frame(width: 44)
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack { Text(feature.info.title).font(.title2.bold()); Badges(info: feature.info) }
+                HStack(alignment: .center, spacing: 16) {
+                    IconTile(feature.info.icon, color: feature.info.category.color, size: 60)
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 8) { Text(feature.info.title).font(.largeTitle.bold()); Badges(info: feature.info) }
                         Text(feature.info.summary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         StateLabel(feature: feature)
                     }
                     Spacer()
-                    FeatureToggle(feature: feature)
+                    FeatureToggle(feature: feature).controlSize(.large)
                 }
+                .padding(20)
+                .glassCard(radius: GlassStyle.panel, tint: feature.info.category.color.opacity(0.35))
                 if case .needsPermission(let missing) = feature.state {
                     SettingsGroup("Permission needed", footer: "The feature starts on its own once access is granted.") {
-                        ForEach(missing) { p in SettingsRow(p.title) { Button("Allow…") { Permissions.shared.request(p) } } }
+                        ForEach(missing) { p in SettingsRow(p.title) { Button("Allow…") { Permissions.shared.request(p) }.glassButtonStyle(prominent: true) } }
                     }
                 }
                 if let l = feature.info.limitations { SettingsGroup("Good to know") { Text(l).fixedSize(horizontal: false, vertical: true) } }
@@ -185,7 +200,7 @@ struct FeaturePage: View {
                         SettingsRow("Reset this feature's settings", detail: feature.hasCustomSettings ? "Puts every option on this page back to how it started. Your shortcuts and whether the feature is on stay as they are." : "Everything on this page is at its default.") {
                             Button("Reset…") {
                                 if confirm("Reset \(feature.info.title)?", "Every option on this page goes back to its default.", button: "Reset", destructive: false) { feature.resetSettings() }
-                            }.disabled(!feature.hasCustomSettings)
+                            }.glassButtonStyle().disabled(!feature.hasCustomSettings)
                         }
                     }
                 }

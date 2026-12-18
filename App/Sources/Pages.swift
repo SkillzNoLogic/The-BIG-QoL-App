@@ -3,37 +3,81 @@ import QoLCore
 
 struct HomeView: View {
     @ObservedObject private var registry = FeatureRegistry.shared
+    @ObservedObject private var updater = Updater.shared
     private let favourites = ["notch", "launcher", "window-snap", "scroll-reverser", "display-control", "app-volume", "system-cleaner", "clipboard", "stay-awake"]
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                let on = registry.features.filter(\.isRunning).count
-                Text("\(on) of \(registry.features.count) features on").font(.title2.bold())
+            VStack(alignment: .leading, spacing: 22) {
+                hero
                 let trouble = registry.features.filter { if case .off = $0.state { false } else { !$0.isRunning } }
                 if !trouble.isEmpty {
                     SettingsGroup("Needs attention") {
                         ForEach(trouble) { f in
-                            HStack { VStack(alignment: .leading) { Text(f.info.title); StateLabel(feature: f) }; Spacer(); Button("Open") { Navigation.shared.open(feature: f.id) } }
+                            HStack(spacing: 12) {
+                                IconTile(f.info.icon, color: f.info.category.color, size: 28)
+                                VStack(alignment: .leading) { Text(f.info.title); StateLabel(feature: f) }
+                                Spacer()
+                                Button("Open") { Navigation.shared.open(feature: f.id) }.glassButtonStyle()
+                            }
                         }
                     }
                 }
-                Text("Popular").font(.headline)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 12)], spacing: 12) {
+                section("Popular")
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 14)], spacing: 14) {
                     ForEach(favourites.compactMap(registry.feature)) { f in
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack { Image(systemName: f.info.icon).font(.title2).foregroundStyle(.tint); Spacer(); FeatureToggle(feature: f) }
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack { IconTile(f.info.icon, color: f.info.category.color, size: 40); Spacer(); FeatureToggle(feature: f) }
                             Button { Navigation.shared.open(feature: f.id) } label: {
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(f.info.title).fontWeight(.medium)
+                                    Text(f.info.title).font(.headline)
                                     Text(f.info.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
                                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
                             }.buttonStyle(.plain)
-                        }.padding(12).background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 12))
+                        }
+                        .padding(14).glassCard(radius: GlassStyle.card, interactive: true)
                     }
                 }
-            }.padding(24)
+                section("Browse")
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 12)], spacing: 12) {
+                    ForEach(FeatureCategory.allCases) { c in
+                        let all = registry.features.filter { $0.info.category == c }
+                        Button { Navigation.shared.selection = .category(c) } label: {
+                            HStack(spacing: 10) {
+                                IconTile(c.icon, color: c.color, size: 30)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(c.rawValue).fontWeight(.medium).lineLimit(1)
+                                    Text("\(all.filter(\.isRunning).count) of \(all.count) on").font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 0)
+                            }.padding(12).contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .glassCard(radius: 16, interactive: true)
+                    }
+                }
+            }.padding(28).frame(maxWidth: 980).frame(maxWidth: .infinity)
         }.navigationTitle("Home")
     }
+
+    private var hero: some View {
+        let on = registry.features.filter(\.isRunning).count
+        return HStack(spacing: 18) {
+            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 76, height: 76).shadow(color: .black.opacity(0.25), radius: 10, y: 5)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("The BIG QoL App").font(.largeTitle.bold())
+                Text("\(on) of \(registry.features.count) features on · version \(updater.currentText)").foregroundStyle(.secondary)
+                if let r = updater.available {
+                    Button("Update to \(r.version?.description ?? r.tag_name)") { Navigation.shared.selection = .general }.glassButtonStyle(prominent: true).padding(.top, 4)
+                }
+            }
+            Spacer()
+            Gauge(value: Double(on), in: 0...Double(max(registry.features.count, 1))) { Text("On") } currentValueLabel: { Text("\(on)").font(.title3.bold()) }
+                .gaugeStyle(.accessoryCircularCapacity).tint(.accentColor).scaleEffect(1.25)
+        }
+        .padding(22)
+        .glassCard(radius: GlassStyle.panel, tint: .accentColor.opacity(0.25))
+    }
+    private func section(_ t: String) -> some View { Text(t).font(.title3.bold()).padding(.leading, 4).padding(.top, 4) }
 }
 
 struct PermissionsView: View {
@@ -45,28 +89,28 @@ struct PermissionsView: View {
             VStack(alignment: .leading, spacing: 16) {
                 SettingsGroup {
                     SettingsRow("Permission walkthrough", detail: "Goes through every permission your features need, one at a time, and checks each as you allow it.") {
-                        Button("Start…") { Navigation.shared.setup = true }
+                        Button("Start…") { Navigation.shared.setup = true }.glassButtonStyle(prominent: true)
                     }
                 }
                 if !permissions.pendingRelaunch.isEmpty {
                     SettingsGroup {
                         SettingsRow("Restart to finish", detail: "macOS applies \(permissions.pendingRelaunch.map(\.title).sorted().joined(separator: " and ")) after the app restarts.") {
-                            Button("Restart Now") { permissions.relaunch() }
+                            Button("Restart Now") { permissions.relaunch() }.glassButtonStyle(prominent: true)
                         }
                     }
                 }
                 SettingsGroup(footer: "Nothing is asked for until you need it. If a switch is on in System Settings but this page says it isn't, it belongs to an older copy of the app: use Fix, or remove the app from that list and add it again.") {
                     ForEach(Permission.allCases.filter { p in registry.features.contains { $0.info.permissions.contains(p) } }) { p in
                         let users = registry.features.filter { $0.info.permissions.contains(p) }
-                        SettingsRow(p.title, detail: "Used by \(users.prefix(4).map(\.info.title).joined(separator: ", "))\(users.count > 4 ? " and \(users.count - 4) more" : "")") {
-                            if permissions.isGranted(p) { Label("Allowed", systemImage: "checkmark.circle.fill").labelStyle(.titleAndIcon).foregroundStyle(.green) }
+                        SettingsRow("\(p.title)", detail: "Used by \(users.prefix(4).map(\.info.title).joined(separator: ", "))\(users.count > 4 ? " and \(users.count - 4) more" : "")") {
+                            if permissions.isGranted(p) { Label("Allowed", systemImage: "checkmark.circle.fill").labelStyle(.titleAndIcon).foregroundStyle(.green).fontWeight(.medium) }
                             else {
                                 HStack {
                                     if p.managedInSettings {
                                         Button(repairing == p ? "Fixing…" : "Fix") { repairing = p; Task { _ = await permissions.repair(p); repairing = nil } }
                                             .disabled(repairing != nil).help("Clears an old entry left by a previous copy of the app, then asks again")
                                     }
-                                    Button("Allow…") { permissions.request(p) }
+                                    Button("Allow…") { permissions.request(p) }.glassButtonStyle(prominent: true)
                                 }
                             }
                         }
@@ -126,6 +170,7 @@ struct OnboardingView: View {
     var body: some View {
         VStack(spacing: 18) {
             VStack(spacing: 6) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 88, height: 88).shadow(color: .black.opacity(0.25), radius: 12, y: 6)
                 Text("Pick what you want to start with").font(.largeTitle.bold())
                 Text("\(registry.features.count) features are built in. Everything else stays off until you turn it on.").foregroundStyle(.secondary)
             }.padding(.top, 36)
@@ -135,7 +180,7 @@ struct OnboardingView: View {
                         let on = chosen.contains(f.id)
                         Button { if on { chosen.remove(f.id) } else { chosen.insert(f.id) } } label: {
                             HStack(alignment: .top, spacing: 10) {
-                                Image(systemName: f.info.icon).font(.title3).frame(width: 26).foregroundStyle(.tint)
+                                IconTile(f.info.icon, color: f.info.category.color, size: 34)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(f.info.title).fontWeight(.medium)
                                     Text(f.info.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
@@ -143,8 +188,8 @@ struct OnboardingView: View {
                                 Spacer(minLength: 0)
                                 Image(systemName: on ? "checkmark.circle.fill" : "circle").foregroundStyle(on ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
                             }
-                            .padding(12).contentShape(.rect)
-                            .background(.quaternary.opacity(on ? 0.8 : 0.35), in: .rect(cornerRadius: 10))
+                            .padding(14).contentShape(.rect)
+                            .glassCard(radius: GlassStyle.card, tint: on ? f.info.category.color.opacity(0.45) : nil, interactive: true)
                         }
                         .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
                     }
@@ -158,10 +203,11 @@ struct OnboardingView: View {
                     let needed = Permissions.shared.needed(by: registry.features.filter(registry.isEnabled))
                     done()
                     if needed.contains(where: { !Permissions.shared.isGranted($0) }) { Navigation.shared.setup = true }
-                }.keyboardShortcut(.defaultAction).controlSize(.large)
+                }.keyboardShortcut(.defaultAction).controlSize(.extraLarge).glassButtonStyle(prominent: true)
             }.padding(.horizontal, 28).padding(.bottom, 24)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { AmbientBackground() }
         .onAppear { chosen = Set(registry.features.filter(registry.isEnabled).map(\.id)).intersection(starters) }
     }
 }

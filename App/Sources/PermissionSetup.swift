@@ -18,13 +18,16 @@ struct PermissionSetupView: View {
     private var finished: Bool { index >= steps.count }
 
     var body: some View {
-        HStack(spacing: 0) {
-            sidebar.frame(width: 230)
-            Divider()
+        HStack(spacing: 16) {
+            sidebar.frame(width: 240).glassCard(radius: GlassStyle.panel)
             Group { if finished { summary } else { step(steps[index]) } }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .padding(28)
+                .glassCard(radius: GlassStyle.panel)
+                .animation(.spring(duration: 0.35), value: index)
         }
+        .padding(16)
+        .background { AmbientBackground() }
         .onAppear {
             steps = permissions.needed(by: enabled)
             index = steps.firstIndex { !permissions.isGranted($0) } ?? steps.count
@@ -43,7 +46,7 @@ struct PermissionSetupView: View {
             ForEach(Array(steps.enumerated()), id: \.element) { i, p in
                 Button { index = i } label: {
                     HStack(spacing: 8) {
-                        statusIcon(p)
+                        IconTile(p.icon, color: permissions.isGranted(p) ? .green : .blue, size: 22)
                         Text(p.title).lineLimit(1)
                         Spacer(minLength: 0)
                     }
@@ -53,7 +56,7 @@ struct PermissionSetupView: View {
                 }.buttonStyle(.plain)
             }
             Spacer()
-            Button(finished ? "Done" : "Finish later") { onDone() }.controlSize(.large)
+            Button(finished ? "Done" : "Finish later") { onDone() }.controlSize(.large).glassButtonStyle()
         }.padding(20)
     }
 
@@ -69,7 +72,7 @@ struct PermissionSetupView: View {
         return VStack(alignment: .leading, spacing: 16) {
             Text("Step \(index + 1) of \(steps.count)").font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 14) {
-                Image(systemName: p.icon).font(.system(size: 30)).foregroundStyle(.tint).frame(width: 44)
+                IconTile(p.icon, color: granted ? .green : .blue, size: 56)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(p.title).font(.title2.bold())
                     Label(granted ? "Allowed" : "Not allowed yet", systemImage: granted ? "checkmark.circle.fill" : "exclamationmark.circle")
@@ -81,7 +84,7 @@ struct PermissionSetupView: View {
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 
             if p.managedInSettings && !granted {
-                GroupBox {
+                VStack {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("1. Click Open System Settings.")
                         Text("2. Turn on **The BIG QoL App** in the list. If it isn't listed, click **+** and choose it from Applications.")
@@ -90,24 +93,24 @@ struct PermissionSetupView: View {
                             Text("Already on, but still says Not allowed? The switch belongs to an older copy of the app. Click **Fix old entry**: macOS forgets the old one and asks again.")
                                 .foregroundStyle(.secondary).padding(.top, 4)
                         }
-                    }.font(.callout).frame(maxWidth: .infinity, alignment: .leading).padding(4)
-                }
+                    }.font(.callout).frame(maxWidth: .infinity, alignment: .leading).padding(14)
+                }.glassCard(radius: 14)
             }
             if repairFailed { Text("Could not clear the old entry. Remove the app from the list with the − button, then add it again with +.").font(.callout).foregroundStyle(.orange) }
 
             HStack(spacing: 10) {
                 if granted {
-                    Button("Next") { withAnimation { advance() } }.keyboardShortcut(.defaultAction).controlSize(.large)
+                    Button("Next") { withAnimation { advance() } }.keyboardShortcut(.defaultAction).controlSize(.large).glassButtonStyle(prominent: true)
                 } else {
                     Button(p.managedInSettings ? "Open System Settings" : "Allow…") { permissions.request(p) }
-                        .keyboardShortcut(.defaultAction).controlSize(.large)
+                        .keyboardShortcut(.defaultAction).controlSize(.large).glassButtonStyle(prominent: true)
                     if p.managedInSettings {
                         Button(repairing ? "Fixing…" : "Fix old entry") {
                             repairing = true; repairFailed = false
                             Task { repairFailed = !(await permissions.repair(p)); repairing = false }
-                        }.disabled(repairing).controlSize(.large)
+                        }.disabled(repairing).controlSize(.large).glassButtonStyle()
                     }
-                    Button("Skip") { skipped.insert(p); withAnimation { advance() } }.controlSize(.large)
+                    Button("Skip") { skipped.insert(p); withAnimation { advance() } }.controlSize(.large).glassButtonStyle()
                 }
             }
             if p.needsRelaunch && !granted {
@@ -129,13 +132,13 @@ struct PermissionSetupView: View {
                     HStack {
                         Text("Restart the app so macOS applies \(permissions.pendingRelaunch.map(\.title).sorted().joined(separator: " and ")).").font(.callout)
                         Spacer()
-                        Button("Restart Now") { permissions.relaunch() }
+                        Button("Restart Now") { permissions.relaunch() }.glassButtonStyle(prominent: true)
                     }.padding(4)
                 }
             }
             HStack {
                 if !missing.isEmpty { Button("Go Back") { index = steps.firstIndex(of: missing[0]) ?? 0 } }
-                Button("Done") { onDone() }.keyboardShortcut(.defaultAction).controlSize(.large)
+                Button("Done") { onDone() }.keyboardShortcut(.defaultAction).controlSize(.large).glassButtonStyle(prominent: true)
             }.padding(.top, 6)
         }
     }
