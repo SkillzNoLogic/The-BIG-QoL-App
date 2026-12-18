@@ -159,6 +159,7 @@
     <div class="row1">
       <select class="field" id="version" aria-label="Version"></select>
       <button class="btn" id="newVersion">＋ Version</button>
+      <button class="btn" id="copyBtn" title="Bring results over from an earlier build">⇣ Copy from…</button>
       <div class="search">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         <input class="field" type="search" id="q" placeholder="Search 162 features" aria-label="Search features">
@@ -198,6 +199,23 @@
     <select class="field" id="noteStatus"><option value="pass">Pass</option><option value="fail">Fail</option><option value="blocked">Blocked</option><option value="untested">Untested</option></select>
     <label for="noteText">Note</label><textarea class="field" id="noteText" rows="4" maxlength="280"></textarea>
     <div class="btns"><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="ok">Save</button></div>
+  </form>
+</dialog>
+<dialog id="copyDlg">
+  <form method="dialog">
+    <h3>Copy results into <span id="copyTo"></span></h3>
+    <p>Brings each feature's latest result over from an earlier version. Every copied result says where it came from and is kept in the history, so you can change it after re-testing.</p>
+    <label for="copyFrom">Copy from</label>
+    <select class="field" id="copyFrom"></select>
+    <label>Which results</label>
+    <div style="display:flex;gap:16px;flex-wrap:wrap">
+      <label style="margin:0;font-weight:400"><input type="checkbox" id="cPass" checked> Pass</label>
+      <label style="margin:0;font-weight:400"><input type="checkbox" id="cFail" checked> Fail</label>
+      <label style="margin:0;font-weight:400"><input type="checkbox" id="cBlocked" checked> Blocked</label>
+    </div>
+    <label style="font-weight:400"><input type="checkbox" id="cOverwrite"> Replace results already recorded in this version</label>
+    <p id="copyPreview" style="margin:12px 0 0"></p>
+    <div class="btns"><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="ok" id="copyGo">Copy results</button></div>
   </form>
 </dialog>
 <div class="toast" id="toast" role="status"></div>
@@ -315,7 +333,7 @@ function card(f, last) {
         el('div', { class: 'summary' }, f.summary)),
       seg),
     last ? el('div', { class: 'latest' }, avatar(last.tester), el('div', {},
-      el('div', { class: 'meta' }, el('b', {}, last.tester), ` · ${LABEL[last.status]} · ${ago(last.at)}`),
+      el('div', { class: 'meta' }, el('b', {}, last.tester), ` · ${LABEL[last.status]} · ${ago(last.at)}`, last.note?.startsWith('Carried over from ') ? el('span', { class: 'tag mat', style: 'margin-left:6px' }, 'carried over · re-test') : null),
       last.note ? el('div', { class: 'note' }, last.note) : null)) : null,
     el('div', { class: 'foot' },
       el('button', { class: 'link', onclick: () => askNote(f, s === 'untested' ? 'pass' : s) }, 'Add note'),
@@ -351,6 +369,38 @@ $('#newVersion').onclick = () => {
   const extra = JSON.parse(localStorage.getItem('extraVersions') || '[]'); extra.push(v); localStorage.setItem('extraVersions', JSON.stringify(extra));
   loadVersions().then(() => { $('#version').value = v; $('#version').onchange(); });
 };
+async function previewCopy() {
+  const from = $('#copyFrom').value, to = $('#version').value;
+  const inc = [['pass', '#cPass'], ['fail', '#cFail'], ['blocked', '#cBlocked']].filter(([, id]) => $(id).checked).map(([s]) => s);
+  $('#copyPreview').textContent = 'Counting…';
+  try {
+    const src = (await (await fetch('/api/events?version=' + encodeURIComponent(from))).json()).events || [];
+    const m = new Map(); for (const e of src) m.set(e.feature, e);
+    const have = latest();
+    const n = [...m.values()].filter((e) => inc.includes(e.status) && ($('#cOverwrite').checked || !have.has(e.feature) || have.get(e.feature).status === 'untested')).length;
+    $('#copyPreview').textContent = n ? `${n} result${n === 1 ? '' : 's'} will be copied into ${to}.` : `Nothing to copy: ${from} has no matching results that are not already here.`;
+    $('#copyGo').disabled = !n;
+  } catch { $('#copyPreview').textContent = 'Could not read that version.'; }
+}
+$('#copyBtn').onclick = async () => {
+  const to = $('#version').value, others = [...$('#version').options].map((o) => o.value).filter((v) => v !== to);
+  if (!others.length) return toast('There is no other version to copy from');
+  $('#copyTo').textContent = to;
+  $('#copyFrom').replaceChildren(...others.map((v) => el('option', { value: v }, v)));
+  const older = others.find((v) => v.localeCompare(to, undefined, { numeric: true }) < 0); if (older) $('#copyFrom').value = older;
+  const d = $('#copyDlg');
+  d.onclose = async () => {
+    if (d.returnValue !== 'ok') return;
+    if (!me().tester) { await askWho(); if (!me().tester) return; }
+    const statuses = [['pass', '#cPass'], ['fail', '#cFail'], ['blocked', '#cBlocked']].filter(([, id]) => $(id).checked).map(([s]) => s);
+    const r = await fetch('/api/copy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from: $('#copyFrom').value, to, statuses, overwrite: $('#cOverwrite').checked, ...me() }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(j.error || 'Could not copy'); if (r.status === 403) askWho(); return; }
+    evs.push(...(j.events || [])); evs.sort((a, b) => a.at - b.at); render(); toast(`Copied ${j.copied} result${j.copied === 1 ? '' : 's'} from ${$('#copyFrom').value}`);
+  };
+  d.showModal(); previewCopy();
+};
+for (const id of ['#copyFrom', '#cPass', '#cFail', '#cBlocked', '#cOverwrite']) $(id).addEventListener('change', previewCopy);
 $('#version').onchange = () => { localStorage.setItem('version', $('#version').value); history.replaceState(null, '', '?v=' + encodeURIComponent($('#version').value)); loadEvents(); };
 $('#q').addEventListener('input', render);
 
