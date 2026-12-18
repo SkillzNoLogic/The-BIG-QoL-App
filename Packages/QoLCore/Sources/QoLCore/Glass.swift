@@ -9,12 +9,14 @@ public enum GlassStyle {
     public static let card: CGFloat = 18
     public static let panel: CGFloat = 26
     public static let control: CGFloat = 12
+    /// Tests set this to draw the macOS 15 fallback, because offscreen snapshots cannot capture real Liquid Glass.
+    nonisolated(unsafe) public static var forceFallback = false
 }
 
 public extension View {
     /// A glass surface in `shape`. `tint` colours the glass lightly; `interactive` makes it react to the pointer on macOS 26+.
     @ViewBuilder func glassSurface<S: Shape>(_ shape: S, tint: Color? = nil, interactive: Bool = false) -> some View {
-        if #available(macOS 26, *) {
+        if #available(macOS 26, *), !GlassStyle.forceFallback {
             self.glassEffect(Glass.regular.tint(tint).interactive(interactive), in: shape)
         } else {
             self.background {
@@ -32,7 +34,7 @@ public extension View {
     }
     /// Glass buttons: `.glass` / `.glassProminent` on macOS 26+, bordered styles before.
     @ViewBuilder func glassButtonStyle(prominent: Bool = false) -> some View {
-        if #available(macOS 26, *) {
+        if #available(macOS 26, *), !GlassStyle.forceFallback {
             if prominent { self.buttonStyle(.glassProminent) } else { self.buttonStyle(.glass) }
         } else {
             if prominent { self.buttonStyle(.borderedProminent) } else { self.buttonStyle(.bordered) }
@@ -40,7 +42,7 @@ public extension View {
     }
     /// Lets glass shapes inside blend and morph together on macOS 26+.
     @ViewBuilder func glassGroup(spacing: CGFloat = 12) -> some View {
-        if #available(macOS 26, *) { GlassEffectContainer(spacing: spacing) { self } } else { self }
+        if #available(macOS 26, *), !GlassStyle.forceFallback { GlassEffectContainer(spacing: spacing) { self } } else { self }
     }
 }
 
@@ -77,11 +79,14 @@ public struct IconTile: View {
 public struct AmbientBackground: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var active
     let colors: [Color]
+    /// Only drift while the window is in front; inactive windows keep a still picture.
+    private var visible: Bool { active != .inactive }
     public init(colors: [Color] = [.indigo, .blue, .purple, .teal]) { self.colors = colors }
     public var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 15, paused: reduceMotion)) { t in
-            let s = reduceMotion ? 0 : t.date.timeIntervalSinceReferenceDate / 9
+        TimelineView(.animation(minimumInterval: 1 / 4, paused: reduceMotion || !visible)) { t in
+            let s = reduceMotion ? 0 : t.date.timeIntervalSinceReferenceDate / 14
             Canvas { ctx, size in
                 ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(scheme == .dark ? Color(white: 0.07) : Color(white: 0.96)))
                 for (i, c) in colors.enumerated() {

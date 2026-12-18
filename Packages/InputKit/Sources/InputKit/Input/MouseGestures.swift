@@ -131,29 +131,28 @@ final class MouseGestures: Feature {
 
 @MainActor private final class StrokeTrail {
     private let overlay: LayerOverlay?
-    private let line = CAShapeLayer(), text = CATextLayer()
+    private let line = CAShapeLayer()
+    /// The directions and the action they will run, on glass near the bottom of the display.
+    private let label = HUDPanel()
     private let path = CGMutablePath()
     init(at quartz: CGPoint, color: NSColor, width: CGFloat) {
         let p = Screens.toCocoa(quartz)
         overlay = (Screens.screen(at: p) ?? NSScreen.main).map { LayerOverlay($0) }
         guard let overlay else { return }
         line.strokeColor = color.cgColor; line.fillColor = nil; line.lineWidth = width; line.lineCap = .round; line.lineJoin = .round
-        text.fontSize = 20; text.alignmentMode = .center; text.foregroundColor = .white; text.contentsScale = 2
-        text.backgroundColor = NSColor.black.withAlphaComponent(0.7).cgColor; text.cornerRadius = 8
-        overlay.root.addSublayer(line); overlay.root.addSublayer(text)
+        line.shadowColor = NSColor.black.cgColor; line.shadowOpacity = 0.25; line.shadowRadius = 3; line.shadowOffset = CGSize(width: 0, height: -1)
+        overlay.root.addSublayer(line)
         path.move(to: overlay.local(p)); overlay.show()
     }
-    func add(_ quartz: CGPoint, label: String) {
+    func add(_ quartz: CGPoint, label text: String) {
         guard let overlay else { return }
         path.addLine(to: overlay.local(Screens.toCocoa(quartz)))
         CATransaction.begin(); CATransaction.setDisableActions(true)
         line.path = path
-        text.isHidden = label.isEmpty; text.string = label
-        let w = min(CGFloat(label.count) * 12 + 32, overlay.root.bounds.width)
-        text.frame = CGRect(x: overlay.root.bounds.midX - w / 2, y: 90, width: w, height: 28)
         CATransaction.commit()
+        label.show(text, icon: "scribble.variable", center: CGPoint(x: overlay.screenFrame.midX, y: overlay.screenFrame.minY + 104))
     }
-    func close() { overlay?.close() }
+    func close() { overlay?.close(); label.close() }
 }
 
 private struct MouseGesturesView: View {
@@ -192,7 +191,7 @@ private struct MouseGesturesView: View {
                     RemoveButton("Remove gesture") { f.rules.removeAll { $0.id == r.id } }
                 }
             }
-            Button("Add Gesture") { f.rules.append(.init(strokes: "", action: .none)) }
+            Button { f.rules.append(.init(strokes: "", action: .none)) } label: { Label("Add Gesture", systemImage: "plus") }.glassButtonStyle()
         }
         LeaveAloneSection()
     }

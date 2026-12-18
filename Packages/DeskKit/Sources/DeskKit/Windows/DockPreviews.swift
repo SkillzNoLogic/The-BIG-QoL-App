@@ -80,8 +80,8 @@ final class DockPreviewsFeature: Feature {
     @Setting("dock-previews.highlight") var highlight = RGBA.accent
     @Setting("dock-previews.ignored") var ignored: [String] = []
     @Setting("dock-previews.toasts") var toasts = true
-    @Published private(set) var items: [WindowItem] = []
-    @Published private(set) var appName = ""
+    @Published var items: [WindowItem] = []
+    @Published var appName = ""
     let thumbs = Thumbnails()
     private var timer: Timer?
     private var hover = DockHover()
@@ -174,7 +174,7 @@ final class DockPreviewsFeature: Feature {
             else if !ok { Notify.toast(toasts, "Open this window to minimize it", icon: "macwindow") }
         }
     }
-    override var settingsView: AnyView? { AnyView(DockPreviewSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(DockPreviewSettings(f: self).deskSettings()) }
 }
 
 struct DockPreviewView: View {
@@ -186,32 +186,31 @@ struct DockPreviewView: View {
         LazyVGrid(columns: Array(repeating: GridItem(.fixed(f.size), spacing: 12), count: max(1, columns)), spacing: 8) {
             ForEach(f.items) { i in
                 VStack(spacing: 4) {
-                    if f.showTitles { Text(i.title.isEmpty ? f.appName : i.title).font(.caption).lineLimit(1).truncationMode(.middle) }
+                    if f.showTitles { Text(i.title.isEmpty ? f.appName : i.title).font(.caption.weight(.medium)).lineLimit(1).truncationMode(.middle) }
                     WindowThumb(item: i, image: thumbs.images[i.id]).frame(width: f.size - 8, height: f.size * 0.6)
                         .overlay(alignment: .topLeading) {
                             if hovered == i.id, f.showControls {
                                 HStack(spacing: 6) {
-                                    button("xmark", "Close window", .red) { f.close(i) }
-                                    button(i.minimized ? "plus" : "minus", i.minimized ? "Restore window" : "Minimize window", .orange) { f.minimize(i) }
-                                }.padding(6)
+                                    GlassIconButton("xmark", "Close window", tint: .red, size: .mini) { f.close(i) }
+                                    GlassIconButton(i.minimized ? "plus" : "minus", i.minimized ? "Restore window" : "Minimize window", tint: .orange, size: .mini) { f.minimize(i) }
+                                }
+                                .deskGroup(spacing: 6)
+                                .padding(6)
+                                .transition(.scale(scale: 0.8, anchor: .topLeading).combined(with: .opacity))
                             }
                         }
                 }
                 .padding(4)
-                .background(hovered == i.id ? f.highlight.with(alpha: 0.25).color : .clear, in: .rect(cornerRadius: 8))
+                .selectionGlass(hovered == i.id, tint: f.highlight.with(alpha: 1).color, radius: GlassStyle.control, stroke: false)
                 .contentShape(.rect)
                 .onHover { hovered = $0 ? i.id : (hovered == i.id ? nil : hovered) }
                 .onTapGesture { f.focus(i) }
                 .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
             }
         }
+        .deskAnimation(hovered)
         .padding(10).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.regularMaterial, in: .rect(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.separator))
-    }
-    private func button(_ icon: String, _ label: String, _ c: Color, _ go: @escaping () -> Void) -> some View {
-        Button(action: go) { Image(systemName: icon).font(.system(size: 10, weight: .bold)).foregroundStyle(.white).frame(width: 20, height: 20).background(c, in: .circle) }
-            .buttonStyle(.plain).accessibilityLabel(label).help(label)
+        .deskCard(radius: GlassStyle.card)
     }
 }
 

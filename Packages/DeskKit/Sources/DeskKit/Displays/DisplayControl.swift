@@ -117,7 +117,7 @@ final class DisplayControlFeature: Feature {
     override var notchWidgets: [NotchWidget] {
         [NotchWidget(id: "display-control.sliders", title: "Brightness", icon: "sun.max", size: .medium) { [unowned self] in DisplaySlidersWidget(f: self, hub: hub) }]
     }
-    override var settingsView: AnyView? { AnyView(DisplayControlSettings(f: self, hub: hub)) }
+    override var settingsView: AnyView? { AnyView(DisplayControlSettings(f: self, hub: hub).deskSettings()) }
 }
 
 struct DisplaySlidersWidget: View {
@@ -127,17 +127,21 @@ struct DisplaySlidersWidget: View {
         VStack(alignment: .leading, spacing: 8) {
             if hub.displays.isEmpty { Text(hub.isScanning ? "Looking for displays…" : "No displays").foregroundStyle(.secondary) }
             ForEach(hub.displays.prefix(max(1, f.widgetRows))) { Row(f: f, m: $0) }
-        }.padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        }.deskGroup(spacing: 8).padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
     private struct Row: View {
         let f: DisplayControlFeature
         @ObservedObject var m: DisplayModel
         var body: some View {
             HStack(spacing: 8) {
-                Image(systemName: m.isBuiltin ? "laptopcomputer" : "display").frame(width: 18)
-                Text(m.name).lineLimit(1).font(.caption).frame(width: 90, alignment: .leading)
+                Image(systemName: m.isBuiltin ? "laptopcomputer" : "display").symbolRenderingMode(.hierarchical).frame(width: 18).accessibilityHidden(true)
+                Text(m.name).lineLimit(1).font(.caption.weight(.medium)).frame(width: 84, alignment: .leading)
+                Image(systemName: "sun.min.fill").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
                 Slider(value: Binding(get: { m.brightness }, set: { f.setBrightness($0, on: m) })).controlSize(.small).accessibilityLabel("Brightness of \(m.name)")
+                Image(systemName: "sun.max.fill").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
             }
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .deskSurface(Capsule())
         }
     }
 }
@@ -187,7 +191,9 @@ struct DisplayCard: View {
     @ObservedObject var m: DisplayModel
     var body: some View {
         SettingsGroup(m.name, footer: m.backend == .software ? "This display does not answer DDC/CI, so brightness only darkens the picture." : nil) {
-            SettingsRow("Control") { Text(m.backend.rawValue).foregroundStyle(.secondary) }
+            SettingsRow("Control") {
+                Label(m.backend.rawValue, systemImage: m.isBuiltin ? "laptopcomputer" : "display").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary)
+            }
             if !m.isBuiltin { DisplayNameField(id: m.id, systemName: m.systemName, current: m.name) }
             SliderRow("Brightness", value: Binding(get: { m.brightness }, set: { f.setBrightness($0, on: m) }), in: 0...1, format: percent)
             if let c = m.contrast { SliderRow("Contrast", value: Binding(get: { c }, set: { m.setContrast($0) }), in: 0...1, format: percent) }
@@ -202,7 +208,7 @@ struct DisplayCard: View {
                     }.fixedSize()
                 }
                 SettingsRow("Power") {
-                    Button("Turn Off…") { if confirm("Turn off \(m.name)?", "Some monitors can only be turned on again with their power button.", button: "Turn Off") { m.powerOff() } }
+                    Button("Turn Off…", systemImage: "power") { if confirm("Turn off \(m.name)?", "Some monitors can only be turned on again with their power button.", button: "Turn Off") { m.powerOff() } }.labelStyle(.titleAndIcon)
                 }
             }
         }

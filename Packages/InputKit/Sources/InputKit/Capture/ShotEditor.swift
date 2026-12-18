@@ -202,47 +202,66 @@ struct AnnotationEditor: View {
     @State private var busy = false
     @State private var styling = false
     private static let widthless: Set<Annotation.Tool> = [.redact, .crop, .highlight]
+    @Namespace private var toolSelection
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
+            HStack(spacing: 10) {
                 HStack(spacing: 2) {
                     ForEach(Annotation.Tool.allCases, id: \.self) { t in
-                        Button { model.tool = t } label: { Image(systemName: t.icon).frame(width: 24, height: 22).contentShape(.rect) }
-                            .buttonStyle(.plain).foregroundStyle(model.tool == t ? Color.white : Color.primary)
-                            .background(model.tool == t ? Color.accentColor : Color.clear, in: .rect(cornerRadius: 5))
-                            .help("\(t.title) (\(String(t.key).uppercased()))").accessibilityLabel(t.title).accessibilityAddTraits(model.tool == t ? .isSelected : [])
+                        Button { model.tool = t } label: {
+                            Image(systemName: t.icon).font(.system(size: 13, weight: .medium)).symbolRenderingMode(.hierarchical).frame(width: 28, height: 26).contentShape(.rect)
+                        }
+                        .buttonStyle(.plain).foregroundStyle(model.tool == t ? Color.white : Color.primary)
+                        .toolbarSelection(model.tool == t, in: toolSelection, radius: 13)
+                        .help("\(t.title) (\(String(t.key).uppercased()))").accessibilityLabel(t.title).accessibilityAddTraits(model.tool == t ? .isSelected : [])
                     }
                 }
-                Divider().frame(height: 20)
-                ColorPicker("Colour", selection: $model.color.asColor, supportsOpacity: false).labelsHidden().accessibilityLabel("Colour").disabled(model.tool == .crop)
-                Slider(value: $model.width, in: 2...16) { Text("Thickness") }.labelsHidden().frame(width: 80).disabled(Self.widthless.contains(model.tool)).help("Thickness")
-                Divider().frame(height: 20)
-                Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward") }.disabled(!model.canUndo).keyboardShortcut("z").accessibilityLabel("Undo")
-                Button { model.redo() } label: { Image(systemName: "arrow.uturn.forward") }.disabled(!model.canRedo).keyboardShortcut("z", modifiers: [.command, .shift]).accessibilityLabel("Redo")
-                if model.tool == .crop, model.doc.crop != nil { Button("Reset Crop") { model.setCrop(nil) } }
+                .springAnimation(value: model.tool)
+                .glassToolbar(padding: 4)
+                HStack(spacing: 8) {
+                    ColorPicker("Colour", selection: $model.color.asColor, supportsOpacity: false).labelsHidden().accessibilityLabel("Colour").disabled(model.tool == .crop)
+                    Image(systemName: "lineweight").foregroundStyle(.secondary).accessibilityHidden(true)
+                    Slider(value: $model.width, in: 2...16) { Text("Thickness") }.labelsHidden().controlSize(.small).frame(width: 80).disabled(Self.widthless.contains(model.tool)).help("Thickness")
+                }
+                .padding(.horizontal, 8).frame(height: 26).glassToolbar(padding: 4)
+                HStack(spacing: 6) {
+                    Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward").frame(width: 16, height: 16) }.disabled(!model.canUndo).keyboardShortcut("z").accessibilityLabel("Undo").help("Undo")
+                    Button { model.redo() } label: { Image(systemName: "arrow.uturn.forward").frame(width: 16, height: 16) }.disabled(!model.canRedo).keyboardShortcut("z", modifiers: [.command, .shift]).accessibilityLabel("Redo").help("Redo")
+                }
+                .glassButtonStyle().buttonBorderShape(.circle).glassGroup(spacing: 6)
+                if model.tool == .crop, model.doc.crop != nil {
+                    Button { model.setCrop(nil) } label: { Label("Reset Crop", systemImage: "arrow.counterclockwise") }.glassButtonStyle()
+                        .transition(.scale(scale: 0.9).combined(with: .opacity))
+                }
                 Spacer(minLength: 4)
-                Button { styling.toggle() } label: { Label("Style", systemImage: "paintpalette") }
-                    .popover(isPresented: $styling, arrowEdge: .bottom) { ShotStyleView(model: model).padding(14).frame(width: 330) }
-            }.padding(8)
-            Divider()
-            AnnotationCanvas(model: model).padding(12).background(Color(nsColor: .underPageBackgroundColor))
-            Divider()
+                Button { styling.toggle() } label: { Label("Style", systemImage: "paintpalette").symbolRenderingMode(.multicolor) }.glassButtonStyle()
+                    .popover(isPresented: $styling, arrowEdge: .bottom) { ShotStyleView(model: model).padding(16).frame(width: 330) }
+            }
+            .springAnimation(value: model.tool == .crop && model.doc.crop != nil)
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            // The picture is shown as it is: no glass over or behind it.
+            AnnotationCanvas(model: model).padding(.horizontal, 12)
             HStack(spacing: 10) {
                 Group {
                     if let u = model.exportURL {
-                        Image(systemName: "hand.draw").frame(width: 26, height: 22).background(.quaternary, in: .rect(cornerRadius: 5))
+                        Image(systemName: "hand.draw").symbolRenderingMode(.hierarchical).frame(width: 30, height: 26).glassSurface(Capsule(), interactive: true)
                             .onDrag { NSItemProvider(contentsOf: u) ?? NSItemProvider() }.help("Drag the picture into another app").accessibilityLabel("Drag the picture out")
-                        ShareLink(item: u) { Label("Share", systemImage: "square.and.arrow.up") }
+                        ShareLink(item: u) { Label("Share", systemImage: "square.and.arrow.up") }.glassButtonStyle()
                     } else { ProgressView().controlSize(.small).frame(width: 26); Text("Preparing…").foregroundStyle(.secondary) }
                 }
                 Spacer()
                 let z = model.outputSize
                 Text("\(Int(z.width)) × \(Int(z.height)) px").font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                Button("Pin") { finish(.pin) }
-                Button("Copy") { finish(.copy) }.keyboardShortcut("c")
-                Button("Save") { finish(.save) }.keyboardShortcut("s").buttonStyle(.borderedProminent)
-            }.padding(8).disabled(busy)
+                HStack(spacing: 8) {
+                    Button { finish(.pin) } label: { Label("Pin", systemImage: "pin") }.glassButtonStyle()
+                    Button { finish(.copy) } label: { Label("Copy", systemImage: "doc.on.doc") }.keyboardShortcut("c").glassButtonStyle()
+                    Button { finish(.save) } label: { Label("Save", systemImage: "square.and.arrow.down") }.keyboardShortcut("s").glassButtonStyle(prominent: true)
+                }
+                .glassGroup(spacing: 8)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10).disabled(busy)
         }
+        .background(Color(nsColor: .underPageBackgroundColor))
     }
     private func finish(_ e: EditorExit) {
         NSApp.keyWindow?.makeFirstResponder(nil) // commits text that is still being typed
@@ -263,7 +282,7 @@ struct ShotStyleView: View {
     var body: some View {
         let b = model.doc.background, w = model.doc.watermark
         VStack(alignment: .leading, spacing: 10) {
-            Toggle("Background", isOn: bind(\.background.enabled, "bg-on")).toggleStyle(.switch).font(.headline)
+            Toggle(isOn: bind(\.background.enabled, "bg-on")) { Label("Background", systemImage: "rectangle.inset.filled").symbolRenderingMode(.hierarchical) }.toggleStyle(.switch).font(.headline)
             Group {
                 HStack {
                     Picker("Fill", selection: bind(\.background.fill, "bg-fill")) { ForEach(ShotBackground.Fill.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(width: 140)
@@ -278,14 +297,14 @@ struct ShotStyleView: View {
                 slider("Shadow", bind(\.background.shadow, "bg-shadow"), 0...60) { "\(Int($0)) pt" }
             }.disabled(!b.enabled)
             Divider()
-            Toggle("Watermark", isOn: bind(\.watermark.enabled, "wm-on")).toggleStyle(.switch).font(.headline)
+            Toggle(isOn: bind(\.watermark.enabled, "wm-on")) { Label("Watermark", systemImage: "signature").symbolRenderingMode(.hierarchical) }.toggleStyle(.switch).font(.headline)
             Group {
                 Picker("Kind", selection: bind(\.watermark.kind, "wm-kind")) { ForEach(ShotWatermark.Kind.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden()
                 if w.kind == .text { TextField("Watermark text", text: bind(\.watermark.text, "wm-text")).textFieldStyle(.roundedBorder) }
                 else {
                     HStack {
                         Text(w.imagePath.isEmpty ? "No picture" : (w.imagePath as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-                        Spacer(); Button("Choose…") { chooseImage() }
+                        Spacer(); Button("Choose…") { chooseImage() }.glassButtonStyle()
                     }
                 }
                 Picker("Position", selection: bind(\.watermark.place, "wm-place")) { ForEach(ShotWatermark.Place.allCases, id: \.self) { Text($0.title).tag($0) } }

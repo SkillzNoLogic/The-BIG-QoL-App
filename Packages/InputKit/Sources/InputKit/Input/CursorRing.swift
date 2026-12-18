@@ -96,7 +96,8 @@ final class CursorRing: Feature {
         case .ring: l.path = CGPath(ellipseIn: r, transform: nil); l.fillColor = nil; l.strokeColor = color.cgColor; l.lineWidth = thickness > 0 ? thickness : max(2, size * 0.06)
         case .halo: l.path = CGPath(ellipseIn: r, transform: nil); l.fillColor = color.withAlphaComponent(color.alphaComponent * 0.45).cgColor
         case .bar:
-            l.path = CGPath(roundedRect: CGRect(x: -size / 2, y: -size * 0.45, width: size, height: max(4, size * 0.1)), cornerWidth: 2, cornerHeight: 2, transform: nil)
+            let h = max(4, size * 0.1)
+            l.path = CGPath(roundedRect: CGRect(x: -size / 2, y: -size * 0.45, width: size, height: h), cornerWidth: h / 2, cornerHeight: h / 2, transform: nil)
             l.fillColor = color.cgColor
         case .spotlight:
             // Large enough to cover the display wherever the pointer is.
@@ -132,9 +133,10 @@ final class CursorRing: Feature {
         l.path = CGPath(ellipseIn: CGRect(x: -r, y: -r, width: size, height: size), transform: nil)
         l.fillColor = nil; l.strokeColor = c.cgColor; l.lineWidth = 3; l.position = overlays[i].local(p); l.opacity = 0
         overlays[i].root.addSublayer(l)
-        let s = CABasicAnimation(keyPath: "transform.scale"); s.fromValue = 0.4; s.toValue = max(pulseScale, 0.5)
+        // With Reduce Motion the ripple only fades, without growing.
+        let s = CABasicAnimation(keyPath: "transform.scale"); s.fromValue = Motion.reduced ? 1 : 0.4; s.toValue = Motion.reduced ? 1 : max(pulseScale, 0.5)
         let o = CABasicAnimation(keyPath: "opacity"); o.fromValue = 0.9; o.toValue = 0
-        let g = CAAnimationGroup(); g.animations = [s, o]; g.duration = max(pulseDuration, 0.1); g.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        let g = CAAnimationGroup(); g.animations = [s, o]; g.duration = max(pulseDuration, 0.1); g.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
         CATransaction.begin(); CATransaction.setCompletionBlock { l.removeFromSuperlayer() }
         l.add(g, forKey: nil); CATransaction.commit()
     }

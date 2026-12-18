@@ -94,7 +94,7 @@ enum RestrictionProfile {
         let u = Settings.supportDirectory.appendingPathComponent("Turn off Apple Intelligence.mobileconfig")
         do { try d.write(to: u, options: .atomic); recordBefore(); NSWorkspace.shared.open(u); openSettings(Pane.profiles); message = "Now install the profile in Device Management. Remove it there to undo." } catch { message = "Could not write the profile: \(error.localizedDescription)" }
     }
-    override var settingsView: AnyView? { AnyView(AppleIntelligenceView(f: self)) }
+    override var settingsView: AnyView? { AnyView(AppleIntelligenceView(f: self).careControls()) }
     override var commands: [QoLCommand] { [QoLCommand(id: "apple-intelligence.open", title: "Apple Intelligence Storage", icon: "apple.intelligence", keywords: ["siri", "ai"]) { [weak self] in
         guard let self else { return }; self.window.show("Apple Intelligence and Siri") { AppleIntelligenceView(f: self) }; self.measure() }] }
 }
@@ -139,6 +139,6 @@ struct AppleIntelligenceView: View {
         .onAppear { if f.autoMeasure, f.isRunning, f.folders.isEmpty, !f.busy { f.measure() } }
     }
     private func step<C: View>(_ n: Int, _ t: String, _ d: String, @ViewBuilder _ c: () -> C) -> some View {
-        HStack(alignment: .top) { Image(systemName: "\(n).circle.fill").foregroundStyle(.tint).accessibilityLabel("Step \(n)"); SettingsRow(t, detail: d, control: c) }
+        HStack(alignment: .top) { ZStack { IconTile("\(n).circle.fill", color: .accentColor, size: 24) }.accessibilityElement(children: .ignore).accessibilityLabel("Step \(n)"); SettingsRow(t, detail: d, control: c) }
     }
 }

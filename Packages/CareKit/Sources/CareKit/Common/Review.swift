@@ -1,5 +1,6 @@
 import SwiftUI
 import QuickLook
+import UniformTypeIdentifiers
 import QoLCore
 
 /// One thing that could be moved to the Trash, and why that is (or is not) a good idea.
@@ -130,48 +131,74 @@ struct ReviewList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let b = model.busy {
-                HStack { ProgressView().controlSize(.small); Text(b); Spacer(); if model.isScanning { Button("Cancel") { model.cancel() } } }
+                StatusStrip(text: b, busy: true) { if model.isScanning { Button("Cancel") { model.cancel() }.glassButtonStyle() } }
             }
             if let r = model.report {
-                HStack { Label(r, systemImage: "checkmark.circle").fixedSize(horizontal: false, vertical: true); Spacer()
-                    if showsEmptyTrash { Button("Empty Trash…") { TrashControl.emptyWithConfirmation() } } }
+                StatusStrip(text: r, symbol: "checkmark.circle.fill", color: .green) {
+                    if showsEmptyTrash { Button("Empty Trash…") { TrashControl.emptyWithConfirmation() }.glassButtonStyle() }
+                }
             }
             ForEach(model.problems.prefix(8), id: \.self) { p in
-                Label(p, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Label(p, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.secondary).symbolRenderingMode(.multicolor).fixedSize(horizontal: false, vertical: true)
             }
             if model.problems.count > 8 { Text("…and \(model.problems.count - 8) more notes").font(.caption).foregroundStyle(.secondary) }
             if model.items.isEmpty {
-                if !model.scanned, model.busy == nil { Text("Nothing searched yet.").foregroundStyle(.secondary) }
-                if model.scanned, model.busy == nil { Text(empty).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 12) }
+                if !model.scanned, model.busy == nil { emptyState("Nothing searched yet.", symbol: "magnifyingglass") }
+                if model.scanned, model.busy == nil { emptyState(empty, symbol: "checkmark.seal") }
             } else {
+                HStack(spacing: 10) {
+                    SummaryTile(symbol: "tray.full.fill", color: .blue, title: "Found", value: model.items.reduce(Int64(0)) { $0 + $1.size }.fileSize,
+                                detail: "\(model.items.count) item\(model.items.count == 1 ? "" : "s") in \(model.groups.count) group\(model.groups.count == 1 ? "" : "s")")
+                    SummaryTile(symbol: "checkmark.circle.fill", color: model.selected.isEmpty ? .gray : .red, title: "Selected", value: model.selectedSize.fileSize,
+                                detail: "\(model.selectedItems.count) of \(model.items.count)")
+                }.glassGroup(spacing: 10)
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 4) {
+                    LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(model.groups, id: \.name) { g in header(g); if !collapsed.contains(g.name) { ForEach(g.items) { row($0) } } }
                     }.padding(.trailing, 8)
-                }.frame(height: min(maxHeight, CGFloat(model.items.count) * 42 + CGFloat(model.groups.count) * 30))
+                }.frame(height: min(maxHeight, CGFloat(model.items.count) * 42 + CGFloat(model.groups.count) * 36))
                 HStack {
                     Text("\(model.selectedItems.count) of \(model.items.count) selected · \(model.selectedSize.fileSize)").monospacedDigit().foregroundStyle(.secondary)
                     Spacer()
-                    Button("Select None") { model.selected = [] }.disabled(model.selected.isEmpty)
-                    Button("Move to Trash…") { model.trashSelected(confirmTitle) }
-                        .buttonStyle(.borderedProminent).disabled(model.selectedItems.isEmpty || model.busy != nil)
+                    Button("Select None") { model.selected = [] }.glassButtonStyle().disabled(model.selected.isEmpty)
+                    Button { model.trashSelected(confirmTitle) } label: { Label("Move to Trash…", systemImage: "trash") }
+                        .destructiveAction().disabled(model.selectedItems.isEmpty || model.busy != nil)
                 }
             }
         }.quickLookPreview($preview)
     }
+    /// The icon of the file's type, from its extension only: no disk access on the main thread.
+    static func kindIcon(_ u: URL) -> NSImage {
+        let e = u.pathExtension, t = e.isEmpty ? nil : UTType(filenameExtension: e)
+        return NSWorkspace.shared.icon(for: t ?? (u.hasDirectoryPath ? .folder : .data))
+    }
+    private func emptyState(_ text: String, symbol: String) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: symbol).font(.title2).foregroundStyle(.tertiary).accessibilityHidden(true)
+            Text(text).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }.frame(maxWidth: .infinity).padding(.vertical, 14)
+    }
     private func header(_ g: (name: String, items: [CareItem])) -> some View {
-        let ids = Set(g.items.map(\.id)), all = ids.isSubset(of: model.selected)
-        return HStack(spacing: 6) {
+        let ids = Set(g.items.map(\.id)), all = ids.isSubset(of: model.selected), icon = CareIcon.group(g.name)
+        return HStack(spacing: 8) {
             Toggle("Select all in \(g.name)", isOn: Binding(get: { all }, set: { $0 ? model.selected.formUnion(ids) : model.selected.subtract(ids) })).labelsHidden()
             Button { if !collapsed.insert(g.name).inserted { collapsed.remove(g.name) } } label: {
-                HStack { Text(g.name).font(.subheadline.bold()); Image(systemName: collapsed.contains(g.name) ? "chevron.right" : "chevron.down").font(.caption2)
-                    Spacer(); Text(g.items.reduce(Int64(0)) { $0 + $1.size }.fileSize).font(.subheadline).monospacedDigit() }.contentShape(.rect)
+                HStack(spacing: 8) {
+                    IconTile(icon.symbol, color: icon.color, size: 22)
+                    Text(g.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text("\(g.items.count)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(collapsed.contains(g.name) ? 0 : 90))
+                    Spacer()
+                    Text(g.items.reduce(Int64(0)) { $0 + $1.size }.fileSize).font(.subheadline.weight(.medium)).monospacedDigit()
+                }.contentShape(.rect)
             }.buttonStyle(.plain).accessibilityLabel("\(g.name), show or hide items")
-        }.padding(.top, 6)
+        }.padding(.top, 8).padding(.bottom, 2)
     }
     private func row(_ i: CareItem) -> some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .center, spacing: 8) {
             Toggle("Select \(i.url.lastPathComponent)", isOn: Binding(get: { model.selected.contains(i.id) }, set: { if $0 { model.selected.insert(i.id) } else { model.selected.remove(i.id) } })).labelsHidden()
+            Image(nsImage: Self.kindIcon(i.url)).resizable().frame(width: 20, height: 20).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text((i.url.path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle).help(i.url.path)
                 Text(i.warning.map { "Warning: \($0)" } ?? i.why).font(.caption).foregroundStyle(i.warning == nil ? Color.secondary : .orange).lineLimit(2).help(i.why)
@@ -181,9 +208,11 @@ struct ReviewList: View {
                 Text(i.sizeText).monospacedDigit()
                 if let m = i.modified { Text(m, format: .dateTime.day().month().year()).font(.caption).foregroundStyle(.secondary) }
             }
-            Button { preview = i.url } label: { Image(systemName: "eye") }.buttonStyle(.borderless).accessibilityLabel("Quick Look")
-            Button { NSWorkspace.shared.activateFileViewerSelecting([i.url]) } label: { Image(systemName: "folder") }.buttonStyle(.borderless).accessibilityLabel("Show in Finder")
-        }.padding(.leading, 20).padding(.vertical, 2)
+            HStack(spacing: 2) {
+                Button { preview = i.url } label: { Image(systemName: "eye") }.accessibilityLabel("Quick Look").help("Quick Look")
+                Button { NSWorkspace.shared.activateFileViewerSelecting([i.url]) } label: { Image(systemName: "folder") }.accessibilityLabel("Show in Finder").help("Show in Finder")
+            }.buttonStyle(.borderless).foregroundStyle(.secondary)
+        }.padding(.leading, 22).padding(.vertical, 3)
     }
 }
 
@@ -209,12 +238,19 @@ enum CareText {
     init(onClose: (() -> Void)? = nil) { self.onClose = onClose }
     func show<V: View>(_ title: String, size: CGSize = CGSize(width: 680, height: 560), @ViewBuilder _ view: () -> V) {
         guard !Settings.isTesting else { return }
-        let w = window ?? NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
-        w.isReleasedWhenClosed = false; w.title = title; w.delegate = self
-        w.contentView = NSHostingView(rootView: ScrollView { VStack(alignment: .leading, spacing: 16) { view() }.padding(20).frame(maxWidth: .infinity, alignment: .topLeading) }.frame(minWidth: 480, minHeight: 300))
+        let w = window ?? NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false; w.title = title; w.delegate = self; w.titlebarAppearsTransparent = true
+        w.contentView = NSHostingView(rootView: Self.content(view))
         if window == nil { w.setContentSize(size); w.center() }
         window = w
         NSApp.activate(); w.makeKeyAndOrderFront(nil)
+    }
+    /// Glass pages over the app's soft colour field, like the main window.
+    static func content<V: View>(@ViewBuilder _ view: () -> V) -> some View {
+        ScrollView { VStack(alignment: .leading, spacing: 16) { view() }.padding(20).frame(maxWidth: .infinity, alignment: .topLeading).careControls() }
+            .scrollContentBackground(.hidden)
+            .background { AmbientBackground() }
+            .frame(minWidth: 480, minHeight: 300)
     }
     func close() { window?.delegate = nil; window?.close(); window = nil }
     func windowWillClose(_ n: Notification) { window?.contentView = nil; window = nil; onClose?() }

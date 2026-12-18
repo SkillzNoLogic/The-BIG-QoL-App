@@ -81,7 +81,7 @@ final class Magnifier: Feature {
         panel.setContentSize(CGSize(width: size, height: size))
         let b = CGRect(x: 0, y: 0, width: size, height: size)
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        image.frame = b; image.masksToBounds = true; image.cornerRadius = round ? size / 2 : 14
+        image.frame = b; image.masksToBounds = true; image.cornerRadius = round ? size / 2 : GlassStyle.panel; image.cornerCurve = round ? .circular : .continuous
         image.borderWidth = CGFloat(borderWidth); image.borderColor = (borderColor?.ns ?? .white).withAlphaComponent(0.8).cgColor
         image.magnificationFilter = smooth ? .linear : .nearest; cross.isHidden = !crosshair
         let c = CGMutablePath(); c.move(to: CGPoint(x: b.midX - 7, y: b.midY)); c.addLine(to: CGPoint(x: b.midX + 7, y: b.midY))

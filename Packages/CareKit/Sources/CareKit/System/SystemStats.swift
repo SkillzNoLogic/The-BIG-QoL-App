@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 import QoLCore
 
 @MainActor final class SystemStats: Feature {
@@ -126,9 +127,11 @@ import QoLCore
             for (n, l) in levels.enumerated() {
                 let x = CGFloat(n) * (w + 2)
                 (l.label as NSString).draw(at: CGPoint(x: x, y: 3), withAttributes: [.font: font, .foregroundColor: NSColor.black])
-                let bar = CGRect(x: x + 6, y: 1, width: 5, height: h - 2)
-                NSColor.black.withAlphaComponent(0.35).setStroke(); let o = NSBezierPath(roundedRect: bar.insetBy(dx: 0.5, dy: 0.5), xRadius: 1, yRadius: 1); o.lineWidth = 1; o.stroke()
-                NSColor.black.setFill(); NSBezierPath(rect: CGRect(x: bar.minX, y: bar.minY, width: bar.width, height: bar.height * l.value)).fill()
+                // A rounded track with a rounded level, like the system's own capacity bars.
+                let bar = CGRect(x: x + 6, y: 1, width: 5, height: h - 2), r = bar.width / 2
+                NSColor.black.withAlphaComponent(0.25).setFill(); NSBezierPath(roundedRect: bar, xRadius: r, yRadius: r).fill()
+                let level = bar.height * min(1, max(0, l.value))
+                if level > 0 { let q = min(r, level / 2); NSColor.black.setFill(); NSBezierPath(roundedRect: CGRect(x: bar.minX, y: bar.minY, width: bar.width, height: level), xRadius: q, yRadius: q).fill() }
             }
             return true
         }
@@ -146,7 +149,7 @@ import QoLCore
         } else { b.image = nil; b.title = all }
         b.setAccessibilityValue(all)
     }
-    override var settingsView: AnyView? { AnyView(StatsSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(StatsSettings(f: self).careControls()) }
     override var commands: [QoLCommand] { [QoLCommand(id: "system-stats.open", title: "Show System Monitor", icon: "gauge.with.dots.needle.50percent") { [weak self] in self?.openWindow() },
         QoLCommand(id: "system-stats.menu-bar", title: "Show or Hide Stats in the Menu Bar", icon: "menubar.rectangle") { [weak self] in self?.menuBar.toggle(); self?.sync() }] }
     override var notchWidgets: [NotchWidget] { [
@@ -154,17 +157,39 @@ import QoLCore
         NotchWidget(id: "system-stats.page", title: "System Monitor", icon: "gauge.with.dots.needle.50percent", size: .page) { StatsPage(f: self, large: false) },
         NotchWidget(id: "system-stats.alerts", title: "System Alerts", icon: "exclamationmark.triangle", size: .small) { AlertsTile(f: self) }] }
 }
+/// A live history graph: Swift Charts area with a soft gradient, newest reading on the right.
 struct Spark: View {
     let values: [Double]; var ceiling: Double = 1; let color: Color; var capacity = SystemStats.length
     var body: some View {
-        GeometryReader { g in
-            let m = max(ceiling, values.max() ?? 0, 0.0001), step = g.size.width / CGFloat(max(2, capacity) - 1), x0 = g.size.width - step * CGFloat(max(0, values.count - 1))
-            let line = Path { p in for (i, v) in values.enumerated() { let q = CGPoint(x: x0 + step * CGFloat(i), y: g.size.height * (1 - CGFloat(max(0, v) / m))); i == 0 ? p.move(to: q) : p.addLine(to: q) } }
-            if values.count > 1 {
-                Path { p in p.addPath(line); p.addLine(to: CGPoint(x: g.size.width, y: g.size.height)); p.addLine(to: CGPoint(x: x0, y: g.size.height)); p.closeSubpath() }.fill(color.opacity(0.2))
-                line.stroke(color, style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
+        let top = max(ceiling, values.max() ?? 0, 0.0001), first = max(2, capacity) - values.count
+        Chart {
+            ForEach(Array(values.enumerated()), id: \.offset) { i, v in
+                AreaMark(x: .value("Reading", first + i), y: .value("Value", max(0, v)))
+                    .foregroundStyle(LinearGradient(colors: [color.opacity(0.45), color.opacity(0.02)], startPoint: .top, endPoint: .bottom))
+                    .interpolationMethod(.monotone)
+                LineMark(x: .value("Reading", first + i), y: .value("Value", max(0, v)))
+                    .foregroundStyle(color).lineStyle(StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+                    .interpolationMethod(.monotone)
             }
-        }.accessibilityHidden(true)
+        }
+        .chartXScale(domain: 0...(max(2, capacity) - 1)).chartYScale(domain: 0...top)
+        .chartXAxis(.hidden).chartYAxis(.hidden).chartLegend(.hidden)
+        .opacity(values.count > 1 ? 1 : 0)
+        .accessibilityHidden(true)
+    }
+}
+/// Load of each core, performance cores in blue and efficiency cores in teal.
+struct CoreBars: View {
+    let cores: [StatsSample.Core]
+    var body: some View {
+        Chart(Array(cores.enumerated()), id: \.offset) { i, c in
+            BarMark(x: .value("Core", "\(i)"), y: .value("Load", min(1, max(0.02, c.load))), width: .ratio(0.62))
+                .foregroundStyle((c.performance == false ? Color.teal : .blue).gradient)
+                .clipShape(.rect(cornerRadius: 3, style: .continuous))
+                .accessibilityLabel("Core \(i + 1)").accessibilityValue(SystemStats.pct(c.load))
+        }
+        .chartYScale(domain: 0...1).chartYAxis(.hidden)
+        .chartXAxis { AxisMarks { v in AxisValueLabel { if let n = v.as(String.self).flatMap(Int.init), cores.indices.contains(n) { Text(cores[n].performance.map { $0 ? "P" : "E" } ?? "\(n + 1)") } } } }
     }
 }
 struct StatsTile: View {
@@ -176,7 +201,7 @@ struct StatsTile: View {
             HStack { if let t = f.now.cpuTemp { Text(f.unit.text(t, space: false)) }; Spacer(); if let w = f.now.watts { Text(String(format: "%.0f W", w)) } }.font(.caption).foregroundStyle(.secondary)
         }.padding(10).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    private func bar(_ n: String, _ v: Double, _ c: Color) -> some View { HStack(spacing: 6) { Text(n).font(.caption2.bold()).frame(width: 28, alignment: .leading); ProgressView(value: min(1, max(0, v))).tint(c); Text(SystemStats.pct(v)).font(.caption2).monospacedDigit().frame(width: 30, alignment: .trailing) }.accessibilityElement(children: .combine) }
+    private func bar(_ n: String, _ v: Double, _ c: Color) -> some View { HStack(spacing: 6) { Text(n).font(.caption2.bold()).frame(width: 28, alignment: .leading); LevelBar(value: v, color: c); Text(SystemStats.pct(v)).font(.caption2).monospacedDigit().frame(width: 30, alignment: .trailing) }.accessibilityElement(children: .combine) }
 }
 struct StatsPage: View {
     @ObservedObject var f: SystemStats; let large: Bool
@@ -194,21 +219,26 @@ struct StatsPage: View {
         let shown = all.filter { f.cards.contains($0.0) }, rows = stride(from: 0, to: shown.count, by: 3).map { Array(shown[$0..<min($0 + 3, shown.count)]) }
         VStack(spacing: 10) {
             if shown.isEmpty, !(large && f.showCores) { Text("No readings chosen. Choose them under Display.").foregroundStyle(.secondary) }
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, r in HStack(spacing: 10) { ForEach(r, id: \.0) { $0.1 } } }
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, r in HStack(spacing: 10) { ForEach(r, id: \.0) { $0.1 } } }.glassGroup(spacing: 10)
             if large, f.showCores, !s.cores.isEmpty {
-                HStack(alignment: .bottom, spacing: 6) { ForEach(Array(s.cores.enumerated()), id: \.offset) { i, c in
-                    VStack(spacing: 3) { GeometryReader { g in VStack { Spacer(minLength: 0); RoundedRectangle(cornerRadius: 2).fill(c.performance == false ? Color.teal : .blue).frame(height: max(2, g.size.height * c.load)) } }; Text(c.performance.map { $0 ? "P" : "E" } ?? "\(i + 1)").font(.caption2).foregroundStyle(.secondary) }.accessibilityElement().accessibilityLabel("Core \(i + 1)").accessibilityValue(SystemStats.pct(c.load))
-                } }.frame(height: 90).padding(10).background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 10))
+                CoreBars(cores: s.cores).frame(height: 96).padding(12).glassCard(radius: GlassStyle.control + 2)
             }
         }.padding(large ? 0 : 10)
     }
     private func card(_ t: String, _ v: String, _ d: [String?], _ h: [Double], _ top: Double, _ c: Color, _ cap: Int) -> AnyView { AnyView(
-
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline) { Text(t).font(.caption).foregroundStyle(.secondary); Spacer(); Text(v).font(.callout.bold()).monospacedDigit().lineLimit(1) }
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .center, spacing: 6) {
+                if large { IconTile(Self.symbol(t), color: c, size: 18) } else { Circle().fill(c).frame(width: 6, height: 6).accessibilityHidden(true) }
+                Text(t).font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 4)
+                Text(v).font(large ? .title3.weight(.semibold) : .callout.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).contentTransition(.numericText())
+            }
             Text(d.compactMap { $0 }.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
-            Spark(values: h, ceiling: top, color: c, capacity: cap).frame(minHeight: 24)
-        }.padding(8).frame(maxWidth: .infinity, minHeight: 78).background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 10)).accessibilityElement(children: .combine))
+            Spark(values: h, ceiling: top, color: c, capacity: cap).frame(minHeight: large ? 34 : 24)
+        }.padding(large ? 12 : 8).frame(maxWidth: .infinity, minHeight: large ? 104 : 78).glassCard(radius: large ? GlassStyle.control + 2 : 10).accessibilityElement(children: .combine))
+    }
+    static func symbol(_ card: String) -> String {
+        switch card { case "Processor": "cpu.fill"; case "Graphics": "square.3.layers.3d.top.filled"; case "Memory": "memorychip.fill"; case "Network": "network"; case "Disk": "internaldrive.fill"; default: "bolt.fill" }
     }
 }
 struct StatsSettings: View {

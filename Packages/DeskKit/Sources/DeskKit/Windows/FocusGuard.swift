@@ -134,7 +134,7 @@ final class FocusGuardFeature: Feature {
             }
         }]
     }
-    override var settingsView: AnyView? { AnyView(FocusGuardSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(FocusGuardSettings(f: self).deskSettings()) }
 }
 
 struct FocusGuardSettings: View {

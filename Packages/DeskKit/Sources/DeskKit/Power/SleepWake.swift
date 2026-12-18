@@ -177,7 +177,7 @@ final class VideoWakeFixFeature: Feature {
     private func switchBack() { if let a = away { OutputProbe.select(a.from); away = nil } }
     private func endProbe() { if let p = probe { probe = nil; audio.async { p.stop() } } }
 
-    override var settingsView: AnyView? { AnyView(VideoWakeSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(VideoWakeSettings(f: self).deskSettings()) }
 }
 
 struct VideoWakeSettings: View {
@@ -289,7 +289,7 @@ final class SleepHooksFeature: Feature {
             self?.shortcuts = r.stdout.split(separator: "\n").map(String.init).sorted()
         }
     }
-    override var settingsView: AnyView? { AnyView(SleepHooksSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(SleepHooksSettings(f: self).deskSettings()) }
 }
 
 struct SleepHooksSettings: View {
@@ -308,7 +308,7 @@ struct SleepHooksSettings: View {
                     Picker("Power", selection: Binding(get: { h.power ?? .any }, set: { h.power = $0 == .any ? nil : $0 })) {
                         ForEach(PowerHook.Power.allCases, id: \.self) { Text($0.title).tag($0) }
                     }.labelsHidden().fixedSize()
-                    Button { f.hooks.removeAll { $0.id == h.id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Remove")
+                    GlassIconButton("minus", "Remove", tint: .red) { f.hooks.removeAll { $0.id == h.id } }
                 }
             }
             Menu("Add Shortcut") {

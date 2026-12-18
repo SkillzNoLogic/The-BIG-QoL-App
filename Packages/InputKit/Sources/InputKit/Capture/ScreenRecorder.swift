@@ -221,10 +221,10 @@ final class ScreenRecorder: Feature {
     }
     private func showResult(_ u: URL) {
         result?.orderOut(nil)
-        let p = FloatingPanel(size: CGSize(width: 400, height: 92), level: .statusBar) {
+        let p = FloatingPanel(size: CGSize(width: 420, height: 96), level: .statusBar) {
             RecordingResult(f: self, url: u) { [weak self] in self?.result?.orderOut(nil); self?.result = nil }
         }
-        if let v = NSScreen.main?.visibleFrame { p.setFrameOrigin(CGPoint(x: v.maxX - 420, y: v.minY + 20)) }
+        if let v = NSScreen.main?.visibleFrame { p.setFrameOrigin(CGPoint(x: v.maxX - 440, y: v.minY + 20)) }
         p.hasShadow = true; p.orderFrontRegardless(); result = p
     }
     override var settingsView: AnyView? { AnyView(ScreenRecorderView(f: self)) }
@@ -232,28 +232,49 @@ final class ScreenRecorder: Feature {
 
 struct RecordingBar: View {
     @ObservedObject var f: ScreenRecorder
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var live: Bool { f.phase == .recording || f.phase == .paused }
     var body: some View {
-        HStack(spacing: 10) {
-            Circle().fill(f.phase == .recording ? .red : .orange).frame(width: 10, height: 10).accessibilityHidden(true)
-            Text(f.phase == .starting ? "Starting…" : f.phase == .finishing ? "Saving…" : VideoMath.clock(f.elapsed)).monospacedDigit().frame(minWidth: 60, alignment: .leading)
-            Button { f.togglePause() } label: { Image(systemName: f.phase == .paused ? "play.fill" : "pause.fill") }.accessibilityLabel(f.phase == .paused ? "Resume" : "Pause").disabled(f.phase != .recording && f.phase != .paused)
-            Button { f.stopRecording() } label: { Image(systemName: "stop.fill").foregroundStyle(.red) }.accessibilityLabel("Stop recording").disabled(f.phase != .recording && f.phase != .paused)
-        }.padding(.horizontal, 14).frame(maxWidth: .infinity, maxHeight: .infinity).background(.regularMaterial, in: .capsule)
+        HStack(spacing: 8) {
+            Image(systemName: f.phase == .paused ? "pause.circle.fill" : "record.circle.fill")
+                .symbolRenderingMode(.palette).foregroundStyle(.white, f.phase == .recording ? Color.red : Color.orange)
+                .font(.system(size: 15)).symbolEffect(.pulse, options: .repeating, isActive: f.phase == .recording && !reduceMotion)
+                .contentTransition(.symbolEffect(.replace)).accessibilityHidden(true)
+            Text(f.phase == .starting ? "Starting…" : f.phase == .finishing ? "Saving…" : VideoMath.clock(f.elapsed))
+                .font(.system(.body, design: .rounded).weight(.medium)).monospacedDigit().frame(minWidth: 56, alignment: .leading)
+            Spacer(minLength: 0)
+            Button { f.togglePause() } label: { Image(systemName: f.phase == .paused ? "play.fill" : "pause.fill").frame(width: 14, height: 14).contentTransition(.symbolEffect(.replace)) }
+                .glassButtonStyle().accessibilityLabel(f.phase == .paused ? "Resume" : "Pause").disabled(!live)
+            Button { f.stopRecording() } label: { Image(systemName: "stop.fill").frame(width: 14, height: 14) }
+                .glassButtonStyle(prominent: true).tint(.red).accessibilityLabel("Stop recording").disabled(!live)
+        }
+        .buttonBorderShape(.circle).controlSize(.small)
+        .glassGroup(spacing: 6)
+        .padding(.leading, 12).padding(.trailing, 6).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .glassSurface(Capsule())
     }
 }
-private struct RecordingResult: View {
+struct RecordingResult: View {
     @ObservedObject var f: ScreenRecorder
     let url: URL, close: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack { Label("Recording saved", systemImage: "checkmark.circle.fill"); Spacer(); Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close") }
-            HStack {
-                Button("Play") { NSWorkspace.shared.open(url); close() }
-                Button("Edit") { f.edit(url); close() }
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]); close() }
-                Button(f.exportingGIF ? "Exporting…" : "Export GIF") { f.exportGIF(url) }.disabled(f.exportingGIF)
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.palette).foregroundStyle(.white, .green).font(.title3).accessibilityHidden(true)
+                Text("Recording saved").font(.headline)
+                Spacer()
+                Button(action: close) { Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).frame(width: 12, height: 12) }
+                    .glassButtonStyle().buttonBorderShape(.circle).controlSize(.small).accessibilityLabel("Close")
             }
-        }.padding(14).frame(maxWidth: .infinity, maxHeight: .infinity).background(.regularMaterial, in: .rect(cornerRadius: 14))
+            HStack(spacing: 6) {
+                Button { NSWorkspace.shared.open(url); close() } label: { Label("Play", systemImage: "play.fill") }.glassButtonStyle(prominent: true)
+                Button("Edit") { f.edit(url); close() }.glassButtonStyle()
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]); close() }.glassButtonStyle()
+                Button(f.exportingGIF ? "Exporting…" : "Export GIF") { f.exportGIF(url) }.glassButtonStyle().disabled(f.exportingGIF)
+            }
+            .controlSize(.small).glassGroup(spacing: 6)
+        }
+        .padding(14).frame(maxWidth: .infinity, maxHeight: .infinity).glassCard(radius: GlassStyle.card)
     }
 }
 private struct ScreenRecorderView: View {
@@ -262,12 +283,18 @@ private struct ScreenRecorderView: View {
         SettingsGroup("Record") {
             HStack {
                 if f.phase == .idle {
-                    Button("Screen") { f.begin(.screen) }; Button("Area") { f.begin(.area) }; Button("Window") { f.begin(.window) }
-                } else { Text(VideoMath.clock(f.elapsed)).monospacedDigit(); Button("Stop") { f.stopRecording() }.disabled(f.phase != .recording && f.phase != .paused) }
-            }.disabled(!f.isRunning)
+                    Button { f.begin(.screen) } label: { Label("Screen", systemImage: "display") }
+                    Button { f.begin(.area) } label: { Label("Area", systemImage: "rectangle.dashed") }
+                    Button { f.begin(.window) } label: { Label("Window", systemImage: "macwindow") }
+                } else {
+                    Image(systemName: "record.circle.fill").symbolRenderingMode(.palette).foregroundStyle(.white, .red).accessibilityHidden(true)
+                    Text(VideoMath.clock(f.elapsed)).monospacedDigit()
+                    Button { f.stopRecording() } label: { Label("Stop", systemImage: "stop.fill") }.glassButtonStyle(prominent: true).tint(.red).disabled(f.phase != .recording && f.phase != .paused)
+                }
+            }.glassButtonStyle().glassGroup(spacing: 8).disabled(!f.isRunning)
             if let u = f.lastFile {
                 SettingsRow("Last recording", detail: u.lastPathComponent) {
-                    HStack { Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([u]) }; Button("Edit") { f.edit(u) }; Button(f.exportingGIF ? "Exporting…" : "Export GIF") { f.exportGIF(u) }.disabled(f.exportingGIF) }
+                    HStack { Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([u]) }; Button("Edit") { f.edit(u) }; Button(f.exportingGIF ? "Exporting…" : "Export GIF") { f.exportGIF(u) }.disabled(f.exportingGIF) }.glassButtonStyle()
                 }
             }
         }
@@ -294,7 +321,7 @@ private struct ScreenRecorderView: View {
         SettingsGroup("Editing", footer: "Trim, cut, blur, zoom towards clicks, and export as MP4 or GIF. Clicks are stored with the recording file.") {
             SettingsRow("Note clicks for automatic zoom") { Toggle("Note clicks", isOn: $f.trackClicks).toggleStyle(.switch) }
             SettingsRow("MP4 export size") { Picker("MP4 export size", selection: $f.exportQuality) { ForEach(EditExport.Quality.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 140) }
-            Button("Edit a Recording…") { f.editRecording() }.disabled(!f.isRunning)
+            Button { f.editRecording() } label: { Label("Edit a Recording…", systemImage: "film") }.glassButtonStyle().disabled(!f.isRunning)
         }
         SettingsGroup("GIF") {
             SettingsRow("Frames per second") { Picker("GIF frames per second", selection: $f.gifFPS) { ForEach([8, 12, 15, 20, 25], id: \.self) { Text("\($0)").tag($0) } }.frame(width: 80) }

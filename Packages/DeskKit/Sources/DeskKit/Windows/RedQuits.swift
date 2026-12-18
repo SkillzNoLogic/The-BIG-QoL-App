@@ -142,7 +142,7 @@ final class RedQuitsFeature: Feature {
                                 otherWindows: axOthers + elsewhere, appHidden: hidden, responded: responded)
     }
 
-    override var settingsView: AnyView? { AnyView(RedQuitsSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(RedQuitsSettings(f: self).deskSettings()) }
 }
 
 /// What happens after the last window closed.

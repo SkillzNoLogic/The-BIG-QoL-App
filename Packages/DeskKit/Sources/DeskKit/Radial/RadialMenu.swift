@@ -300,7 +300,7 @@ final class RadialMenuFeature: Feature {
     private func report(_ s: String) { Self.report(s) }
     private static func report(_ s: String) { Log.error("radial-menu: \(s)"); Toast.show(s, icon: "exclamationmark.triangle") }
 
-    override var settingsView: AnyView? { AnyView(RadialSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(RadialSettings(f: self).deskSettings()) }
 }
 
 /// App and file icons for the open wheel, loaded once per app.

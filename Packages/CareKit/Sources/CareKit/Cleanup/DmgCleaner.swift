@@ -205,7 +205,7 @@ struct AppArrivals {
         }
     }
     private func note(_ s: String, _ icon: String) { if notify { Toast.show(s, icon: icon) }; log.insert(s, at: 0); if log.count > Int(logLength) { log.removeLast(log.count - Int(logLength)) } }
-    override var settingsView: AnyView? { AnyView(DmgView(f: self)) }
+    override var settingsView: AnyView? { AnyView(DmgView(f: self).careControls()) }
 }
 
 struct DmgView: View {

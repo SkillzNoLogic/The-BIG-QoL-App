@@ -154,7 +154,7 @@ final class GreenFillFeature: Feature {
         }
     }
 
-    override var settingsView: AnyView? { AnyView(GreenFillSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(GreenFillSettings(f: self).deskSettings()) }
 }
 
 struct GreenFillSettings: View {

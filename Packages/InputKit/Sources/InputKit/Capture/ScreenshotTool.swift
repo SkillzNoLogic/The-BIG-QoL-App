@@ -201,11 +201,16 @@ struct CaptureTile: View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
             ForEach(ids.compactMap { id in c.first { $0.id == id } }) { c in
                 Button(action: c.run) {
-                    VStack(spacing: 3) { Image(systemName: c.icon).font(.title3).frame(height: 22); Text(c.title.replacingOccurrences(of: "Capture ", with: "")).font(.caption).lineLimit(1) }
-                        .frame(maxWidth: .infinity, minHeight: 46).background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 8)).contentShape(.rect)
-                }.buttonStyle(.plain)
+                    VStack(spacing: 3) {
+                        Image(systemName: c.icon).font(.title3).symbolRenderingMode(.hierarchical).frame(height: 22)
+                        Text(c.title.replacingOccurrences(of: "Capture ", with: "")).font(.caption).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 46).contentShape(.rect(cornerRadius: GlassStyle.control, style: .continuous))
+                }
+                .buttonStyle(.plain).glassCard(radius: GlassStyle.control, interactive: true)
             }
         }
+        .glassGroup(spacing: 8)
     }
 }
 
@@ -217,7 +222,7 @@ private struct ScreenshotToolView: View {
                 SettingsRow("Shortcut") { HotkeyRecorder(Binding(get: { HotkeyCenter.shared.binding(for: c) }, set: { HotkeyCenter.shared.bind(c, to: $0) })) }
             }
             SettingsRow("Pixel loupe", detail: "Shows the pixels and colour under the pointer.") { Toggle("Pixel loupe", isOn: $f.loupe).toggleStyle(.switch) }
-            Button("Open Capture Picker") { f.openPicker() }.disabled(!f.isRunning)
+            Button { f.openPicker() } label: { Label("Open Capture Picker", systemImage: "camera.viewfinder") }.glassButtonStyle(prominent: true).disabled(!f.isRunning)
         }
         SettingsGroup("After a capture") {
             SettingsRow("Save to folder") { Toggle("Save to folder", isOn: $f.autoSave).toggleStyle(.switch) }

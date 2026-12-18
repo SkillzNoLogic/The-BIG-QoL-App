@@ -105,12 +105,13 @@ struct AudioAccessBanner: View {
     @ObservedObject var audio: AppAudio
     var body: some View {
         if !audio.allowed {
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(true)
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.palette).foregroundStyle(.white, .orange).font(.title3).accessibilityHidden(true)
                 Text("macOS must allow access to app audio first.").fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
-                Button("Allow…") { audio.requestAccess() }
+                Button("Allow…") { audio.requestAccess() }.glassButtonStyle(prominent: true)
             }
+            .padding(10).glassCard(radius: GlassStyle.control, tint: .orange)
         }
     }
 }
@@ -137,7 +138,7 @@ struct MixerView: View {
         let l = f.level(a.id), pin = f.pinned.firstIndex(of: a.id)
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
-                Button { f.togglePin(a.id) } label: { Image(systemName: pin == nil ? "pin" : "pin.fill").frame(width: 14) }
+                Button { f.togglePin(a.id) } label: { Image(systemName: pin == nil ? "pin" : "pin.fill").symbolRenderingMode(.hierarchical).contentTransition(.symbolEffect(.replace)).frame(width: 14) }
                     .buttonStyle(.plain).foregroundStyle(pin == nil ? Color.secondary : Color.accentColor).help(pin == nil ? "Pin to the top" : "Unpin")
                     .accessibilityLabel(pin == nil ? "Pin \(a.name)" : "Unpin \(a.name)")
                 if let pin {
@@ -148,7 +149,10 @@ struct MixerView: View {
                 } else { Color.clear.frame(width: 12, height: 1) }
                 AppIcon(bundleID: a.id).frame(width: 22, height: 22)
                 Text(a.name).lineLimit(1).frame(width: 110, alignment: .leading).foregroundStyle(a.isPlaying ? .primary : .secondary)
-                Button { f.set(a.id) { $0.muted.toggle() } } label: { Image(systemName: l.muted ? "speaker.slash.fill" : "speaker.wave.2.fill").frame(width: 20) }
+                Button { f.set(a.id) { $0.muted.toggle() } } label: {
+                    Image(systemName: l.muted ? "speaker.slash.fill" : "speaker.wave.2.fill", variableValue: min(l.volume, 1)).symbolRenderingMode(.hierarchical)
+                        .contentTransition(.symbolEffect(.replace)).frame(width: 20)
+                }
                     .buttonStyle(.plain).foregroundStyle(l.muted ? .red : .secondary).accessibilityLabel(l.muted ? "Unmute \(a.name)" : "Mute \(a.name)")
                 Slider(value: Binding(get: { l.volume }, set: { v in f.set(a.id) { $0.volume = v; $0.muted = false } }), in: 0...max(f.ceiling, l.volume))
                     .accessibilityLabel("\(a.name) volume").opacity(l.muted ? 0.5 : 1)
@@ -157,7 +161,7 @@ struct MixerView: View {
                     Button("System output") { f.set(a.id) { $0.outputUID = nil } }
                     Divider()
                     ForEach(system.outputs.filter { !$0.isAggregate }) { d in Button(d.name) { f.set(a.id) { $0.outputUID = d.uid } } }
-                } label: { Image(systemName: l.outputUID == nil ? "hifispeaker" : "hifispeaker.fill") }
+                } label: { Image(systemName: l.outputUID == nil ? "hifispeaker" : "hifispeaker.fill").symbolRenderingMode(.hierarchical) }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 24)
                     .accessibilityLabel("Output for \(a.name): \(system.device(l.outputUID)?.name ?? "System output")")
             }
@@ -200,10 +204,11 @@ private struct DynamicSoundView: View {
             SliderRow("Voice", value: $f.voice, in: 0...12) { String(format: "+%.0f dB", $0) }
             SliderRow("Overall level", value: $f.preamp, in: -12...6) { abs($0) < 0.05 ? "0 dB" : String(format: "%+.1f dB", $0) }
             HStack {
-                Button("Night") { f.evening = 1; f.bass = 0; f.voice = 4 }
-                Button("Speech") { f.evening = 0.7; f.bass = 0; f.voice = 7 }
-                Button("Music") { f.evening = 0.2; f.bass = 5; f.voice = 0 }
+                Button { f.evening = 1; f.bass = 0; f.voice = 4 } label: { Label("Night", systemImage: "moon.stars") }
+                Button { f.evening = 0.7; f.bass = 0; f.voice = 7 } label: { Label("Speech", systemImage: "person.wave.2") }
+                Button { f.evening = 0.2; f.bass = 5; f.voice = 0 } label: { Label("Music", systemImage: "music.note") }
             }
+            .glassButtonStyle().glassGroup(spacing: 8)
         }
         SettingsGroup("Tuning", footer: "Where the bass and voice boosts take effect. Lower bass sounds deeper; voices are clearest around 2 to 3 kHz.") {
             SliderRow("Bass below", value: $f.bassHz, in: 40...250) { "\(Int($0)) Hz" }

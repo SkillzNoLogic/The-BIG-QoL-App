@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 import AppKit
 import QoLCore
 import FanHelperCore
@@ -80,7 +81,7 @@ import FanHelperCore
     override var commands: [QoLCommand] {
         [QoLCommand(id: "fan-control.automatic", title: "Fans: Automatic", subtitle: "Give the fans back to macOS", icon: "fan", keywords: ["fan", "auto"]) { [weak self] in self?.setMode(.automatic) }]
     }
-    override var settingsView: AnyView? { AnyView(FanView(f: self)) }
+    override var settingsView: AnyView? { AnyView(FanView(f: self).careControls()) }
 
     private func schedule() { if smc != nil, !Settings.isTesting { ticker.start(every: Self.interval(control: isControlMode, reading: readInterval)) { [weak self] in self?.tick() } } }
     private func resetControl() { controllers = [:]; sent = [:]; targets = [:]; lastStep = nil }
@@ -260,7 +261,7 @@ struct FanView: View {
             if f.fans.isEmpty { Text(f.isRunning ? "Reading…" : "Turn the feature on to see readings.").foregroundStyle(.secondary) }
             ForEach(f.fans) { n in
                 SettingsRow("Fan \(n.id + 1)", detail: "\(Int(n.min))–\(Int(n.max)) rpm · " + (f.controlling ? f.targets[n.id].map { "target \(Int($0)) rpm" } ?? "BIG QoL" : n.manual ? "set by another app" : "automatic")) {
-                    HStack { ProgressView(value: n.fraction).frame(width: 140); Text("\(Int(n.rpm)) rpm").monospacedDigit().frame(width: 80, alignment: .trailing) }
+                    HStack { LevelBar(value: n.fraction, color: n.fraction > 0.75 ? .orange : .teal).frame(width: 140); Text("\(Int(n.rpm)) rpm").monospacedDigit().frame(width: 80, alignment: .trailing) }
                 }
             }
         }
@@ -284,8 +285,8 @@ struct FanControlView: View {
         SettingsGroup("Fan control (beta)") {
             Label {
                 Text("Setting fan speeds yourself can let the Mac overheat. It uses undocumented hardware keys that Apple does not support, needs a helper with administrator rights, and is at your own risk. The fans return to automatic on Automatic, off, quit, a hang or crash, sleep, or at \(Int(f.safetyLimit)) °C.").fixedSize(horizontal: false, vertical: true)
-            } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
-            .font(.callout)
+            } icon: { IconTile("exclamationmark.triangle.fill", color: .orange, size: 24) }
+            .font(.callout).padding(12).glassCard(radius: GlassStyle.control + 2, tint: .orange.opacity(0.25))
             helperRow
             SettingsRow("Mode", detail: f.controlling ? "BIG QoL is controlling the fans." : f.isControlMode ? "Connecting…" : "macOS controls the fans.") {
                 Picker("Mode", selection: Binding(get: { f.mode }, set: { f.setMode($0) })) { ForEach(FanMonitor.Mode.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).fixedSize()
@@ -304,7 +305,7 @@ struct FanControlView: View {
     @ViewBuilder var helperRow: some View {
         switch f.helper {
         case .notBundled: SettingsRow("Helper", detail: "This build does not include qol-fan-helper, so only reading is possible.") { EmptyView() }
-        case .notInstalled: SettingsRow("Helper", detail: "Not installed. Needed to set fan speeds.") { Button("Install Helper…") { f.installHelper() }.disabled(f.busy != nil) }
+        case .notInstalled: SettingsRow("Helper", detail: "Not installed. Needed to set fan speeds.") { Button("Install Helper…") { f.installHelper() }.primaryAction().disabled(f.busy != nil) }
         case .outdated(let v): SettingsRow("Helper", detail: "Installed version \(v) does not match this app.") { HStack { Button("Reinstall…") { f.installHelper() }; Button("Uninstall Helper…") { f.uninstallHelper() } }.disabled(f.busy != nil) }
         case .installed, .connected: SettingsRow("Helper", detail: "Installed at \(FanHelper.binaryPath)") { Button("Uninstall Helper…") { f.uninstallHelper() }.disabled(f.busy != nil) }
         }
@@ -320,7 +321,7 @@ struct FanControlView: View {
     var curveEditor: some View {
         SettingsGroup("Curve", footer: "Fan speed follows the chosen temperature between the points, and never drops when the temperature rises. Falling temperatures count only after a drop of the hysteresis; slowing down is limited to the ramp. Speeds outside a fan's limits are clamped.") {
             SettingsRow("Sensor", detail: f.sensorTemp.map { "now \(Int($0.rounded())) °C" }) { Picker("Sensor", selection: bind(f, \.sensor)) { ForEach(FanMonitor.Sensor.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }
-            CurveChart(points: FanCurve.normalized(f.curve), now: f.sensorTemp, range: (f.fans.map(\.min).min() ?? 0)...(f.fans.map(\.max).max() ?? 7000)).frame(height: 120)
+            CurveChart(points: FanCurve.normalized(f.curve), now: f.sensorTemp, range: (f.fans.map(\.min).min() ?? 0)...(f.fans.map(\.max).max() ?? 7000)).frame(height: 170).padding(12).glassCard(radius: GlassStyle.control + 2)
             ForEach(Array(f.curve.enumerated()), id: \.offset) { i, p in
                 HStack {
                     Stepper("\(Int(p.temp)) °C", value: Binding(get: { p.temp }, set: { var c = f.curve; c[i].temp = $0; f.setCurve(c) }), in: 30...100).fixedSize()
@@ -340,20 +341,34 @@ struct FanControlView: View {
     }
 }
 
-/// The curve as a line, with the current temperature marked.
+/// The curve as a Swift Charts line over a soft area, with the current temperature marked.
 struct CurveChart: View {
     let points: [CurvePoint], now: Double?, range: ClosedRange<Double>
+    private static let t0 = 30.0, t1 = 100.0
     var body: some View {
-        Canvas { ctx, size in
-            let t0 = 30.0, t1 = 100.0, r0 = range.lowerBound, r1 = max(range.upperBound, r0 + 1)
-            func pt(_ t: Double, _ r: Double) -> CGPoint { CGPoint(x: (t - t0) / (t1 - t0) * size.width, y: size.height - (min(r1, max(r0, r)) - r0) / (r1 - r0) * size.height) }
-            ctx.stroke(Path(CGRect(origin: .zero, size: size)), with: .color(.secondary.opacity(0.3)))
-            guard let first = points.first, let last = points.last else { return }
-            var p = Path(); p.move(to: pt(t0, first.rpm)); points.forEach { p.addLine(to: pt($0.temp, $0.rpm)) }; p.addLine(to: pt(t1, last.rpm))
-            ctx.stroke(p, with: .color(.accentColor), lineWidth: 2)
-            if let n = now, let r = FanCurve.rpm(points, at: n) { let c = pt(min(t1, max(t0, n)), r); ctx.fill(Path(ellipseIn: CGRect(x: c.x - 4, y: c.y - 4, width: 8, height: 8)), with: .color(.orange)) }
+        let r0 = range.lowerBound, r1 = max(range.upperBound, r0 + 1)
+        let line: [CurvePoint] = points.isEmpty ? [] : [CurvePoint(temp: Self.t0, rpm: points[0].rpm)] + points + [CurvePoint(temp: Self.t1, rpm: points[points.count - 1].rpm)]
+        Chart {
+            ForEach(Array(line.enumerated()), id: \.offset) { _, p in
+                AreaMark(x: .value("Temperature", p.temp), yStart: .value("Speed", r0), yEnd: .value("Speed", min(r1, max(r0, p.rpm))))
+                    .foregroundStyle(LinearGradient(colors: [Color.accentColor.opacity(0.35), Color.accentColor.opacity(0.03)], startPoint: .top, endPoint: .bottom))
+                LineMark(x: .value("Temperature", p.temp), y: .value("Speed", min(r1, max(r0, p.rpm))))
+                    .foregroundStyle(Color.accentColor).lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+            }
+            ForEach(Array(points.enumerated()), id: \.offset) { _, p in
+                PointMark(x: .value("Temperature", min(Self.t1, max(Self.t0, p.temp))), y: .value("Speed", min(r1, max(r0, p.rpm))))
+                    .symbolSize(36).foregroundStyle(Color.accentColor)
+            }
+            if let n = now, let r = FanCurve.rpm(points, at: n) {
+                let x = min(Self.t1, max(Self.t0, n))
+                RuleMark(x: .value("Now", x)).foregroundStyle(.orange.opacity(0.5)).lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                PointMark(x: .value("Now", x), y: .value("Speed", min(r1, max(r0, r))))
+                    .symbolSize(70).foregroundStyle(.orange)
+            }
         }
-        .overlay(alignment: .bottomLeading) { Text("30 °C").font(.caption2).foregroundStyle(.secondary).padding(2) }
-        .overlay(alignment: .bottomTrailing) { Text("100 °C").font(.caption2).foregroundStyle(.secondary).padding(2) }
+        .chartXScale(domain: Self.t0...Self.t1).chartYScale(domain: r0...r1)
+        .chartXAxis { AxisMarks(values: [30, 40, 50, 60, 70, 80, 90]) { v in AxisGridLine(); AxisValueLabel { if let t = v.as(Double.self) { Text("\(Int(t))°") } } } }
+        .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { v in AxisGridLine(); AxisValueLabel { if let r = v.as(Double.self) { Text("\(Int(r))") } } } }
+        .accessibilityLabel("Fan curve")
     }
 }

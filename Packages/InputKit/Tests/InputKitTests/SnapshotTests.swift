@@ -41,6 +41,9 @@ import SwiftUI
             let cl = CleaningMode(); FeatureRegistryHarness.start(cl); cl.begin(); shot(CleaningOverlay(f: cl), "cleaning", CGSize(width: 900, height: 560), dark: dark, to: dir); cl.stop()
             let ko = KeyOverlay(); ko.isSecure = { false }; for (k, fl) in [(0, CGEventFlags.maskCommand), (49, []), (36, []), (36, [])] { let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(k), keyDown: true)!; e.flags = fl; ko.handle(e) }; shot(KeyOverlayStrip(f: ko), "keys", CGSize(width: 600, height: 90), dark: dark, to: dir)
             shot(RecordingBar(f: ScreenRecorder()), "recbar", CGSize(width: 190, height: 44), dark: dark, to: dir)
+            shot(RecordingResult(f: ScreenRecorder(), url: URL(fileURLWithPath: "/tmp/Recording.mp4")) {}, "recresult", CGSize(width: 420, height: 96), dark: dark, to: dir)
+            shot(VStack(spacing: 12) { HUDPill(text: "Drag to capture an area  ·  Esc: cancel", icon: "rectangle.dashed"); HUDPill(text: "1280 × 720") }.frame(maxWidth: .infinity, maxHeight: .infinity), "hud", CGSize(width: 420, height: 110), dark: dark, to: dir)
+            shot(MicMutedIndicator(dot: 34) {}, "mic-indicator", CGSize(width: 40, height: 40), dark: dark, to: dir)
             FeatureRegistry.shared.register(all.filter { $0.id != "x" && FeatureRegistry.shared.feature($0.id) == nil }); all.filter { ["screenshot-tool", "ocr-grab", "screen-recorder", "color-picker"].contains($0.id) }.forEach { $0.state = .running }
             shot(CaptureTile().padding(10), "w-capture", CGSize(width: 310, height: 120), dark: dark, to: dir)
         }

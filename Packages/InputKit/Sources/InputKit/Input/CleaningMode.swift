@@ -109,13 +109,20 @@ struct CleaningOverlay: View {
     var body: some View {
         ZStack {
             Color.black.opacity(f.dim)
-            VStack(spacing: 14) {
-                Image(systemName: "sparkles").font(.system(size: 44)).accessibilityHidden(true)
-                Text("Safe to clean").font(.largeTitle.bold())
-                if f.showCountdown { Text("\(Int(f.remaining.rounded(.up)))").font(.system(size: 84, weight: .semibold, design: .rounded)).monospacedDigit() }
-                Text(f.unlockHint).foregroundStyle(.white.opacity(0.8))
-                ProgressView(value: f.progress).frame(width: 240).tint(.green).opacity(f.progress > 0 ? 1 : 0.2)
-            }.foregroundStyle(.white)
+            GlassPanel(radius: 34, padding: 34) {
+                VStack(spacing: 14) {
+                    Image(systemName: "sparkles").font(.system(size: 46, weight: .medium)).symbolRenderingMode(.palette).foregroundStyle(.white, .cyan, .mint).accessibilityHidden(true)
+                    Text("Safe to clean").font(.largeTitle.bold())
+                    if f.showCountdown {
+                        Text("\(Int(f.remaining.rounded(.up)))").font(.system(size: 84, weight: .semibold, design: .rounded)).monospacedDigit()
+                            .contentTransition(.numericText(countsDown: true)).springAnimation(value: Int(f.remaining.rounded(.up)))
+                    }
+                    Text(f.unlockHint).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.8))
+                    ProgressView(value: f.progress).frame(width: 240).tint(.green).opacity(f.progress > 0 ? 1 : 0.25)
+                }
+                .foregroundStyle(.white).frame(minWidth: 320)
+            }
+            .environment(\.colorScheme, .dark)
         }
     }
 }
@@ -124,7 +131,7 @@ private struct CleaningModeView: View {
     var body: some View {
         SettingsGroup(footer: f.unlockHint + ". It always unlocks by itself after the time is up.") {
             SliderRow("Lock for", value: $f.seconds, in: 15...CleaningLock.maxSeconds) { "\(Int($0)) s" }
-            Button("Start Cleaning") { f.begin() }.disabled(!f.isRunning)
+            Button { f.begin() } label: { Label("Start Cleaning", systemImage: "sparkles") }.glassButtonStyle(prominent: true).disabled(!f.isRunning)
         }
         SettingsGroup("Unlocking") {
             SliderRow("Hold to unlock for", value: $f.holdTime, in: 0.5...5) { String(format: "%.1f s", $0) }

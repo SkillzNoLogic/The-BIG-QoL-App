@@ -154,7 +154,7 @@ struct TweakList: View {
         }
         if let e = engine.error { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
         HStack {
-            if !engine.pending.isEmpty { Button("Restart \(engine.pending.sorted().joined(separator: " and ")) to apply…") { engine.restartPending() }.buttonStyle(.borderedProminent) }
+            if !engine.pending.isEmpty { Button("Restart \(engine.pending.sorted().joined(separator: " and ")) to apply…") { engine.restartPending() }.primaryAction() }
             Spacer()
             Button("Restore my old values") { engine.restoreAll() }.disabled(engine.originals.isEmpty)
         }

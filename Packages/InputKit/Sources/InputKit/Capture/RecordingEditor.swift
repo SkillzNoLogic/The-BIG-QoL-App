@@ -140,18 +140,23 @@ struct RecordingEditorView: View {
             ProgressView("Opening…").frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             VStack(spacing: 0) {
+                // The video is shown as it is: no glass over or behind it.
                 ZStack { PlayerSurface(player: m.player); BlurOverlay(m: m) }.background(Color.black).frame(minHeight: 260)
-                Divider()
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        Button { m.togglePlay() } label: { Image(systemName: m.isPlaying ? "pause.fill" : "play.fill").frame(width: 18) }
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        Button { m.togglePlay() } label: { Image(systemName: m.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 15)).frame(width: 22, height: 22).contentTransition(.symbolEffect(.replace)) }
+                            .glassButtonStyle(prominent: true).buttonBorderShape(.circle).controlSize(.large)
                             .keyboardShortcut(.space, modifiers: []).accessibilityLabel(m.isPlaying ? "Pause" : "Play")
                         Text("\(TimeText.precise(m.time)) / \(TimeText.precise(m.duration))").monospacedDigit().foregroundStyle(.secondary)
                         Spacer()
-                        Button("Start Here") { m.setStart() }.help("Trim everything before the playhead")
-                        Button("End Here") { m.setEnd() }.help("Trim everything after the playhead")
-                        Button("Cut Selection") { m.cutSelection() }.disabled(m.selection == nil).help("Drag across the timeline to select, then cut it out")
-                        Toggle(isOn: $m.drawingBlur) { Label("Blur", systemImage: "drop.halffull") }.toggleStyle(.button)
+                        HStack(spacing: 8) {
+                            Button { m.setStart() } label: { Label("Start Here", systemImage: "arrow.right.to.line") }.help("Trim everything before the playhead")
+                            Button { m.setEnd() } label: { Label("End Here", systemImage: "arrow.left.to.line") }.help("Trim everything after the playhead")
+                            Button { m.cutSelection() } label: { Label("Cut Selection", systemImage: "scissors") }.disabled(m.selection == nil).help("Drag across the timeline to select, then cut it out")
+                        }
+                        .glassButtonStyle().glassGroup(spacing: 8)
+                        Toggle(isOn: $m.drawingBlur) { Label("Blur", systemImage: "drop.halffull") }.toggleStyle(.button).tint(.orange)
+                            .glassButtonStyle(prominent: m.drawingBlur)
                             .help("Drag over the video to blur that area for the selected time, or the next 3 seconds")
                     }
                     EditTimelineBar(m: m).frame(height: 54)
@@ -176,24 +181,32 @@ struct RecordingEditorView: View {
                         if let p = m.progress {
                             ProgressView(value: p).frame(width: 140)
                             Text("\(Int(p * 100))%").monospacedDigit().font(.caption).frame(width: 36)
-                            Button("Cancel") { m.cancelExport() }
+                            Button("Cancel") { m.cancelExport() }.glassButtonStyle()
                         } else {
                             Picker("Format", selection: $m.format) { ForEach(RecordingEditModel.Format.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(width: 100)
                             if m.format == .mp4 {
                                 Picker("Quality", selection: $m.quality) { ForEach(EditExport.Quality.allCases, id: \.self) { Text($0.title).tag($0) } }.labelsHidden().frame(width: 120)
                             } else { Text("\(Int(m.gifFPS)) fps, \(Int(m.gifWidth)) px").font(.caption).foregroundStyle(.secondary) }
-                            Button("Export…") { m.export() }.buttonStyle(.borderedProminent).keyboardShortcut("e")
+                            Button { m.export() } label: { Label("Export…", systemImage: "square.and.arrow.up") }.glassButtonStyle(prominent: true).keyboardShortcut("e")
                         }
                     }
-                }.padding(12)
+                }
+                .padding(14)
+                .springAnimation(value: m.progress == nil)
             }
+            .background(Color(nsColor: .underPageBackgroundColor))
         }
     }
+    private func chipColor(_ t: String) -> Color { t.hasPrefix("Blur") ? .orange : t.hasPrefix("Cut") ? .pink : .accentColor }
     private func chip(_ t: String, remove: @escaping () -> Void) -> some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 4) {
             Text(t).font(.caption).monospacedDigit()
-            Button(action: remove) { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Remove \(t)")
-        }.padding(.horizontal, 7).padding(.vertical, 3).background(.quaternary, in: .capsule)
+            Button(action: remove) { Image(systemName: "xmark.circle.fill").symbolRenderingMode(.hierarchical) }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Remove \(t)")
+        }
+        .padding(.leading, 9).padding(.trailing, 5).padding(.vertical, 4)
+        // A tinted tag rather than glass: most chips sit in a scroll view, where glass would be clipped.
+        .background(chipColor(t).opacity(0.16), in: .capsule)
+        .overlay(Capsule().strokeBorder(chipColor(t).opacity(0.3), lineWidth: 0.5))
     }
 }
 
@@ -246,9 +259,10 @@ private struct EditTimelineBar: View {
             let w = g.size.width, h = g.size.height, d = max(m.duration, 0.001)
             let x = { (t: Double) in CGFloat(t / d) * w }
             ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.18))
+                RoundedRectangle(cornerRadius: GlassStyle.control, style: .continuous).fill(Color.secondary.opacity(0.16))
+                    .overlay(RoundedRectangle(cornerRadius: GlassStyle.control, style: .continuous).strokeBorder(.primary.opacity(0.08), lineWidth: 0.5))
                 ForEach(Array(m.plan.timeline.kept.enumerated()), id: \.offset) { _, k in
-                    Rectangle().fill(Color.accentColor.opacity(0.45)).frame(width: max(1, x(k.end) - x(k.start)), height: h - 14).offset(x: x(k.start), y: 7)
+                    RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.accentColor.opacity(0.45).gradient).frame(width: max(1, x(k.end) - x(k.start)), height: h - 14).offset(x: x(k.start), y: 7)
                 }
                 if let s = m.selection { Rectangle().fill(Color.yellow.opacity(0.35)).frame(width: max(1, x(s.end) - x(s.start)), height: h).offset(x: x(s.start)) }
                 ForEach(m.plan.blurs) { b in Capsule().fill(Color.orange).frame(width: max(3, x(b.span.end) - x(b.span.start)), height: 4).offset(x: x(b.span.start), y: h - 5) }
@@ -256,7 +270,7 @@ private struct EditTimelineBar: View {
                 ForEach([m.plan.timeline.start, m.plan.timeline.end], id: \.self) { t in
                     Capsule().fill(Color.accentColor).frame(width: 6, height: h).offset(x: x(t) - 3)
                 }
-                Rectangle().fill(Color.red).frame(width: 2, height: h).offset(x: x(m.time) - 1)
+                Capsule().fill(Color.red).frame(width: 2, height: h).shadow(color: .red.opacity(0.4), radius: 2).offset(x: x(m.time) - 1)
             }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { v in

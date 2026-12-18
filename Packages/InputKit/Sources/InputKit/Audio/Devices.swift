@@ -236,10 +236,14 @@ private struct DeviceTile: View {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(l) { d in
                         Button { f.select(d, input: input) } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: d.uid == current ? "checkmark.circle.fill" : d.icon).foregroundStyle(d.uid == current ? Color.accentColor : .secondary).frame(width: 16)
+                            HStack(spacing: 6) {
+                                Image(systemName: d.uid == current ? "checkmark.circle.fill" : d.icon).symbolRenderingMode(.hierarchical)
+                                    .foregroundStyle(d.uid == current ? Color.accentColor : .secondary).frame(width: 16)
                                 Text(d.name).lineLimit(1); Spacer(minLength: 0)
-                            }.contentShape(.rect)
+                            }
+                            .padding(.horizontal, 6).padding(.vertical, 3)
+                            .background(d.uid == current ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: 8, style: .continuous))
+                            .contentShape(.rect)
                         }.buttonStyle(.plain).font(.callout).accessibilityAddTraits(d.uid == current ? .isSelected : [])
                     }
                 }
@@ -306,13 +310,16 @@ struct AudioSwitcherView: View {
         }
     }
     private func star(_ on: Bool, _ n: String, _ a: @escaping () -> Void) -> some View {
-        Button(action: a) { Image(systemName: on ? "star.fill" : "star") }.buttonStyle(.plain).foregroundStyle(on ? .yellow : .secondary).accessibilityLabel(on ? "Remove \(n) from favourites" : "Add \(n) to favourites")
+        Button(action: a) { Image(systemName: on ? "star.fill" : "star").contentTransition(.symbolEffect(.replace)) }.buttonStyle(.plain).foregroundStyle(on ? .yellow : .secondary).accessibilityLabel(on ? "Remove \(n) from favourites" : "Add \(n) to favourites")
     }
     private func name(_ d: AudioDeviceInfo?, _ uid: String, _ current: String?) -> some View {
         Label(d?.name ?? "\(f.names[uid] ?? uid) (disconnected)", systemImage: d?.icon ?? "bolt.slash").foregroundStyle(d == nil ? .secondary : .primary).lineLimit(1)
     }
     @ViewBuilder private func use(_ d: AudioDeviceInfo?, _ current: String?, _ input: Bool) -> some View {
-        if let d { if d.uid == current { Text("In use").foregroundStyle(.secondary) } else { Button("Use") { f.select(d, input: input) } } }
+        if let d {
+            if d.uid == current { Label("In use", systemImage: "checkmark.circle.fill").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary) }
+            else { Button("Use") { f.select(d, input: input) }.glassButtonStyle().controlSize(.small) }
+        }
     }
 }
 
@@ -496,11 +503,7 @@ final class MicMute: Feature {
         panel?.orderOut(nil); panel = nil
         guard isMuted, showIndicator, !Settings.isTesting, let s = indicatorDisplay.screen else { return }
         let side = CGFloat(min(max(indicatorSize, 20), 120)), dot = side - 6
-        let p = FloatingPanel(size: CGSize(width: side, height: side), level: .statusBar) {
-            Button { [weak self] in self?.toggle() } label: {
-                Image(systemName: "mic.slash.fill").font(.system(size: 13 * dot / 28)).foregroundStyle(.white).frame(width: dot, height: dot).background(.red, in: .circle)
-            }.buttonStyle(.plain).help("Microphone muted. Click to turn it on.").accessibilityLabel("Turn microphone on")
-        }
+        let p = FloatingPanel(size: CGSize(width: side, height: side), level: .statusBar) { MicMutedIndicator(dot: dot) { [weak self] in self?.toggle() } }
         p.setFrameOrigin(indicatorSpot.origin(CGSize(width: side, height: side), in: s.visibleFrame, side: 12, top: 8, bottom: 8)); p.orderFrontRegardless(); panel = p
     }
     override var commands: [QoLCommand] {
@@ -513,22 +516,46 @@ final class MicMute: Feature {
     override var keysKeptOnReset: Set<String> { ["mic-mute.saved"] }
     override var settingsView: AnyView? { AnyView(MicMuteView(f: self)) }
 }
+/// The red button shown while the microphone is muted: red glass on macOS 26, a red disc before.
+struct MicMutedIndicator: View {
+    let dot: CGFloat, action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "mic.slash.fill").font(.system(size: 13 * dot / 28, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: dot, height: dot).contentShape(.circle)
+        }
+        .buttonStyle(.plain).modifier(RedGlass())
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .help("Microphone muted. Click to turn it on.").accessibilityLabel("Turn microphone on")
+    }
+    private struct RedGlass: ViewModifier {
+        func body(content: Content) -> some View {
+            if #available(macOS 26, *) { content.glassEffect(.regular.tint(.red).interactive(), in: .circle) }
+            else { content.background(Color.red.gradient, in: .circle).overlay(Circle().strokeBorder(.white.opacity(0.3), lineWidth: 0.5)) }
+        }
+    }
+}
 private struct MicTile: View {
     @ObservedObject var f: MicMute
     var body: some View {
         Button { f.toggle() } label: {
             VStack(spacing: 6) {
-                Image(systemName: f.isMuted ? "mic.slash.fill" : "mic.fill").font(.title).foregroundStyle(f.isMuted ? .red : .primary)
+                Image(systemName: f.isMuted ? "mic.slash.fill" : "mic.fill").font(.title2).symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(f.isMuted ? .red : .primary).contentTransition(.symbolEffect(.replace))
+                    .frame(width: 42, height: 42).glassSurface(Circle(), tint: f.isMuted ? .red : nil, interactive: true)
                 Text(f.isMuted ? (f.unconfirmed.isEmpty ? "Muted" : "Not all muted") : "On").font(.callout)
             }.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(.rect)
-        }.buttonStyle(.plain).accessibilityLabel(f.isMuted ? "Unmute microphone" : "Mute microphone")
+        }.buttonStyle(.plain).springAnimation(value: f.isMuted).accessibilityLabel(f.isMuted ? "Unmute microphone" : "Mute microphone")
     }
 }
 private struct MicMuteView: View {
     @ObservedObject var f: MicMute
     var body: some View {
         SettingsGroup {
-            SettingsRow("Microphone") { Button(f.isMuted ? "Unmute" : "Mute") { f.toggle() }.disabled(!f.isRunning) }
+            SettingsRow("Microphone") {
+                Button { f.toggle() } label: { Label(f.isMuted ? "Unmute" : "Mute", systemImage: f.isMuted ? "mic.fill" : "mic.slash.fill") }
+                    .glassButtonStyle(prominent: f.isMuted).tint(f.isMuted ? .red : nil).disabled(!f.isRunning)
+            }
             ToggleRow(title: "Mute when this starts", detail: "For example, every time the app opens.", isOn: $f.muteOnStart)
             if f.isMuted, !f.unconfirmed.isEmpty {
                 Label("Not confirmed muted: \(f.unconfirmed.joined(separator: ", ")). Its controls did not report muted or zero volume, so it may still pick up sound.", systemImage: "exclamationmark.triangle.fill")

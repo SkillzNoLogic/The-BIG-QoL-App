@@ -203,7 +203,7 @@ final class FoldAnimationFeature: Feature {
         guard hasSensor else { return [] }
         return [NotchWidget(id: "fold-animation.angle", title: "Lid Angle", icon: "angle", size: .small) { [unowned self] in LidAngleView(f: self) }]
     }
-    override var settingsView: AnyView? { AnyView(FoldSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(FoldSettings(f: self).deskSettings()) }
 }
 
 struct LidAngleView: View {
@@ -215,10 +215,12 @@ struct LidAngleView: View {
                 var base = Path(); base.move(to: o); base.addLine(to: CGPoint(x: o.x - r, y: o.y))
                 let a = Double(f.angle ?? 0) * .pi / 180
                 var lid = Path(); lid.move(to: o); lid.addLine(to: CGPoint(x: o.x - r * cos(a), y: o.y - r * sin(a)))
-                c.stroke(base, with: .color(.secondary), style: .init(lineWidth: 5, lineCap: .round))
+                var arc = Path(); arc.addArc(center: o, radius: r * 0.42, startAngle: .degrees(180), endAngle: .degrees(180 - Double(f.angle ?? 0)), clockwise: true)
+                c.stroke(arc, with: .color(.accentColor.opacity(0.35)), style: .init(lineWidth: 2, lineCap: .round))
+                c.stroke(base, with: .color(.secondary.opacity(0.6)), style: .init(lineWidth: 5, lineCap: .round))
                 c.stroke(lid, with: .color(.accentColor), style: .init(lineWidth: 5, lineCap: .round))
             }.frame(height: 60)
-            Text(f.angle.map { "\($0)°" } ?? "–").font(.title3).monospacedDigit()
+            Text(f.angle.map { "\($0)°" } ?? "–").font(.title3.weight(.semibold)).monospacedDigit().contentTransition(.numericText())
         }
         .onAppear { f.watch(true) }.onDisappear { f.watch(false) }
         .accessibilityElement(children: .ignore).accessibilityLabel("Lid angle \(f.angle.map { "\($0) degrees" } ?? "unknown")")

@@ -155,7 +155,7 @@ enum BatchRename {
             c("terminal", "Open Terminal Here", "terminal", "In the front Finder window") { f in f.folder { NSWorkspace.shared.open([$0], withApplicationAt: URL(fileURLWithPath: f.terminal), configuration: .init()) { _, e in if let e { Task { @MainActor in Toast.show(e.localizedDescription, icon: "exclamationmark.triangle") } } } } },
         ]
     }
-    override var settingsView: AnyView? { AnyView(FinderServicesView(f: self)) }
+    override var settingsView: AnyView? { AnyView(FinderServicesView(f: self).careControls()) }
 }
 struct FinderServicesView: View {
     @ObservedObject var f: FinderServices
@@ -188,7 +188,7 @@ struct RenameView: View {
         SettingsGroup("Preview") {
             ScrollView { LazyVStack(alignment: .leading, spacing: 4) { ForEach(Array(zip(old, new).enumerated()), id: \.offset) { _, n in HStack { Text(n.0).lineLimit(1).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading); Image(systemName: "arrow.right").foregroundStyle(.secondary); Text(n.1).lineLimit(1).bold(n.0 != n.1).frame(maxWidth: .infinity, alignment: .leading) } } } }.frame(height: 220)
             if let p { Label(p, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }; if let m = f.message { Text(m) }
-            HStack { Button("Undo") { f.undoRename() }.disabled(f.last.isEmpty); Spacer(); Button("Rename \(zip(old, new).filter { $0 != $1 }.count) Files") { f.rename() }.buttonStyle(.borderedProminent).disabled(p != nil || old == new) }
+            HStack { Button("Undo") { f.undoRename() }.disabled(f.last.isEmpty); Spacer(); Button("Rename \(zip(old, new).filter { $0 != $1 }.count) Files") { f.rename() }.primaryAction().disabled(p != nil || old == new) }
         }
     }
 }

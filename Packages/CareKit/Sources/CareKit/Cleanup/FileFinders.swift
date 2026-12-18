@@ -64,7 +64,7 @@ struct FolderPicker: View {
     @Binding var paths: [String]
     var body: some View {
         ForEach(paths, id: \.self) { p in
-            HStack { Image(systemName: "folder").accessibilityHidden(true); Text((p as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle); Spacer()
+            HStack { IconTile("folder.fill", color: .blue, size: 20); Text((p as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle); Spacer()
                 Button { paths.removeAll { $0 == p } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).accessibilityLabel("Remove \(p)") }
         }
         Button("Add Folder…") { if let u = pickFolder() { if !paths.contains(u.path) { paths.append(u.path) } } }
@@ -97,7 +97,7 @@ struct FolderPicker: View {
         let l = Int(limit), k: Set<String>? = Set(kinds) == Set(UserFiles.kinds) ? nil : Set(kinds), x = excluded, b = basis, h = hidden, g = grouping
         review.scan("Measuring files…") { (UserFiles.largeFiles(roots, minBytes: m, olderThan: d, limit: l, kinds: k, excluded: x, basis: b, hidden: h, grouping: g), []) }
     }
-    override var settingsView: AnyView? { AnyView(LargeFilesView(f: self)) }
+    override var settingsView: AnyView? { AnyView(LargeFilesView(f: self).careControls()) }
     override var commands: [QoLCommand] { [QoLCommand(id: "large-files.scan", title: "Find Large Files", icon: "doc.badge.ellipsis") { [weak self] in
         guard let self else { return }; self.window.show("Large and Old Files") { LargeFilesView(f: self) }; self.scan() }] }
 }
@@ -111,11 +111,11 @@ struct LargeFilesView: View {
             SliderRow("At least", value: $f.megabytes, in: 10...2000) { "\(Int($0)) MB" }
             SliderRow("Not used for", value: $f.days, in: 0...730) { $0 < 1 ? "any" : "\(Int($0)) d" }
             SettingsRow("Judge age by", detail: "macOS does not always record when a file was opened; “last opened or changed” is the safest.") { Picker("Judge age by", selection: $f.basis) { ForEach(UserFiles.DateBasis.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }
-            HStack { Spacer(); Button("Search") { f.scan() }.disabled(review.busy != nil || f.folders.isEmpty || f.kinds.isEmpty || !f.isRunning) }
+            HStack { Spacer(); Button("Search", systemImage: "magnifyingglass") { f.scan() }.primaryAction().disabled(review.busy != nil || f.folders.isEmpty || f.kinds.isEmpty || !f.isRunning) }
         }
         SettingsGroup("Kinds of files") {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), alignment: .leading)], alignment: .leading) {
-                ForEach(UserFiles.kinds, id: \.self) { k in Toggle(k, isOn: Binding(get: { f.kinds.contains(k) }, set: { on in f.kinds = UserFiles.kinds.filter { $0 == k ? on : f.kinds.contains($0) } })) }
+                ForEach(UserFiles.kinds, id: \.self) { k in KindToggle(title: k, isOn: Binding(get: { f.kinds.contains(k) }, set: { on in f.kinds = UserFiles.kinds.filter { $0 == k ? on : f.kinds.contains($0) } })) }
             }
         }
         SettingsGroup("Leave out", footer: "A path such as ~/Movies/Projects skips that folder; a pattern such as *.vmdk or Backups is matched against names. Photo, music and video libraries, apps and ~/Library are always left out.") {
@@ -259,7 +259,7 @@ enum Duplicates {
         }
     }
     func selectExtras() { review.selected = Set(review.groups.flatMap { $0.items.dropFirst() }.map(\.id)) }
-    override var settingsView: AnyView? { AnyView(DuplicatesView(f: self)) }
+    override var settingsView: AnyView? { AnyView(DuplicatesView(f: self).careControls()) }
     override var commands: [QoLCommand] { [QoLCommand(id: "duplicate-finder.open", title: "Find Duplicate Files", icon: "doc.on.doc") { [weak self] in
         guard let self else { return }; self.window.show("Duplicate Finder") { DuplicatesView(f: self) } }] }
 }
@@ -272,11 +272,11 @@ struct DuplicatesView: View {
             FolderPicker(paths: $f.folders)
             SliderRow("Ignore files under", value: $f.megabytes, in: 0.1...100) { String(format: "%.1f MB", $0) }
             SliderRow("Ignore files over", value: $f.maxMegabytes, in: 0...10_000) { $0 < 1 ? "no limit" : "\(Int($0)) MB" }
-            HStack { Spacer(); Button("Search") { f.scan() }.disabled(review.busy != nil || f.folders.isEmpty || f.kinds.isEmpty || !f.isRunning) }
+            HStack { Spacer(); Button("Search", systemImage: "magnifyingglass") { f.scan() }.primaryAction().disabled(review.busy != nil || f.folders.isEmpty || f.kinds.isEmpty || !f.isRunning) }
         }
         SettingsGroup("Kinds of files") {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), alignment: .leading)], alignment: .leading) {
-                ForEach(UserFiles.kinds, id: \.self) { k in Toggle(k, isOn: Binding(get: { f.kinds.contains(k) }, set: { on in f.kinds = UserFiles.kinds.filter { $0 == k ? on : f.kinds.contains($0) } })) }
+                ForEach(UserFiles.kinds, id: \.self) { k in KindToggle(title: k, isOn: Binding(get: { f.kinds.contains(k) }, set: { on in f.kinds = UserFiles.kinds.filter { $0 == k ? on : f.kinds.contains($0) } })) }
             }
         }
         SettingsGroup("Leave out", footer: "A path such as ~/Music/Masters skips that folder; a pattern such as *.sketch or Backups is matched against names.") {

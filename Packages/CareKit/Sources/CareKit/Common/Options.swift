@@ -74,7 +74,7 @@ struct ListEditor: View {
         ForEach(items, id: \.self) { p in
             HStack {
                 Text(label(p)).lineLimit(1).truncationMode(.middle).help(p); Spacer()
-                Button { items.removeAll { $0 == p } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).accessibilityLabel("Remove \(p)")
+                Button { items.removeAll { $0 == p } } label: { Image(systemName: "minus.circle.fill").symbolRenderingMode(.hierarchical) }.buttonStyle(.borderless).foregroundStyle(.secondary).accessibilityLabel("Remove \(p)")
             }
         }
         HStack {

@@ -163,7 +163,7 @@ final class WindowSwitcherFeature: Feature {
     }
     func cancel() { dismiss() }
 
-    override var settingsView: AnyView? { AnyView(SwitcherSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(SwitcherSettings(f: self).deskSettings()) }
 }
 
 struct WindowThumb: View {
@@ -174,9 +174,12 @@ struct WindowThumb: View {
             if iconOnly {
                 AppIcon(bundleID: item.bundleID, size: 48)
             } else if let image {
-                Image(decorative: image, scale: 2).resizable().aspectRatio(contentMode: .fit).clipShape(.rect(cornerRadius: 6))
+                Image(decorative: image, scale: 2).resizable().aspectRatio(contentMode: .fit)
+                    .clipShape(.rect(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.18), radius: 4, y: 2)
             } else {
-                RoundedRectangle(cornerRadius: 6).fill(.quaternary).overlay(AppIcon(bundleID: item.bundleID, size: 48))
+                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.quaternary.opacity(0.6)).overlay(AppIcon(bundleID: item.bundleID, size: 48))
             }
         }
         .opacity(item.minimized || item.hidden ? 0.6 : 1)
@@ -191,12 +194,14 @@ struct SwitcherView: View {
             if let m = f.model {
                 let query = m.filter.trimmingCharacters(in: .whitespaces)
                 if f.showSearch || !query.isEmpty {
-                    HStack {
-                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary)
                         Text(query.isEmpty ? "Type to filter" : query).foregroundStyle(query.isEmpty ? .secondary : .primary)
                         Spacer()
-                        Text("\(m.visible.count) windows").foregroundStyle(.secondary)
-                    }.font(.callout)
+                        Text("\(m.visible.count) windows").font(.caption.weight(.medium)).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    .font(.callout).padding(.horizontal, 12).padding(.vertical, 7)
+                    .deskSurface(Capsule())
                 }
                 if m.visible.isEmpty {
                     ContentUnavailableView.search(text: query).frame(maxHeight: .infinity)
@@ -206,20 +211,21 @@ struct SwitcherView: View {
                             LazyVGrid(columns: Array(repeating: GridItem(.fixed(f.tile), spacing: 16), count: max(1, m.columns)), spacing: 12) {
                                 ForEach(m.visible) { tile($0, selected: $0.id == m.selected?.id) }
                             }.padding(4)
+                            .deskGroup(spacing: 16)
+                            .deskAnimation(m.selectedID)
                         }.scrollIndicators(.never)
                         .onChange(of: m.selectedID) { _, id in if let id { proxy.scrollTo(id) } }
                     }
                 }
                 if f.showHints {
                     Text(m.sticky ? "↩ switch   ⌘W close   ⌘M minimize   ⌘Q quit   ⎋ cancel" : "Let go to switch   W close   M minimize   Q quit   / filter")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 }
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.regularMaterial, in: .rect(cornerRadius: f.cornerRadius))
-        .overlay(RoundedRectangle(cornerRadius: f.cornerRadius).strokeBorder(.separator))
+        .deskCard(radius: f.cornerRadius)
     }
     private func tile(_ i: WindowItem, selected: Bool) -> some View {
         VStack(spacing: 6) {
@@ -229,13 +235,13 @@ struct SwitcherView: View {
             HStack(spacing: 5) {
                 AppIcon(bundleID: i.bundleID, size: f.showThumbnails ? 16 : 28)
                 if f.showTitles || !f.showThumbnails { Text(i.title.isEmpty ? i.app : i.title).font(.caption).lineLimit(1).truncationMode(.middle) }
-                if i.minimized { Image(systemName: "minus.circle").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Minimized") }
-                if i.otherSpace { Image(systemName: "square.on.square.dashed").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("On another Space") }
+                if i.minimized { Image(systemName: "minus.circle.fill").font(.caption2).symbolRenderingMode(.hierarchical).foregroundStyle(.secondary).accessibilityLabel("Minimized") }
+                if i.otherSpace { Image(systemName: "square.on.square.dashed").font(.caption2).symbolRenderingMode(.hierarchical).foregroundStyle(.secondary).accessibilityLabel("On another Space") }
             }
         }
         .padding(6)
-        .background(selected ? f.selectionColor.with(alpha: 0.3).color : .clear, in: .rect(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? f.selectionColor.with(alpha: 1).color : .clear, lineWidth: 2))
+        .selectionGlass(selected, tint: f.selectionColor.with(alpha: 1).color, radius: GlassStyle.card - 4)
+        .scaleEffect(selected ? 1.03 : 1)
         .contentShape(.rect)
         .onTapGesture { f.model?.select(i.id); f.commit() }
         .id(i.id)

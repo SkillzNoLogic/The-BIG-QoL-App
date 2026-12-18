@@ -114,7 +114,8 @@ struct SoundRow: View {
         SettingsRow(title, detail: detail) {
             HStack(spacing: 6) {
                 Picker(title, selection: $sound) { ForEach(FeedbackSound.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 120)
-                Button { Feedback.play(sound) } label: { Image(systemName: "play.fill") }.disabled(sound == .none).accessibilityLabel("Play \(sound.title)")
+                Button { Feedback.play(sound) } label: { Image(systemName: "play.fill").font(.system(size: 10)).frame(width: 12, height: 12) }
+                    .glassButtonStyle().buttonBorderShape(.circle).disabled(sound == .none).help("Play").accessibilityLabel("Play \(sound.title)")
             }
         }
     }
@@ -163,7 +164,7 @@ struct OptionalColorRow: View {
     var body: some View {
         SettingsRow(title) {
             HStack(spacing: 6) {
-                if color != nil { Button("Default") { color = nil }.controlSize(.small) }
+                if color != nil { Button("Default") { color = nil }.glassButtonStyle().controlSize(.small) }
                 ColorPicker(title, selection: Binding(get: { (color ?? CodableColor(fallback)).color }, set: { color = CodableColor(NSColor($0)) }), supportsOpacity: false)
             }
         }

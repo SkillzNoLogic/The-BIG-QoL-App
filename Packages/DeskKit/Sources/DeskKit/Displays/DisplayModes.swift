@@ -148,22 +148,32 @@ final class DisplayModesFeature: Feature {
             }
         } + [QoLCommand(id: "display-modes.revert", title: "Undo Display Change", subtitle: "Displays", icon: "arrow.uturn.backward") { [weak self] in self?.finish(keep: false) }]
     }
-    override var settingsView: AnyView? { AnyView(DisplayModesSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(DisplayModesSettings(f: self).deskSettings()) }
 }
 
 struct TrialView: View {
     @ObservedObject var f: DisplayModesFeature
     let what: String
     var body: some View {
-        VStack(spacing: 12) {
-            Text("Keep this setting?").font(.headline)
-            Text(what).foregroundStyle(.secondary)
-            if case .waiting(let n) = f.trial?.state { Text("Going back in \(n) seconds").monospacedDigit() }
-            HStack {
-                Button("Go Back") { f.finish(keep: false) }.keyboardShortcut(.cancelAction)
-                Button("Keep") { f.finish(keep: true) }.keyboardShortcut(.defaultAction)
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                IconTile("display", color: .blue, size: 30)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Keep this setting?").font(.headline)
+                    Text(what).font(.callout).foregroundStyle(.secondary)
+                }
             }
-        }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity).background(.regularMaterial, in: .rect(cornerRadius: 16))
+            if case .waiting(let n) = f.trial?.state {
+                Text("Going back in \(n) seconds").font(.callout).monospacedDigit().foregroundStyle(.secondary).contentTransition(.numericText(countsDown: true))
+            }
+            HStack {
+                Button("Go Back") { f.finish(keep: false) }.keyboardShortcut(.cancelAction).deskButtonStyle()
+                Button("Keep") { f.finish(keep: true) }.keyboardShortcut(.defaultAction).deskButtonStyle(prominent: true)
+            }.controlSize(.large).deskGroup()
+        }
+        .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .deskCard(radius: GlassStyle.panel)
+        .deskAnimation(f.trial)
     }
 }
 
@@ -224,9 +234,10 @@ struct DisplayModesSettings: View {
         let active = d.current.map { $0.width == g.width && $0.height == g.height && $0.isHiDPI == g.hiDPI } ?? false
         let best = g.best(near: d.current?.hz ?? 60)
         return HStack {
-            Image(systemName: active ? "checkmark" : "").frame(width: 16).accessibilityHidden(!active)
+            Image(systemName: active ? "checkmark.circle.fill" : "circle").symbolRenderingMode(.hierarchical).foregroundStyle(active ? Color.accentColor : Color.secondary.opacity(0.4))
+                .frame(width: 16).accessibilityHidden(!active)
             Text(verbatim: "\(g.width) × \(g.height)").monospacedDigit()
-            if g.hiDPI { Text("HiDPI").font(.caption2).padding(.horizontal, 5).padding(.vertical, 1).background(Color.accentColor.opacity(0.2), in: .capsule) }
+            if g.hiDPI { Text("HiDPI").font(.caption2.weight(.semibold)).padding(.horizontal, 6).padding(.vertical, 1).deskSurface(Capsule(), tint: .accentColor) }
             Spacer()
             if g.modes.count > 1 {
                 Menu(active ? d.current?.rate ?? "Rate" : best?.rate ?? "Rate") { ForEach(g.modes) { m in Button(m.rate) { f.apply(m, on: d.id) } } }.fixedSize().controlSize(.small)
@@ -234,9 +245,9 @@ struct DisplayModesSettings: View {
             Button("Use") { if let best { f.apply(best, on: d.id) } }.controlSize(.small).disabled(active)
             if let best {
                 let on = g.modes.contains { f.favourites[d.uuid]?.contains($0.key) == true }
-                Button { if on { g.modes.filter { f.favourites[d.uuid]?.contains($0.key) == true }.forEach { f.toggleFavourite($0, d.uuid) } } else { f.toggleFavourite(best, d.uuid) } }
-                    label: { Image(systemName: on ? "star.fill" : "star") }.buttonStyle(.plain).foregroundStyle(on ? .yellow : .secondary)
-                    .accessibilityLabel(on ? "Remove from favourites" : "Add to favourites")
+                GlassIconButton(on ? "star.fill" : "star", on ? "Remove from favourites" : "Add to favourites", tint: on ? .yellow : nil, size: .mini) {
+                    if on { g.modes.filter { f.favourites[d.uuid]?.contains($0.key) == true }.forEach { f.toggleFavourite($0, d.uuid) } } else { f.toggleFavourite(best, d.uuid) }
+                }
             }
         }
     }

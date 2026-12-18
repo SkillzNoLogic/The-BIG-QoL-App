@@ -59,7 +59,7 @@ final class FixedSpaceOrderFeature: Feature {
     }
     func refresh() { current = SpaceOrder.describe(prefs.current(SpaceOrder.key)) }
 
-    override var settingsView: AnyView? { AnyView(FixedSpaceOrderSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(FixedSpaceOrderSettings(f: self).deskSettings()) }
 }
 
 struct FixedSpaceOrderSettings: View {

@@ -58,7 +58,7 @@ private struct GesturesView: View {
             if f.rules.isEmpty { Text("No gestures yet. Add one and choose what it does.").foregroundStyle(.secondary) }
             ForEach($f.rules) { $r in
                 HStack(spacing: 6) {
-                    Image(systemName: r.gesture.kind.icon).frame(width: 20).foregroundStyle(.secondary).accessibilityHidden(true)
+                    Image(systemName: r.gesture.kind.icon).symbolRenderingMode(.hierarchical).frame(width: 20).foregroundStyle(.tint).accessibilityHidden(true)
                     Picker("Fingers", selection: $r.gesture.fingers) { ForEach(GestureRecognizer.range, id: \.self) { Text("\($0) fingers").tag($0) } }
                         .labelsHidden().frame(width: 92)
                     Picker("Gesture", selection: $r.gesture.kind) { ForEach(TouchGesture.Kind.allCases, id: \.self) { Text($0.title).tag($0) } }
@@ -68,7 +68,7 @@ private struct GesturesView: View {
                     RemoveButton("Remove gesture") { f.rules.removeAll { $0.id == r.id } }
                 }
             }
-            Button("Add Gesture") { f.addRule() }
+            Button { f.addRule() } label: { Label("Add Gesture", systemImage: "plus") }.glassButtonStyle()
         }
         SettingsGroup("Sensitivity", footer: "Distances are a share of the trackpad's width. Lower values react sooner but are easier to set off by accident.") {
             SliderRow("Swipe distance", value: $f.distance, in: 0.05...0.3) { "\(Int($0 * 100))%" }
@@ -89,7 +89,7 @@ struct RemoveButton: View {
     let label: String, action: () -> Void
     init(_ label: String, _ action: @escaping () -> Void) { self.label = label; self.action = action }
     var body: some View {
-        Button(action: action) { Image(systemName: "minus.circle") }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel(label)
+        Button(action: action) { Image(systemName: "minus.circle.fill").symbolRenderingMode(.hierarchical) }.buttonStyle(.plain).foregroundStyle(.red).help(label).accessibilityLabel(label)
     }
 }
 

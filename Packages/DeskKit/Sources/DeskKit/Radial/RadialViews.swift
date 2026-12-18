@@ -57,12 +57,23 @@ struct RadialWheel: View {
     var body: some View {
         let n = RadialGeometry.segments(slices.count), w = 360 / Double(n), inner = radius * style.innerFraction
         let iconSize = min(30, max(18, radius * 0.2)), ring = (radius + inner) / 2
+        let tint = style.highlight.with(alpha: 1).color
         ZStack {
-            Circle().fill(.regularMaterial)
+            // The wheel itself: one glass piece per slice and a hub, blended in one container on macOS 26.
+            ZStack {
+                ForEach(0..<n, id: \.self) { i in
+                    let mid = RadialGeometry.centre(of: i, segments: n)
+                    let sector = RadialSector(start: mid - w / 2 + 0.8, end: mid + w / 2 - 0.8, inner: inner + 3)
+                    sector.fill(i == selected ? tint.opacity(0.7) : .clear)
+                        .deskSurface(sector, tint: i == selected ? tint : nil)
+                        .opacity(i < slices.count ? 1 : 0.45)
+                }
+                Circle().fill(.clear).frame(width: max(0, (inner - 3) * 2), height: max(0, (inner - 3) * 2))
+                    .deskSurface(Circle())
+            }
+            .deskGroup(spacing: 0)
             ForEach(0..<n, id: \.self) { i in
                 let mid = RadialGeometry.centre(of: i, segments: n)
-                RadialSector(start: mid - w / 2 + 0.6, end: mid + w / 2 - 0.6, inner: inner + 3)
-                    .fill(i == selected ? style.highlight.with(alpha: 0.85).color : Color.primary.opacity(i < slices.count ? 0.06 : 0.02))
                 if i < slices.count {
                     let s = slices[i], rad = mid * .pi / 180
                     VStack(spacing: 2) {
@@ -72,8 +83,13 @@ struct RadialWheel: View {
                         }
                     }
                     .foregroundStyle(i == selected ? Color.white : Color.primary)
+                    .shadow(color: i == selected ? .black.opacity(0.25) : .clear, radius: 1.5, y: 0.5)
+                    .scaleEffect(i == selected ? 1.08 : 1)
                     .overlay(alignment: .topTrailing) {
-                        if s.submenu != nil { Image(systemName: "chevron.right.circle.fill").font(.system(size: 9)).offset(x: 6, y: -4).foregroundStyle(.secondary) }
+                        if s.submenu != nil {
+                            Image(systemName: "chevron.right.circle.fill").font(.system(size: 9)).symbolRenderingMode(.hierarchical)
+                                .offset(x: 6, y: -4).foregroundStyle(i == selected ? Color.white : Color.secondary)
+                        }
                     }
                     .offset(x: ring * sin(rad), y: -ring * cos(rad))
                     .accessibilityElement(children: .ignore)
@@ -83,16 +99,15 @@ struct RadialWheel: View {
             }
             if style.showCentre {
                 VStack(spacing: 2) {
-                    if depth > 1 { Image(systemName: "chevron.left").font(.caption2).foregroundStyle(.secondary) }
+                    if depth > 1 { Image(systemName: "chevron.left.circle.fill").font(.caption).symbolRenderingMode(.hierarchical).foregroundStyle(.secondary) }
                     Text(centreText).font(.system(size: max(9, radius * 0.08), weight: .semibold)).multilineTextAlignment(.center).lineLimit(2)
                 }.frame(width: inner * 1.7).accessibilityHidden(true)
             }
         }
         .frame(width: radius * 2, height: radius * 2)
-        .overlay(Circle().strokeBorder(.separator))
         .opacity(style.opacity)
-        .shadow(color: .black.opacity(style.shadow ? 0.25 : 0), radius: 10, y: 3)
-        .animation(.easeOut(duration: 0.08), value: selected)
+        .shadow(color: .black.opacity(style.shadow ? 0.22 : 0), radius: 14, y: 5)
+        .deskAnimation(selected)
     }
     private var centreText: String {
         if let selected, slices.indices.contains(selected) { return slices[selected].label }
@@ -114,7 +129,7 @@ struct RadialPanelView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
-            if f.animate && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { withAnimation(.easeOut(duration: 0.12)) { shown = true } } else { shown = true }
+            if f.animate && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { withAnimation(.spring(response: 0.26, dampingFraction: 0.78)) { shown = true } } else { shown = true }
         }
         .accessibilityElement(children: .contain).accessibilityLabel("Radial menu")
     }
@@ -207,8 +222,7 @@ struct RadialSettings: View {
                 ForEach(profile.wrappedValue.apps, id: \.self) { id in
                     HStack {
                         AppIcon(bundleID: id); Text(AppNames.name(id)); Spacer()
-                        Button { profile.wrappedValue.apps.removeAll { $0 == id } } label: { Image(systemName: "minus.circle") }
-                            .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Remove \(AppNames.name(id))")
+                        GlassIconButton("minus", "Remove \(AppNames.name(id))", tint: .red) { profile.wrappedValue.apps.removeAll { $0 == id } }
                     }
                 }
                 HStack {
@@ -265,7 +279,7 @@ struct RadialSettings: View {
                     }
                     if items.isEmpty { Text("No slices yet").foregroundStyle(.secondary) }
                     ForEach(Array(items.enumerated()), id: \.element.id) { i, s in row(i, s, count: items.count) }
-                    Button { add() } label: { Label("Add Slice", systemImage: "plus") }.disabled(items.count >= RadialConfig.maxSlices)
+                    Button { add() } label: { Label("Add Slice", systemImage: "plus").labelStyle(.titleAndIcon) }.deskButtonStyle(prominent: true).disabled(items.count >= RadialConfig.maxSlices)
                 }
             }
             if let id = editing, let i = items.firstIndex(where: { $0.id == id }) {
@@ -293,17 +307,18 @@ struct RadialSettings: View {
                 Text(s.action.summary).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: 4)
-            Group {
-                Button { move(i, -1) } label: { Image(systemName: "arrow.up") }.disabled(i == 0).accessibilityLabel("Move \(s.label) up")
-                Button { move(i, 1) } label: { Image(systemName: "arrow.down") }.disabled(i == count - 1).accessibilityLabel("Move \(s.label) down")
-                Button { editing = editing == s.id ? nil : s.id } label: { Image(systemName: editing == s.id ? "pencil.circle.fill" : "pencil.circle") }
-                    .accessibilityLabel("Edit \(s.label)")
-                Button { var l = level.wrappedValue; l.remove(at: i); level.wrappedValue = l; if editing == s.id { editing = nil } } label: { Image(systemName: "minus.circle") }
-                    .accessibilityLabel("Remove \(s.label)")
-            }.buttonStyle(.plain).foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                GlassIconButton("arrow.up", "Move \(s.label) up", size: .mini) { move(i, -1) }.disabled(i == 0)
+                GlassIconButton("arrow.down", "Move \(s.label) down", size: .mini) { move(i, 1) }.disabled(i == count - 1)
+                GlassIconButton("pencil", "Edit \(s.label)", tint: editing == s.id ? .accentColor : nil, size: .mini) { editing = editing == s.id ? nil : s.id }
+                GlassIconButton("minus", "Remove \(s.label)", tint: .red, size: .mini) {
+                    var l = level.wrappedValue; l.remove(at: i); level.wrappedValue = l; if editing == s.id { editing = nil }
+                }
+            }
         }
-        .padding(.vertical, 2).padding(.horizontal, 4)
-        .background(editing == s.id ? Color.accentColor.opacity(0.15) : .clear, in: .rect(cornerRadius: 6))
+        .padding(.vertical, 3).padding(.horizontal, 6)
+        .selectionGlass(editing == s.id, tint: .accentColor, radius: GlassStyle.control, stroke: false)
+        .deskAnimation(editing)
     }
 
     private func move(_ i: Int, _ d: Int) {

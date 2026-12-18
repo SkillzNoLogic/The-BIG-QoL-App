@@ -75,7 +75,7 @@ final class DockTweaksFeature: Feature {
         [QoLCommand(id: "dock-tweaks.add-spacer", title: "Add Dock Spacer", subtitle: "Dock", icon: "rectangle.split.3x1") { [weak self] in self?.addSpacer() },
          QoLCommand(id: "dock-tweaks.restart", title: "Restart Dock", subtitle: "Dock", icon: "arrow.clockwise") { DockProcess.restart() }]
     }
-    override var settingsView: AnyView? { AnyView(DockTweaksSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(DockTweaksSettings(f: self).deskSettings()) }
 }
 
 struct DockTweaksSettings: View {

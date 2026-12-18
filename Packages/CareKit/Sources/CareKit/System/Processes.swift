@@ -97,14 +97,14 @@ enum ProcessList {
     }
     var shown: [ProcRow] { ProcessList.shown(rows, search: search, sort: sort, limit: Int(limit), mineOnly: mineOnly) }
     func end(_ p: ProcRow, force: Bool) { Task { [weak self] in let m = await Procs.stop(p, force: force); self?.message = m; try? await Task.sleep(for: .seconds(1)); self?.refresh() } }
-    override var settingsView: AnyView? { AnyView(ProcessView(f: self)) }
+    override var settingsView: AnyView? { AnyView(ProcessView(f: self).careControls()) }
     override var commands: [QoLCommand] { [QoLCommand(id: "process-manager.open", title: "Show Processes", icon: "list.bullet.rectangle", keywords: ["kill", "force quit"]) { [weak self] in guard let self else { return }; self.window.show("Processes") { ProcessView(f: self) } }] }
 }
 struct ProcessView: View {
     @ObservedObject var f: ProcessManager
     var body: some View {
         SettingsGroup("Running now", footer: "Processor use is per core: 100% is one core fully busy.") {
-            HStack { TextField("Search name or number", text: $f.search).textFieldStyle(.roundedBorder); Picker("Sort by", selection: $f.sort) { ForEach(["CPU", "Memory", "Name"], id: \.self) { Text($0) } }.pickerStyle(.segmented).fixedSize() }
+            HStack { GlassSearchField(prompt: "Search name or number", text: $f.search); Picker("Sort by", selection: $f.sort) { ForEach(["CPU", "Memory", "Name"], id: \.self) { Text($0) } }.pickerStyle(.segmented).fixedSize() }
             if let m = f.message { Label(m, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
             ScrollView { LazyVStack(spacing: 3) { ForEach(f.shown) { p in
                 HStack {
@@ -114,7 +114,7 @@ struct ProcessView: View {
                     Spacer()
                     Text(String(format: "%.1f%%", p.cpu)).monospacedDigit().frame(width: 64, alignment: .trailing); Text(p.memory.fileSize).monospacedDigit().frame(width: 80, alignment: .trailing)
                     Menu { Button("Quit…") { f.end(p, force: false) }; Button("Force Quit…", role: .destructive) { f.end(p, force: true) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(Procs.refusal(p) != nil).accessibilityLabel("Actions for \(p.name)")
-                }.padding(.trailing, 8)
+                }.padding(.vertical, 1).padding(.trailing, 8)
             } } }.frame(height: 400)
         }.onAppear { f.appear() }.onDisappear { f.disappear() }
         SettingsGroup("What to show") {
@@ -204,7 +204,7 @@ enum Ports {
             try? await Task.sleep(for: .seconds(1)); self?.refresh()
         }
     }
-    override var settingsView: AnyView? { AnyView(PortView(f: self)) }
+    override var settingsView: AnyView? { AnyView(PortView(f: self).careControls()) }
     override var commands: [QoLCommand] { [QoLCommand(id: "port-manager.open", title: "Show Open Ports", icon: "network") { [weak self] in guard let self else { return }; self.window.show("Ports") { PortView(f: self) } }] }
 }
 struct PortView: View {
@@ -212,11 +212,11 @@ struct PortView: View {
     var body: some View {
         let shown = f.shown
         SettingsGroup("Waiting for connections", footer: "127.0.0.1 and [::1] can be reached from this Mac only. * can be reached from your network, unless the firewall blocks it.") {
-            HStack { Text(shown.count == f.rows.count ? "\(f.rows.count) ports" : "\(shown.count) of \(f.rows.count) ports").foregroundStyle(.secondary); Spacer(); Picker("Sort by", selection: $f.sort) { ForEach(Ports.Sort.allCases) { Text($0.rawValue).tag($0) } }.fixedSize(); Button("Refresh") { f.refresh() }.disabled(!f.isRunning) }
+            HStack { Text(shown.count == f.rows.count ? "\(f.rows.count) ports" : "\(shown.count) of \(f.rows.count) ports").foregroundStyle(.secondary); Spacer(); Picker("Sort by", selection: $f.sort) { ForEach(Ports.Sort.allCases) { Text($0.rawValue).tag($0) } }.fixedSize(); Button("Refresh", systemImage: "arrow.clockwise") { f.refresh() }.disabled(!f.isRunning) }
             if let m = f.message { Label(m, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
             if f.loaded, shown.isEmpty { Text("No open ports.").foregroundStyle(.secondary) }
             ForEach(shown) { r in
-                HStack { Text(String(r.port)).bold().monospacedDigit().frame(width: 60, alignment: .leading); if f.udp { Text(r.proto).font(.caption).foregroundStyle(.secondary) }; Text(r.command).lineLimit(1); Text(r.address).font(.caption).foregroundStyle(.secondary); Spacer(); Text("\(r.pid)").monospacedDigit().foregroundStyle(.secondary)
+                HStack { Text(String(r.port)).font(.body.weight(.semibold)).monospacedDigit().frame(width: 60, alignment: .leading); if f.udp { GlassBadge(r.proto, color: r.proto == "UDP" ? .purple : .blue) }; Text(r.command).lineLimit(1); if r.isLocal { GlassBadge("this Mac") } else { GlassBadge("network", color: .orange) }; Text(r.address).font(.caption).foregroundStyle(.secondary); Spacer(); Text("\(r.pid)").monospacedDigit().foregroundStyle(.secondary)
                     Menu("Stop") { Button("Quit…") { f.end(r, force: false) }; Button("Force Quit…", role: .destructive) { f.end(r, force: true) } }.fixedSize() }
             }
         }.onAppear { f.appear() }.onDisappear { f.disappear() }

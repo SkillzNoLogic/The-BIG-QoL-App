@@ -115,14 +115,21 @@ struct KeyOverlayStrip: View {
     var body: some View {
         HStack(spacing: 6) {
             ForEach(f.caption.chips) { c in
+                let shape = RoundedRectangle(cornerRadius: f.size * 0.42, style: .continuous)
                 HStack(alignment: .top, spacing: 2) {
                     Text(c.text).font(.system(size: f.size, weight: .semibold, design: .rounded)).lineLimit(1)
-                    if c.count > 1 { Text("×\(c.count)").font(.system(size: f.size * 0.5, weight: .medium)).opacity(0.7) }
+                    if c.count > 1 { Text("×\(c.count)").font(.system(size: f.size * 0.5, weight: .medium)).opacity(0.7).contentTransition(.numericText()) }
                 }
-                .foregroundStyle(f.textColor.color).padding(.horizontal, f.size * 0.4).padding(.vertical, f.size * 0.2)
-                .background(f.background.color.opacity(f.opacity), in: .rect(cornerRadius: f.size * 0.35))
+                .foregroundStyle(f.textColor.color).padding(.horizontal, f.size * 0.45).padding(.vertical, f.size * 0.22)
+                // Your colour and opacity over glass: at full opacity it is exactly your colour.
+                .background(f.background.color.opacity(f.opacity), in: shape)
+                .glassSurface(shape)
+                .transition(.scale(scale: 0.85).combined(with: .opacity))
             }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+        }
+        .glassGroup(spacing: 6)
+        .springAnimation(value: f.caption.chips)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
     }
     private var alignment: Alignment {
         switch f.spot { case .topLeft, .bottomLeft: .leading; case .topRight, .bottomRight: .trailing; default: .center }

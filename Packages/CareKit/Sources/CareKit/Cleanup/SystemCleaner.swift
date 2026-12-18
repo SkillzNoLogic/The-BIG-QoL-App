@@ -59,7 +59,7 @@ import QoLCore
             style.post(id: "system-cleaner.reminder", title: "\(total.fileSize) of caches and logs could go", body: "Review them in System Cleaner. Nothing was removed.", icon: "sparkles.rectangle.stack")
         }
     }
-    override var settingsView: AnyView? { AnyView(CleanerView(f: self)) }
+    override var settingsView: AnyView? { AnyView(CleanerView(f: self).careControls()) }
     override var commands: [QoLCommand] {
         [QoLCommand(id: "system-cleaner.scan", title: "Scan for Junk Files", subtitle: "Nothing is removed without asking", icon: "sparkles.rectangle.stack", keywords: ["clean", "cache"]) { [weak self] in
             guard let self else { return }
@@ -78,10 +78,10 @@ struct CleanerView: View {
             SettingsGroup("What to look for", footer: "Only things that rebuild themselves are ticked after a scan. Everything else is listed for you to decide.") {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), alignment: .leading)], alignment: .leading, spacing: 8) {
                     ForEach(CleanerRules.categories, id: \.self) { c in
-                        Toggle(c, isOn: Binding(get: { f.enabled.contains(c) }, set: { on in f.enabled = CleanerRules.categories.filter { $0 == c ? on : f.enabled.contains($0) } }))
+                        KindToggle(title: c, isOn: Binding(get: { f.enabled.contains(c) }, set: { on in f.enabled = CleanerRules.categories.filter { $0 == c ? on : f.enabled.contains($0) } }))
                     }
                 }
-                HStack { Spacer(); Button(review.scanned ? "Scan Again" : "Scan") { f.scan() }.disabled(review.busy != nil || f.enabled.isEmpty || !f.isRunning) }
+                HStack { Spacer(); Button(review.scanned ? "Scan Again" : "Scan", systemImage: "sparkle.magnifyingglass") { f.scan() }.primaryAction().disabled(review.busy != nil || f.enabled.isEmpty || !f.isRunning) }
             }
             SettingsGroup("Results") {
                 ReviewList(model: review, empty: "Nothing worth removing was found.", confirmTitle: "Move these files to the Trash?", maxHeight: 420)

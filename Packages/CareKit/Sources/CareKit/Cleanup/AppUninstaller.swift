@@ -203,7 +203,7 @@ struct RemovalDetector {
         }
     }
     func showWindow() { window.show("App Uninstaller") { UninstallerView(f: self) } }
-    override var settingsView: AnyView? { AnyView(UninstallerView(f: self)) }
+    override var settingsView: AnyView? { AnyView(UninstallerView(f: self).careControls()) }
     override var commands: [QoLCommand] {
         [QoLCommand(id: "app-uninstaller.open", title: "Uninstall an App…", subtitle: "Review its files before removing", icon: "xmark.app", keywords: ["remove", "delete"]) { [weak self] in self?.showWindow(); self?.loadApps() },
          QoLCommand(id: "app-uninstaller.orphans", title: "Find Leftovers of Removed Apps", icon: "questionmark.folder") { [weak self] in self?.showWindow(); self?.scanOrphans() },
@@ -241,41 +241,45 @@ struct UninstallerView: View {
     private func targetView(_ t: AppIdentity) -> some View {
         SettingsGroup {
             HStack(spacing: 12) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: t.path)).resizable().frame(width: 44, height: 44).accessibilityHidden(true)
-                VStack(alignment: .leading) { Text(t.name).font(.headline); Text("\(t.bundleID) · \(t.version)").font(.caption).foregroundStyle(.secondary) }
+                Image(nsImage: NSWorkspace.shared.icon(forFile: t.path)).resizable().frame(width: 56, height: 56).shadow(color: .black.opacity(0.18), radius: 6, y: 3).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) { Text(t.name).font(.title2.weight(.semibold)); Text("\(t.bundleID) · \(t.version)").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
-                Button("All Apps") { f.review.reset(); f.target = nil; if f.apps.isEmpty { f.loadApps() } }
+                Button("All Apps", systemImage: "chevron.left") { f.review.reset(); f.target = nil; if f.apps.isEmpty { f.loadApps() } }
             }
             ReviewList(model: f.review, empty: "No files left.", confirmTitle: "Remove \(t.name)?")
         }
     }
     private var listView: some View {
         SettingsGroup("Apps") {
-            Label(dropping ? "Drop to review" : "Drop an app here, or choose one below", systemImage: "arrow.down.app")
-                .frame(maxWidth: .infinity, minHeight: 54).foregroundStyle(.secondary)
-                .background(dropping ? Color.accentColor.opacity(0.15) : .clear, in: .rect(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [5])))
+            HStack(spacing: 10) {
+                IconTile("arrow.down.app.fill", color: dropping ? .accentColor : .gray, size: 30)
+                Text(dropping ? "Drop to review" : "Drop an app here, or choose one below").foregroundStyle(dropping ? .primary : .secondary)
+            }
+                .frame(maxWidth: .infinity, minHeight: 64)
+                .glassCard(radius: GlassStyle.control + 2, tint: dropping ? .accentColor.opacity(0.4) : nil)
+                .overlay(RoundedRectangle(cornerRadius: GlassStyle.control + 2, style: .continuous).strokeBorder(.secondary.opacity(dropping ? 0 : 0.35), style: StrokeStyle(lineWidth: 1, dash: [5])))
+                .animation(.smooth(duration: 0.2), value: dropping)
                 .dropDestination(for: URL.self) { u, _ in if let a = u.first, f.isRunning { f.choose(a) }; return !u.isEmpty } isTargeted: { dropping = $0 }
             if let m = f.message { Label(m, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
             if f.apps.isEmpty {
-                HStack { if f.loading { ProgressView().controlSize(.small); Text("Reading apps…") }; Spacer(); Button("Show Installed Apps") { f.loadApps() }.disabled(f.loading || !f.isRunning) }
+                HStack { if f.loading { ProgressView().controlSize(.small); Text("Reading apps…") }; Spacer(); Button("Show Installed Apps", systemImage: "square.grid.2x2") { f.loadApps() }.primaryAction().disabled(f.loading || !f.isRunning) }
             } else {
                 HStack {
-                    TextField("Search apps", text: $f.search).textFieldStyle(.roundedBorder)
+                    GlassSearchField(prompt: "Search apps", text: $f.search)
                     Picker("Sort by", selection: $f.sort) { ForEach(["Name", "Size", "Last used"], id: \.self) { Text($0) } }.fixedSize()
                 }
                 ScrollView {
                     LazyVStack(spacing: 4) {
                         ForEach(f.shown) { a in
                             HStack {
-                                Image(nsImage: NSWorkspace.shared.icon(forFile: a.id)).resizable().frame(width: 24, height: 24).accessibilityHidden(true)
+                                Image(nsImage: NSWorkspace.shared.icon(forFile: a.id)).resizable().frame(width: 30, height: 30).accessibilityHidden(true)
                                 VStack(alignment: .leading) { Text(a.app.name).lineLimit(1); Text(a.lastUsed.map { "Last used \($0.formatted(date: .abbreviated, time: .omitted))" } ?? "Last use unknown").font(.caption).foregroundStyle(.secondary) }
                                 Spacer(); Text(a.size?.fileSize ?? "…").monospacedDigit().foregroundStyle(.secondary)
                                 Button("Uninstall…") { f.choose(a.app.url) }
-                            }.padding(.trailing, 8)
+                            }.padding(.vertical, 2).padding(.trailing, 8)
                         }
                     }
-                }.frame(height: 300)
+                }.frame(height: min(300, CGFloat(f.shown.count) * 40 + 8))
             }
         }
     }

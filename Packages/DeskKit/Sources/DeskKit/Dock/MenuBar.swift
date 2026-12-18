@@ -131,7 +131,7 @@ final class MenuBarManagerFeature: Feature {
     override var commands: [QoLCommand] {
         [QoLCommand(id: "menu-bar-manager.toggle", title: "Show or Hide Menu Bar Icons", subtitle: "Menu Bar", icon: "menubar.rectangle") { [weak self] in self?.toggle() }]
     }
-    override var settingsView: AnyView? { AnyView(MenuBarSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(MenuBarSettings(f: self).deskSettings()) }
 }
 
 struct MenuBarSettings: View {

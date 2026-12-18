@@ -122,7 +122,7 @@ final class BluetoothSleepFeature: Feature {
         }
     }
 
-    override var settingsView: AnyView? { AnyView(BluetoothSleepSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(BluetoothSleepSettings(f: self).deskSettings()) }
 }
 
 struct BluetoothSleepSettings: View {

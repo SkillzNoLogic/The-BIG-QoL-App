@@ -67,7 +67,7 @@ private let tweakLimits = "These are preferences macOS does not document, so an 
         guard engine.set(t, !engine.isOn(t)) else { if let m = engine.error { Toast.show(m, icon: "exclamationmark.triangle") }; return }
         if commandRestart { engine.restartPending() } else { Toast.show("Hidden files will be \(engine.isOn(t) ? "shown" : "hidden") after Finder restarts", icon: "eye") }
     }
-    override var settingsView: AnyView? { AnyView(FinderTweaksView(f: self)) }
+    override var settingsView: AnyView? { AnyView(FinderTweaksView(f: self).careControls()) }
     override var commands: [QoLCommand] { [QoLCommand(id: "finder-tweaks.hidden", title: "Show or Hide Hidden Files", subtitle: commandRestart ? "Restarts Finder" : "Applies when Finder restarts", icon: "eye") { [weak self] in self?.toggleHidden() }] }
 }
 struct FinderTweaksView: View {
@@ -107,7 +107,7 @@ extension TweakOptionsGroup where Extra == EmptyView {
     @Setting("system-tweaks.filter") var filter = TweakFilter.all
     init() { super.init(FeatureInfo(id: "system-tweaks", title: "Hidden Settings", summary: "Small useful system switches: crash dialogs, save panels, typing and screenshots.", icon: "switch.2", category: .system, risk: .caution, maturity: .beta, keywords: ["defaults", "crash reporter", "save dialog"], limitations: tweakLimits)) }
     override func stop() { if restoreOnStop { engine.restoreAll() } }
-    override var settingsView: AnyView? { AnyView(SystemTweaksView(f: self)) }
+    override var settingsView: AnyView? { AnyView(SystemTweaksView(f: self).careControls()) }
 }
 struct SystemTweaksView: View {
     @ObservedObject var f: SystemTweaks
@@ -181,7 +181,7 @@ struct Diagnosis: Identifiable, Equatable, Sendable { enum Level: Int, Sendable 
         if !failed.isEmpty { engine.error = "Not accepted by macOS: \(failed.joined(separator: ", ")). Change these in System Settings." }
         if restartAfterPreset { engine.restartPending() }
     }
-    override var settingsView: AnyView? { AnyView(SmoothView(f: self)) }
+    override var settingsView: AnyView? { AnyView(SmoothView(f: self).careControls()) }
     override var commands: [QoLCommand] { [QoLCommand(id: "smooth-macos.diagnose", title: "Why Is My Mac Slow?", icon: "hare") { [weak self] in guard let self else { return }; self.window.show("Smoother macOS") { SmoothView(f: self) }; self.diagnose() }] }
 }
 struct SmoothView: View {

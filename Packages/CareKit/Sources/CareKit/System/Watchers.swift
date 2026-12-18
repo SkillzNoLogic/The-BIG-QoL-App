@@ -51,16 +51,29 @@ enum GrantList {
         self.grants = all
     } }
     private static func name(_ c: String) -> String { c.hasPrefix("/") ? (c as NSString).lastPathComponent : NSWorkspace.shared.urlForApplication(withBundleIdentifier: c)?.deletingPathExtension().lastPathComponent ?? c }
-    override var settingsView: AnyView? { AnyView(PermissionsView(f: self)) }
+    override var settingsView: AnyView? { AnyView(PermissionsView(f: self).careControls()) }
 }
 struct PermissionsView: View {
     @ObservedObject var f: PermissionsAudit
+    /// Icons for privacy services; app names (when grouped by app) get a plain app tile.
+    static func icon(_ s: String) -> (String, Color) {
+        let n = s.lowercased()
+        func has(_ w: String) -> Bool { n.contains(w) }
+        if has("camera") { return ("camera.fill", .gray) }; if has("microphone") { return ("mic.fill", .orange) }
+        if has("screen") { return ("rectangle.dashed.badge.record", .purple) }; if has("accessibility") { return ("accessibility", .blue) }
+        if has("full disk") || has("files") || has("folder") || has("document") || has("download") || has("desktop") { return ("folder.fill", .blue) }
+        if has("input") || has("keyboard") { return ("keyboard.fill", .gray) }; if has("automation") || has("apple event") { return ("gearshape.2.fill", .gray) }
+        if has("contact") { return ("person.crop.circle.fill", .brown) }; if has("calendar") { return ("calendar", .red) }; if has("reminder") { return ("checklist", .orange) }
+        if has("photo") { return ("photo.fill", .pink) }; if has("location") { return ("location.fill", .blue) }; if has("bluetooth") { return ("dot.radiowaves.left.and.right", .blue) }
+        if has("media") || has("music") { return ("music.note", .red) }; if has("speech") { return ("waveform", .gray) }; if has("developer") { return ("hammer.fill", .gray) }
+        return ("lock.shield.fill", .indigo)
+    }
     var body: some View {
         SettingsGroup(f.includeDenied ? "Allowed and denied" : "Allowed") {
             if let m = f.message { Label(m, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
             if f.groups.isEmpty { Text(f.grants.isEmpty ? "Press Check to read the list." : "Nothing to show with these options.").foregroundStyle(.secondary) }
-            ForEach(f.groups, id: \.service) { g in SettingsRow(g.service, detail: g.clients.joined(separator: ", ")) { Button("Settings") { openSettings("x-apple.systempreferences:com.apple.preference.security" + (g.pane.isEmpty ? "" : "?\(g.pane)")) } } }
-            HStack { Spacer(); Button("Check") { f.load() }.disabled(!f.isRunning) }
+            ForEach(f.groups, id: \.service) { g in HStack(spacing: 10) { let i = Self.icon(g.service); IconTile(i.0, color: i.1, size: 26); SettingsRow(g.service, detail: g.clients.joined(separator: ", ")) { Button("Settings") { openSettings("x-apple.systempreferences:com.apple.preference.security" + (g.pane.isEmpty ? "" : "?\(g.pane)")) } } } }
+            HStack { Spacer(); Button("Check", systemImage: "checkmark.shield") { f.load() }.primaryAction().disabled(!f.isRunning) }
         }.onAppear { if f.isRunning, f.checkOnOpen, f.grants.isEmpty { f.load() } }
         SettingsGroup("Display", footer: "Changes apply to the list right away; nothing is read again.") {
             SettingsRow("Group by") { Picker("Group by", selection: $f.groupBy) { ForEach(GrantList.Grouping.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).fixedSize() }
@@ -132,7 +145,7 @@ enum USBNotice {
             Toast.show(!r.1.isEmpty ? "Not ejected: \(r.1.joined(separator: "; "))" : r.0 == 0 ? "No external disks" : "Ejected \(r.0) disk\(r.0 == 1 ? "" : "s"). Safe to unplug.", icon: r.1.isEmpty ? "eject" : "exclamationmark.triangle")
         }
     }
-    override var settingsView: AnyView? { AnyView(USBView(f: self)) }
+    override var settingsView: AnyView? { AnyView(USBView(f: self).careControls()) }
     override var commands: [QoLCommand] { [QoLCommand(id: "usb-watch.eject-all", title: "Eject All External Disks", subtitle: "Disks in use stay connected", icon: "eject") { [weak self] in self?.ejectAll() }] }
 }
 struct USBView: View {
@@ -189,7 +202,7 @@ struct USBView: View {
             Task { let r = await Shell.appleScript("tell application \"System Events\" to restart"); if !r.ok { Toast.show("Could not restart: \(CareText.firstLine(r.stderr))", icon: "exclamationmark.triangle") } }
         }
     }
-    override var settingsView: AnyView? { AnyView(UptimeView(f: self)) }
+    override var settingsView: AnyView? { AnyView(UptimeView(f: self).careControls()) }
     override var commands: [QoLCommand] { [QoLCommand(id: "uptime-nudge.show", title: "Show Time Since Last Restart", icon: "clock") { Toast.show("Running for \(Self.text(Uptime.seconds()))", icon: "clock") }] }
 }
 struct UptimeView: View {
@@ -244,14 +257,14 @@ enum RecentLists {
         let k = Set(kinds), keep = keepApps, pre = preselect
         review.scan("Reading lists…") { let d = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/com.apple.sharedfilelist"); return DiskScan.isBlocked(d) ? ([], ["macOS did not allow reading the lists. Full Disk Access is needed."]) : (RecentLists.items(d, kinds: k, keep: keep, preselect: pre), []) }
     }
-    override var settingsView: AnyView? { AnyView(PrivacyCleanView(f: self)) }
+    override var settingsView: AnyView? { AnyView(PrivacyCleanView(f: self).careControls()) }
 }
 struct PrivacyCleanView: View {
     @ObservedObject var f: PrivacyClean
     var body: some View {
         SettingsGroup("What to look for") {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), alignment: .leading)], alignment: .leading) {
-                ForEach(RecentLists.kinds, id: \.self) { k in Toggle(k, isOn: Binding(get: { f.kinds.contains(k) }, set: { on in f.kinds = RecentLists.kinds.filter { $0 == k ? on : f.kinds.contains($0) } })) }
+                ForEach(RecentLists.kinds, id: \.self) { k in KindToggle(title: k, isOn: Binding(get: { f.kinds.contains(k) }, set: { on in f.kinds = RecentLists.kinds.filter { $0 == k ? on : f.kinds.contains($0) } })) }
             }
         }
         SettingsGroup("Keep these apps' Open Recent menus", footer: "Their lists are never offered for clearing.") {
@@ -261,7 +274,7 @@ struct PrivacyCleanView: View {
             SettingsRow("Tick the lists found", detail: "Otherwise nothing is ticked until you choose.") { Toggle("Tick the lists found", isOn: $f.preselect).toggleStyle(.switch) }
             SettingsRow("Refresh the menus after clearing", detail: "Restarts the macOS service that keeps the lists, so menus update at once.") { Toggle("Refresh the menus after clearing", isOn: $f.restartService).toggleStyle(.switch) }
         }
-        SettingsGroup("Lists") { HStack { Text("Choose which lists to clear."); Spacer(); Button("Find Lists") { f.scan() }.disabled(!f.isRunning || f.kinds.isEmpty) }; ReviewList(model: f.review, empty: "No lists found.", confirmTitle: "Clear these lists?") }
+        SettingsGroup("Lists") { HStack { Text("Choose which lists to clear."); Spacer(); Button("Find Lists") { f.scan() }.primaryAction().disabled(!f.isRunning || f.kinds.isEmpty) }; ReviewList(model: f.review, empty: "No lists found.", confirmTitle: "Clear these lists?") }
     }
 }
 
@@ -301,7 +314,7 @@ enum SpotlightStatus { struct Volume: Identifiable, Equatable, Sendable { let pa
         if r.ok, watchAfter, self.notifyDone, !Settings.isTesting { Notify.requestPermission(); self.watch = .init(); self.watchTicker.start(every: 60) { [weak self] in self?.refresh() } } } }
     func rebuild(_ v: SpotlightStatus.Volume) { admin(["-E", v.path], "Rebuild the index of \(v.path)?", "The old index is erased. Your files are not touched. Search finds little until the new index is ready, and the Mac is busy meanwhile." + (notifyDone ? " You will be told when it is done." : ""), "Rebuild", watchAfter: true) }
     func set(_ v: SpotlightStatus.Volume, _ on: Bool) { admin(["-i", on ? "on" : "off", v.path], "Turn indexing \(on ? "on" : "off") for \(v.path)?", on ? "Spotlight builds a new index." : "Search in Spotlight, Finder and Mail finds nothing on this disk.", on ? "Turn On" : "Turn Off") }
-    override var settingsView: AnyView? { AnyView(SpotlightView(f: self)) }
+    override var settingsView: AnyView? { AnyView(SpotlightView(f: self).careControls()) }
 }
 struct SpotlightView: View {
     @ObservedObject var f: SpotlightControls

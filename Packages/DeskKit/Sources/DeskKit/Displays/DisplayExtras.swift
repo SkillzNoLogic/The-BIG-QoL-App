@@ -65,7 +65,7 @@ final class TextClarityFeature: Feature {
             return (s.deskName, TextClarityLogic.advice(scale: s.backingScaleFactor, ppi: TextClarityLogic.ppi(pixels: n, millimeters: CGDisplayScreenSize(s.displayID)), pixels: px, native: n))
         }
     }
-    override var settingsView: AnyView? { AnyView(TextClaritySettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(TextClaritySettings(f: self).deskSettings()) }
 }
 
 struct TextClaritySettings: View {
@@ -214,17 +214,30 @@ final class DisplayDisconnectFeature: Feature {
          },
          QoLCommand(id: "display-disconnect.reconnect", title: "Reconnect All Displays", subtitle: "Displays", icon: "display.2") { [weak self] in self?.reconnectAll() }]
     }
-    override var settingsView: AnyView? { AnyView(DisconnectSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(DisconnectSettings(f: self).deskSettings()) }
 }
 
 struct DisconnectTrial: View {
     @ObservedObject var f: DisplayDisconnectFeature
     var body: some View {
-        VStack(spacing: 12) {
-            Text("Keep this display off?").font(.headline)
-            if case .waiting(let n) = f.trial?.state { Text("Coming back in \(n) seconds").monospacedDigit() }
-            HStack { Button("Turn Back On") { f.finish(keep: false) }.keyboardShortcut(.cancelAction); Button("Keep Off") { f.finish(keep: true) }.keyboardShortcut(.defaultAction) }
-        }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity).background(.regularMaterial, in: .rect(cornerRadius: 16))
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                IconTile("display.trianglebadge.exclamationmark", color: .orange, size: 30)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Keep this display off?").font(.headline)
+                    if case .waiting(let n) = f.trial?.state {
+                        Text("Coming back in \(n) seconds").font(.callout).monospacedDigit().foregroundStyle(.secondary).contentTransition(.numericText(countsDown: true))
+                    }
+                }
+            }
+            HStack {
+                Button("Turn Back On") { f.finish(keep: false) }.keyboardShortcut(.cancelAction).deskButtonStyle()
+                Button("Keep Off") { f.finish(keep: true) }.keyboardShortcut(.defaultAction).deskButtonStyle(prominent: true)
+            }.controlSize(.large).deskGroup()
+        }
+        .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .deskCard(radius: GlassStyle.panel)
+        .deskAnimation(f.trial)
     }
 }
 
@@ -335,7 +348,7 @@ final class AppBrightnessFeature: Feature {
             }
         }
     }
-    override var settingsView: AnyView? { AnyView(AppBrightnessSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(AppBrightnessSettings(f: self).deskSettings()) }
 }
 
 struct AppBrightnessSettings: View {
@@ -355,7 +368,7 @@ struct AppBrightnessSettings: View {
                 HStack {
                     AppIcon(bundleID: r.bundleID); Text(AppNames.name(r.bundleID)).lineLimit(1); Spacer()
                     Slider(value: $r.level, in: 0...1).frame(width: 160).accessibilityLabel("Brightness"); Text("\(Int(r.level * 100))%").monospacedDigit().frame(width: 44, alignment: .trailing)
-                    Button { f.rules.removeAll { $0.id == r.id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Remove")
+                    GlassIconButton("minus", "Remove", tint: .red) { f.rules.removeAll { $0.id == r.id } }
                 }
             }
             AddAppButton { id in if !f.rules.contains(where: { $0.bundleID == id }) { f.rules.append(BrightnessRule(bundleID: id, level: f.defaultLevel)) } }
@@ -442,7 +455,7 @@ final class XDRBrightnessFeature: Feature {
         if on { excludedDisplays.removeAll { $0 == uuid } } else if !excludedDisplays.contains(uuid) { excludedDisplays.append(uuid) }
         if isRunning { rebuild() }
     }
-    override var settingsView: AnyView? { AnyView(XDRSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(XDRSettings(f: self).deskSettings()) }
 }
 
 private final class EDRView: MTKView, MTKViewDelegate {
@@ -583,7 +596,7 @@ final class NightTintFeature: Feature {
     override var commands: [QoLCommand] {
         Mode.allCases.map { m in QoLCommand(id: "night-tint.\(m.rawValue)", title: "Night Tint: \(m.title)", subtitle: "Displays", icon: "moon.stars") { [weak self] in self?.mode = m; self?.update() } }
     }
-    override var settingsView: AnyView? { AnyView(NightTintSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(NightTintSettings(f: self).deskSettings()) }
 }
 
 struct NightTintSettings: View {

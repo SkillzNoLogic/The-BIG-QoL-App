@@ -127,7 +127,7 @@ enum Tidy {
             self?.message = "Put back \(r.done.count) files." + (r.errors.isEmpty ? "" : " Problems: " + r.errors.prefix(3).joined(separator: "; "))
         }
     }
-    override var settingsView: AnyView? { AnyView(TidyView(f: self)) }
+    override var settingsView: AnyView? { AnyView(TidyView(f: self).careControls()) }
     override var commands: [QoLCommand] { [
         QoLCommand(id: "auto-tidy.preview", title: "Tidy Downloads: Preview", icon: "tray.and.arrow.down") { [weak self] in guard let self else { return }; self.window.show("Tidy Downloads") { TidyView(f: self) }; self.showPreview() },
         QoLCommand(id: "auto-tidy.undo", title: "Undo Last Tidy", icon: "arrow.uturn.backward") { [weak self] in self?.undo() }] }
@@ -176,7 +176,7 @@ struct TidyView: View {
                 }
             }
             if let m = f.message { Text(m).foregroundStyle(.secondary) }
-            HStack { Button("Preview") { f.showPreview() }; if f.preview?.isEmpty == false { Button("Sort \(f.preview!.count) Files") { f.tidy() }.buttonStyle(.borderedProminent) }; Spacer(); Button("Undo Last") { f.undo() }.disabled(f.last.isEmpty) }.disabled(!f.isRunning)
+            HStack { Button("Preview") { f.showPreview() }; if f.preview?.isEmpty == false { Button("Sort \(f.preview!.count) Files") { f.tidy() }.primaryAction() }; Spacer(); Button("Undo Last") { f.undo() }.disabled(f.last.isEmpty) }.disabled(!f.isRunning)
         }
     }
 }
@@ -224,14 +224,14 @@ struct TidyView: View {
             }
         }
     }
-    override var settingsView: AnyView? { AnyView(TrashReminderView(f: self)) }
+    override var settingsView: AnyView? { AnyView(TrashReminderView(f: self).careControls()) }
     override var commands: [QoLCommand] { [QoLCommand(id: "trash-reminder.check", title: "Check Trash Size", icon: "trash.circle") { [weak self] in self?.reminded = .distantPast; self?.check(); if let s = self?.size { Toast.show("The Trash holds \(s.fileSize)", icon: "trash") } }] }
 }
 struct TrashReminderView: View {
     @ObservedObject var f: TrashReminder
     var body: some View {
         SettingsGroup("Trash") {
-            SettingsRow("In the Trash now", detail: f.size == nil ? "Not measured yet." : "\(f.count) items") { HStack { Text(f.size?.fileSize ?? "–").monospacedDigit(); Button("Empty…") { TrashControl.emptyWithConfirmation() } } }
+            SettingsRow("In the Trash now", detail: f.size == nil ? "Not measured yet." : "\(f.count) items") { HStack { Text(f.size?.fileSize ?? "–").monospacedDigit(); Button("Empty…", systemImage: "trash") { TrashControl.emptyWithConfirmation() }.destructiveAction() } }
         }
         SettingsGroup("When to remind", footer: "Emptying always goes through Finder and asks first.") {
             SliderRow("Remind me above", value: $f.gigabytes, in: 1...50) { "\(Int($0)) GB" }
@@ -319,15 +319,15 @@ enum JunkFinder {
     var volumes: [URL] { (FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: [.volumeIsInternalKey, .volumeIsReadOnlyKey], options: .skipHiddenVolumes) ?? []).filter {
         let v = try? $0.resourceValues(forKeys: [.volumeIsInternalKey, .volumeIsReadOnlyKey]); return v?.volumeIsInternal != true && v?.volumeIsReadOnly != true } }
     func scan(_ u: URL) { folder = u; let e = emptyFolders, o = options; review.scan("Looking in \(u.lastPathComponent)…") { (JunkFinder.scan(u, emptyFolders: e, options: o), []) } }
-    override var settingsView: AnyView? { AnyView(JunkView(f: self)) }
+    override var settingsView: AnyView? { AnyView(JunkView(f: self).careControls()) }
 }
 struct JunkView: View {
     @ObservedObject var f: JunkFiles
     var body: some View {
         SettingsGroup("Where") {
-            ForEach(f.volumes, id: \.self) { v in HStack { Label(v.lastPathComponent, systemImage: "externaldrive"); Spacer(); Button("Scan") { f.scan(v) } } }
+            ForEach(f.volumes, id: \.self) { v in HStack { Label { Text(v.lastPathComponent) } icon: { IconTile("externaldrive.fill", color: .orange, size: 22) }; Spacer(); Button("Scan") { f.scan(v) }.primaryAction() } }
             if f.volumes.isEmpty { Text("No external disks are connected.").foregroundStyle(.secondary) }
-            ForEach(f.savedFolders, id: \.self) { p in HStack { Label((p as NSString).abbreviatingWithTildeInPath, systemImage: "folder").lineLimit(1).truncationMode(.middle); Spacer(); Button("Scan") { f.scan(URL(fileURLWithPath: p)) } } }
+            ForEach(f.savedFolders, id: \.self) { p in HStack { Label { Text((p as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle) } icon: { IconTile("folder.fill", color: .blue, size: 22) }; Spacer(); Button("Scan") { f.scan(URL(fileURLWithPath: p)) } } }
             Button("Choose Folder…") { if let u = pickFolder() { f.scan(u) } }
         }.disabled(!f.isRunning)
         SettingsGroup("What to look for") {

@@ -137,7 +137,7 @@ struct SwapPolicy {
             self?.report = r.ok ? "File cache: \(b.cached.fileSize) → \(a.cached.fileSize). Free: \(b.free.fileSize) → \(a.free.fileSize)." : "Not done: \(CareText.firstLine(r.stderr))"
         }
     }
-    override var settingsView: AnyView? { AnyView(SwapView(f: self)) }
+    override var settingsView: AnyView? { AnyView(SwapView(f: self).careControls()) }
     override var commands: [QoLCommand] { [
         QoLCommand(id: "swap-cleaner.open", title: "Show Memory and Swap", icon: "memorychip") { [weak self] in guard let self else { return }; self.window.show("Memory and Swap") { SwapView(f: self) }; self.refresh() },
         QoLCommand(id: "swap-cleaner.purge", title: "Purge File Cache…", icon: "wind", isDestructive: true) { [weak self] in self?.purge() }] }
@@ -147,14 +147,20 @@ struct SwapView: View {
     var body: some View {
         let s = f.status
         SettingsGroup("Now", footer: "Pressure matters more than free memory. Used swap that stays level does no harm.") {
-            HStack(spacing: 24) { stat("Pressure", s.pressureText); stat("Memory in use", "\(s.used.fileSize) of \(s.total.fileSize)"); stat("Compressed", s.compressed.fileSize); stat("Swap", s.swapUsed.fileSize); Spacer(); if f.busy { ProgressView().controlSize(.small) } }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
+                SummaryTile(symbol: "gauge.with.dots.needle.67percent", color: s.pressure >= 4 ? .red : s.pressure >= 2 ? .orange : .green, title: "Pressure", value: s.pressureText)
+                SummaryTile(symbol: "memorychip.fill", color: .blue, title: "Memory in use", value: s.used.fileSize, detail: "of \(s.total.fileSize)")
+                SummaryTile(symbol: "rectangle.compress.vertical", color: .purple, title: "Compressed", value: s.compressed.fileSize)
+                SummaryTile(symbol: "arrow.left.arrow.right", color: .teal, title: "Swap", value: s.swapUsed.fileSize)
+            }.glassGroup(spacing: 10)
+            if f.busy { StatusStrip("Working…", busy: true) }
             if let r = f.report { Label(r, systemImage: "info.circle").fixedSize(horizontal: false, vertical: true) }
-            HStack { Button("Refresh") { f.refresh() }; Button("Purge File Cache…") { f.purge() }; Spacer(); Button("Restart Mac…") { if confirm("Restart this Mac?", "Restarting is the one sure way to empty swap. Apps can ask you to save first.", button: "Restart", destructive: false) { Task { _ = await Shell.appleScript("tell application \"System Events\" to restart") } } } }.disabled(!f.isRunning || f.busy)
+            HStack { Button("Refresh", systemImage: "arrow.clockwise") { f.refresh() }; Button("Purge File Cache…") { f.purge() }.primaryAction(); Spacer(); Button("Restart Mac…") { if confirm("Restart this Mac?", "Restarting is the one sure way to empty swap. Apps can ask you to save first.", button: "Restart", destructive: false) { Task { _ = await Shell.appleScript("tell application \"System Events\" to restart") } } } }.disabled(!f.isRunning || f.busy)
         }
         SettingsGroup("Biggest memory users") {
             if f.top.isEmpty { Text("Press Refresh.").foregroundStyle(.secondary) }
             ForEach(f.top) { u in
-                HStack { Text(u.name).lineLimit(1); Spacer(); Text(u.memory.fileSize).monospacedDigit().foregroundStyle(.secondary)
+                HStack { IconTile("app.fill", color: .gray, size: 20); Text(u.name).lineLimit(1); Spacer(); Text(u.memory.fileSize).monospacedDigit().foregroundStyle(.secondary)
                     if f.bundle(u) != nil { Button("Reopen…") { f.ask(u, relaunch: true) }.help("Quit and open again"); Button("Quit…") { f.ask(u, relaunch: false) } } }
             }
         }
@@ -176,5 +182,4 @@ struct SwapView: View {
             SliderRow("Apps listed", value: Binding(get: { f.topCount }, set: { f.topCount = $0.rounded(); f.refresh() }), in: 3...40) { "\(Int($0))" }
         }
     }
-    private func stat(_ t: String, _ v: String) -> some View { VStack(alignment: .leading) { Text(t).font(.caption).foregroundStyle(.secondary); Text(v).monospacedDigit().bold() } }
 }

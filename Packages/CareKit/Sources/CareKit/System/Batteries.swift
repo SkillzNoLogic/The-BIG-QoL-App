@@ -86,7 +86,7 @@ struct BatteryAlerts {
         }
     }
     func show(_ r: [BatteryReading]) { all = r }
-    override var settingsView: AnyView? { AnyView(BatteryView(f: self)) }
+    override var settingsView: AnyView? { AnyView(BatteryView(f: self).careControls()) }
     override var commands: [QoLCommand] { [QoLCommand(id: "batteries.refresh", title: "Check Batteries", icon: "battery.75percent") { [weak self] in guard let self else { return }; self.refresh(); if !self.readings.isEmpty { Toast.show(self.readings.prefix(4).map { "\($0.name) \($0.percent)%" }.joined(separator: " · "), icon: "battery.75percent") } }] }
     override var notchWidgets: [NotchWidget] { [NotchWidget(id: "batteries.tile", title: "Batteries", icon: "battery.75percent", size: .small) { BatteryTile(f: self) }] }
 }
@@ -101,12 +101,22 @@ struct BatteryTile: View {
 }
 struct BatteryView: View {
     @ObservedObject var f: Batteries
+    static func symbol(_ r: BatteryReading) -> String {
+        if r.isMac { return r.charging ? "battery.100percent.bolt" : "laptopcomputer" }
+        let n = r.name.lowercased()
+        return n.contains("mouse") ? "computermouse.fill" : n.contains("keyboard") ? "keyboard.fill" : n.contains("trackpad") ? "rectangle.and.hand.point.up.left.fill" : n.contains("airpods") || n.contains("headphone") || n.contains("beats") ? "airpodspro" : n.contains("pencil") ? "applepencil" : "battery.75percent"
+    }
     var body: some View {
         SettingsGroup("Now") {
             if f.readings.isEmpty { Text(f.isRunning ? "No batteries found yet." : "Turn the feature on to see readings.").foregroundStyle(.secondary) }
-            ForEach(f.readings) { r in SettingsRow(r.name, detail: [r.charging ? "Charging" : nil, r.health.map { "Health \($0)%" }, r.cycles.map { "\($0) cycles" }, r.temperature.map { String(format: "%.0f °C", $0) }].compactMap { $0 }.joined(separator: " · ")) { HStack { ProgressView(value: Double(r.percent), total: 100).frame(width: 120).tint(r.percent <= Int(f.low) ? .red : .green); Text("\(r.percent)%").monospacedDigit().frame(width: 44, alignment: .trailing)
-                if !r.isMac { Button { f.setHidden(r.name, true) } label: { Image(systemName: "eye.slash") }.buttonStyle(.borderless).help("Hide this device").accessibilityLabel("Hide \(r.name)") } } } }
-            HStack { Spacer(); Button("Refresh") { f.refresh() }.disabled(!f.isRunning) }
+            ForEach(f.readings) { r in
+                HStack(spacing: 10) {
+                    IconTile(Self.symbol(r), color: r.percent <= Int(f.low) ? .red : r.charging ? .green : .blue, size: 30)
+                    SettingsRow(r.name, detail: [r.charging ? "Charging" : nil, r.health.map { "Health \($0)%" }, r.cycles.map { "\($0) cycles" }, r.temperature.map { String(format: "%.0f °C", $0) }].compactMap { $0 }.joined(separator: " · ")) { HStack { LevelBar(value: Double(r.percent) / 100, color: r.percent <= Int(f.low) ? .red : .green).frame(width: 120); Text("\(r.percent)%").font(.body.weight(.medium)).monospacedDigit().frame(width: 44, alignment: .trailing)
+                        Group { if !r.isMac { Button { f.setHidden(r.name, true) } label: { Image(systemName: "eye.slash") }.buttonStyle(.borderless).foregroundStyle(.secondary).help("Hide this device").accessibilityLabel("Hide \(r.name)") } }.frame(width: 22) } }
+                }
+            }
+            HStack { Spacer(); Button("Refresh", systemImage: "arrow.clockwise") { f.refresh() }.disabled(!f.isRunning) }
         }
         SettingsGroup("Warnings") {
             SliderRow("Warn below", value: $f.low, in: 5...50) { "\(Int($0))%" }

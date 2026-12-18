@@ -80,7 +80,7 @@ final class AutoHideAppsFeature: Feature {
             Notify.toast(toasts, "\(action == .quit ? "Quit" : "Hid") idle \(app.localizedName ?? "app")", icon: "moon.zzz")
         }
     }
-    override var settingsView: AnyView? { AnyView(AutoHideSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(AutoHideSettings(f: self).deskSettings()) }
 }
 
 struct AutoHideSettings: View {
@@ -109,7 +109,7 @@ struct AutoHideSettings: View {
                         AppIcon(bundleID: r.bundleID); Text(AppNames.name(r.bundleID)).lineLimit(1); Spacer()
                         Picker("Action", selection: $r.action) { ForEach(IdleRule.Action.allCases, id: \.self) { Text($0.title).tag($0) } }.labelsHidden().fixedSize()
                         if r.action != .never { Stepper("after \(r.minutes) min", value: $r.minutes, in: 1...240).fixedSize() }
-                        Button { f.rules.removeAll { $0.id == r.id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Remove rule")
+                        GlassIconButton("minus", "Remove rule", tint: .red) { f.rules.removeAll { $0.id == r.id } }
                     }
                 }
                 AddAppButton { id in if !f.rules.contains(where: { $0.bundleID == id }) { f.rules.append(IdleRule(bundleID: id)) } }

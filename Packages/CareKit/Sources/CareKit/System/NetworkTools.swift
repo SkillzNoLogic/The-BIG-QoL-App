@@ -95,7 +95,7 @@ enum NetInfo {
     }
     func restoreDNS() { guard let o = oldDNS, let c = NetInfo.dnsCommand(o.service, o.servers) else { return }; run("Restoring DNS…") { [weak self] in let r = await Shell.runAsAdmin([c], prompt: "BIG QoL wants to restore your DNS servers."); guard r.ok else { return "Not changed: \(CareText.firstLine(r.stderr))" }; self?.oldDNS = nil; self?.refresh(); return "Your old DNS setting is back." } }
     func flush() { run("Clearing the DNS cache…") { let r = await Shell.runAsAdmin([["/usr/bin/dscacheutil", "-flushcache"], ["/usr/bin/killall", "-HUP", "mDNSResponder"]], prompt: "BIG QoL wants to clear the DNS cache."); return r.ok ? "DNS cache cleared." : "Not done: \(CareText.firstLine(r.stderr))" } }
-    override var settingsView: AnyView? { AnyView(NetworkView(f: self)) }
+    override var settingsView: AnyView? { AnyView(NetworkView(f: self).careControls()) }
     private func open() { window.show("Network Tools") { NetworkView(f: self) }; refresh() }
     override var commands: [QoLCommand] { [QoLCommand(id: "network-tools.open", title: "Network Tools", icon: "wifi") { [weak self] in self?.open() }, QoLCommand(id: "network-tools.speed", title: "Test Internet Speed", icon: "speedometer") { [weak self] in self?.open(); self?.speed() }, QoLCommand(id: "network-tools.flush", title: "Clear DNS Cache…", icon: "arrow.clockwise") { [weak self] in self?.open(); self?.flush() }] }
 }
@@ -103,10 +103,10 @@ struct NetworkView: View {
     @ObservedObject var f: NetworkTools
     var body: some View {
         SettingsGroup("Connection") {
-            ForEach(NetInfo.shown(f.addresses, ipv6: f.ipv6)) { a in SettingsRow(a.interface) { Text(a.ip).textSelection(.enabled).font(.body.monospaced()) } }
+            ForEach(NetInfo.shown(f.addresses, ipv6: f.ipv6)) { a in SettingsRow(a.interface, detail: nil) { Text(a.ip).textSelection(.enabled).font(.body.monospaced()) } }
             if let w = f.wifi { SettingsRow("Wi-Fi") { Text(w) } }
-            HStack { Button("Refresh") { f.refresh() }; Button("Public Address") { f.fetchPublic() }; Button("Speed Test") { f.speed() }; Spacer(); TextField("Host", text: $f.host).frame(width: 140).textFieldStyle(.roundedBorder); Button("Ping") { f.ping() } }.disabled(f.busy != nil)
-            if let b = f.busy { HStack { ProgressView().controlSize(.small); Text(b) } }; if let r = f.result { Text(r).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+            HStack { Button("Speed Test", systemImage: "speedometer") { f.speed() }.primaryAction(); Button("Public Address") { f.fetchPublic() }; Button("Refresh", systemImage: "arrow.clockwise") { f.refresh() }; Spacer(); TextField("Host", text: $f.host).frame(width: 140).textFieldStyle(.roundedBorder); Button("Ping") { f.ping() } }.disabled(f.busy != nil)
+            if let b = f.busy { StatusStrip(b, busy: true) }; if let r = f.result { Text(r).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).padding(12).glassCard(radius: GlassStyle.control) }
         }.disabled(!f.isRunning).onAppear { if f.isRunning { f.refresh() } }
         SettingsGroup("DNS", footer: f.service.map { "Applies to “\($0)”, the connection in use." }) {
             SettingsRow("Now", detail: f.dns.isEmpty ? "From the network" : f.dns.joined(separator: ", ")) { Menu("Change…") { ForEach(NetInfo.dnsPresets, id: \.name) { p in Button(p.name) { f.setDNS(p.name, p.servers) } }; if let c = NetInfo.servers(f.customDNS) { Divider(); Button("Custom (\(c.joined(separator: ", ")))") { f.setDNS("your custom servers", c) } } }.fixedSize().disabled(f.service == nil) }

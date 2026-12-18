@@ -131,7 +131,7 @@ enum Treemap {
     }
     func cancel() { task?.cancel(); busy = false }
     override func settingsDidReset() { scannedWith = nil }
-    override var settingsView: AnyView? { AnyView(DiskMapView(f: self)) }
+    override var settingsView: AnyView? { AnyView(DiskMapView(f: self).careControls()) }
     override var commands: [QoLCommand] { [QoLCommand(id: "disk-map.open", title: "Show Disk Map", icon: "square.grid.3x3.square") { [weak self] in
         guard let self else { return }; self.window.show("Disk Map", size: CGSize(width: 860, height: 640)) { DiskMapView(f: self) }; if self.trail.isEmpty { self.scan(URL(fileURLWithPath: self.folder)) } }] }
 }
@@ -141,21 +141,29 @@ struct DiskMapView: View {
     var body: some View {
         SettingsGroup {
             HStack {
-                Button("Choose Folder…") { if let u = pickFolder() { f.scan(u) } }
-                Button("Scan \((f.folder as NSString).lastPathComponent)") { f.scan(URL(fileURLWithPath: f.folder)) }
+                Button("Scan \((f.folder as NSString).lastPathComponent)", systemImage: "square.grid.3x3.square") { f.scan(URL(fileURLWithPath: f.folder)) }.primaryAction()
+                Button("Choose Folder…", systemImage: "folder") { if let u = pickFolder() { f.scan(u) } }
                 if f.busy { ProgressView().controlSize(.small); Button("Cancel") { f.cancel() } }
                 Spacer()
-                if let d = DiskScan.freeSpace() { Text("\(d.free.fileSize) free of \(d.total.fileSize)").foregroundStyle(.secondary) }
             }.disabled(!f.isRunning)
-            if let n = f.trail.last {
-                HStack(spacing: 4) {
-                    ForEach(Array(f.trail.enumerated()), id: \.offset) { i, t in
-                        if i > 0 { Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary) }
-                        Button(t.name.isEmpty ? "/" : t.name) { f.trail = Array(f.trail.prefix(i + 1)) }.buttonStyle(.link).disabled(i == f.trail.count - 1).lineLimit(1)
-                    }
-                    Spacer(); Text(n.bytes.fileSize).bold().monospacedDigit()
+            HStack(spacing: 10) {
+                if let d = DiskScan.freeSpace() {
+                    SummaryTile(symbol: "internaldrive.fill", color: .gray, title: "Free on this disk", value: d.free.fileSize, detail: "of \(d.total.fileSize)")
                 }
-                map(n).frame(height: f.height)
+                if let n = f.trail.last {
+                    SummaryTile(symbol: "folder.fill", color: .blue, title: n.name.isEmpty ? "/" : n.name, value: n.bytes.fileSize, detail: "\(n.children.count) items shown")
+                }
+            }.glassGroup(spacing: 10)
+            if let n = f.trail.last {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(Array(f.trail.enumerated()), id: \.offset) { i, t in
+                            if i > 0 { Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary) }
+                            Button(t.name.isEmpty ? "/" : t.name) { f.trail = Array(f.trail.prefix(i + 1)) }.controlSize(.small).disabled(i == f.trail.count - 1).lineLimit(1)
+                        }
+                    }.glassGroup(spacing: 4)
+                }
+                map(n).frame(height: f.height).clipShape(.rect(cornerRadius: GlassStyle.control, style: .continuous))
             } else if !f.busy { Text("Choose a folder to see what takes up space.").foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 80) }
             if let n = f.note { Text(n).font(.caption).foregroundStyle(.secondary) }
             if let w = f.scannedWith, w != f.scanOptions, !f.trail.isEmpty { Text("Scan again to apply the changed options.").font(.caption).foregroundStyle(.orange) }
@@ -173,9 +181,14 @@ struct DiskMapView: View {
     }
     private func color(_ i: Int, _ c: DiskNode) -> Color {
         switch f.colors {
-        case .position: colors[i % colors.count].mix(with: .black, by: c.isFolder ? 0.3 : 0.5)
-        case .kind: c.path == nil ? Color.gray.mix(with: .black, by: 0.3) : c.isFolder ? Color.blue.mix(with: .black, by: 0.3) : Color.orange.mix(with: .black, by: 0.35)
+        case .position: colors[i % colors.count].mix(with: .black, by: c.isFolder ? 0.12 : 0.35)
+        case .kind: c.path == nil ? Color.gray.mix(with: .black, by: 0.2) : c.isFolder ? Color.blue.mix(with: .black, by: 0.12) : Color.orange.mix(with: .black, by: 0.2)
         }
+    }
+    /// One treemap block: the colour with a soft top-light, like Apple's storage bars.
+    private func block(_ c: Color, small: Bool) -> some View {
+        let s = RoundedRectangle(cornerRadius: small ? 3 : 7, style: .continuous)
+        return s.fill(c.gradient).overlay(s.strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
     }
     private func map(_ n: DiskNode) -> some View {
         GeometryReader { g in
@@ -186,8 +199,9 @@ struct DiskMapView: View {
                         Button { if c.isFolder, !c.children.isEmpty { f.trail.append(c) } } label: {
                             VStack(alignment: .leading, spacing: 0) {
                                 if f.labels, r[i].width > 60, r[i].height > 32 { Text(c.name).font(.caption.bold()).lineLimit(1); Text(c.bytes.fileSize).font(.caption2).lineLimit(1) }
-                            }.padding(4).frame(width: r[i].width - 2, height: r[i].height - 2, alignment: .topLeading).foregroundStyle(.white)
-                                .background(color(i, c), in: .rect(cornerRadius: 3))
+                            }.padding(5).frame(width: r[i].width - 2, height: r[i].height - 2, alignment: .topLeading).foregroundStyle(.white)
+                                .shadow(color: .black.opacity(0.25), radius: 1, y: 0.5)
+                                .background { block(color(i, c), small: min(r[i].width, r[i].height) < 24) }
                         }.buttonStyle(.plain).help("\(c.name)\n\(c.bytes.fileSize)").accessibilityLabel("\(c.name), \(c.bytes.fileSize)")
                             .contextMenu { if let p = c.path { Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p)]) } } }
                             .offset(x: r[i].minX, y: r[i].minY)

@@ -59,32 +59,44 @@ enum CaptureKind: String, Codable, CaseIterable, Identifiable {
 }
 
 struct CapturePickerBar: View {
-    static let size = CGSize(width: 790, height: 64)
+    /// The window; the glass bar sits inside it with room for its shadow.
+    static let size = CGSize(width: 820, height: 88)
     @ObservedObject var state: CapturePickerState
     let cancel: () -> Void
+    @Namespace private var selection
     var body: some View {
         HStack(spacing: 4) {
             ForEach(CaptureKind.allCases) { k in
-                if k == .record || k == .text { Divider().frame(height: 34).padding(.horizontal, 3) }
-                let on = state.available.contains(k)
+                if k == .record || k == .text { Divider().frame(height: 30).padding(.horizontal, 4) }
+                let on = state.available.contains(k), chosen = state.kind == k
                 Button { state.kind = k } label: {
-                    VStack(spacing: 2) { Image(systemName: k.icon).font(.system(size: 15)).frame(height: 18); Text(k.title).font(.caption2).lineLimit(1) }
-                        .frame(width: 58, height: 44).contentShape(.rect)
+                    VStack(spacing: 3) {
+                        Image(systemName: k.icon).font(.system(size: 16, weight: .medium)).symbolRenderingMode(.hierarchical).frame(height: 19)
+                        Text(k.title).font(.caption2.weight(chosen ? .semibold : .regular)).lineLimit(1)
+                    }
+                    .frame(width: 58, height: 46).contentShape(.rect)
                 }
-                .buttonStyle(.plain).foregroundStyle(state.kind == k ? Color.white : on ? Color.primary : Color.secondary)
-                .background(state.kind == k ? Color.accentColor : Color.clear, in: .rect(cornerRadius: 8))
+                .buttonStyle(.plain)
+                .foregroundStyle(chosen ? Color.white : on ? Color.primary : Color.secondary.opacity(0.6))
+                .toolbarSelection(chosen, in: selection, radius: 23)
                 .disabled(!on).help(on ? "\(k.title) (\(String(k.key)))" : "Turn on \(k.featureTitle) to use this")
-                .accessibilityLabel(k.title).accessibilityAddTraits(state.kind == k ? .isSelected : [])
+                .accessibilityLabel(k.title).accessibilityAddTraits(chosen ? .isSelected : [])
             }
             if state.kind == .record {
                 Picker("Record", selection: $state.target) { ForEach(ScreenRecorder.Target.allCases, id: \.self) { Text($0.title).tag($0) } }
-                    .pickerStyle(.segmented).labelsHidden().frame(width: 150).padding(.leading, 4)
+                    .pickerStyle(.segmented).labelsHidden().frame(width: 150).padding(.leading, 6)
+                    .transition(.scale(scale: 0.92, anchor: .leading).combined(with: .opacity))
             }
             Spacer(minLength: 0)
-            Button(action: cancel) { Image(systemName: "xmark").frame(width: 26, height: 26).contentShape(.rect) }.buttonStyle(.plain).help("Cancel (Esc)").accessibilityLabel("Cancel")
+            Button(action: cancel) { Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).frame(width: 18, height: 18) }
+                .glassButtonStyle().buttonBorderShape(.circle).help("Cancel (Esc)").accessibilityLabel("Cancel")
         }
-        .padding(.horizontal, 10).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.regularMaterial, in: .rect(cornerRadius: 14)).overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.separator))
+        .springAnimation(value: state.kind)
+        .padding(.leading, 9).padding(.trailing, 12).frame(height: 64)
+        .glassSurface(Capsule())
+        .glassGroup()
+        .shadow(color: .black.opacity(0.2), radius: 10, y: 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

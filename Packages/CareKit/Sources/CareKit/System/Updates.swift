@@ -95,15 +95,15 @@ enum CaskIndex {
             then?()
         }
     }
-    override var settingsView: AnyView? { AnyView(AppUpdatesView(f: self)) }
+    override var settingsView: AnyView? { AnyView(AppUpdatesView(f: self).careControls()) }
 }
 struct AppUpdatesView: View {
     @ObservedObject var f: AppUpdates
     var body: some View {
         SettingsGroup("New versions") {
-            ForEach(f.updates) { u in HStack { Image(nsImage: NSWorkspace.shared.icon(forFile: u.path)).resizable().frame(width: 24, height: 24).accessibilityHidden(true); VStack(alignment: .leading) { Text(u.name); Text("\(u.installed) → \(u.available) · \(u.source)").font(.caption).foregroundStyle(.secondary) }; Spacer(); if let p = u.page, p.scheme == "https" { Button("Web Page") { NSWorkspace.shared.open(p) } }; Button("Open App") { NSWorkspace.shared.open(URL(fileURLWithPath: u.path)) } } }
+            ForEach(f.updates) { u in HStack { Image(nsImage: NSWorkspace.shared.icon(forFile: u.path)).resizable().frame(width: 32, height: 32).accessibilityHidden(true); VStack(alignment: .leading, spacing: 1) { HStack(spacing: 6) { Text(u.name).font(.body.weight(.medium)); GlassBadge(u.available, color: .blue) }; Text("\(u.installed) → \(u.available) · \(u.source)").font(.caption).foregroundStyle(.secondary) }; Spacer(); if let p = u.page, p.scheme == "https" { Button("Web Page") { NSWorkspace.shared.open(p) } }; Button("Open App") { NSWorkspace.shared.open(URL(fileURLWithPath: u.path)) }.primaryAction() } }
             if let s = f.summary { Text(f.updates.isEmpty ? "No updates found. \(s)" : s).foregroundStyle(.secondary) }
-            HStack { if f.lastCheck != .distantPast { Text("Last checked \(f.lastCheck.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary) }; Spacer(); if f.busy { ProgressView().controlSize(.small) }; Button("Check for Updates") { f.check() }.disabled(f.busy || !f.isRunning) }
+            HStack { if f.lastCheck != .distantPast { Text("Last checked \(f.lastCheck.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary) }; Spacer(); if f.busy { ProgressView().controlSize(.small) }; Button("Check for Updates", systemImage: "arrow.triangle.2.circlepath") { f.check() }.primaryAction().disabled(f.busy || !f.isRunning) }
         }
         SettingsGroup("Where to look", footer: "Each app's own update address is asked first; the Homebrew list (formulae.brew.sh) is used for apps without one.") {
             SettingsRow("Developers' update feeds", detail: "Contacts each developer's server.") { Toggle("Developers' update feeds", isOn: $f.useFeeds).toggleStyle(.switch) }

@@ -376,7 +376,7 @@ enum MessagingSchedule: String, Codable, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    override var settingsView: AnyView? { AnyView(MessagingView(f: self)) }
+    override var settingsView: AnyView? { AnyView(MessagingView(f: self).careControls()) }
     override var commands: [QoLCommand] { [
         QoLCommand(id: "messaging-downloads.open", title: "Messaging Downloads", subtitle: "Files saved by chat apps", icon: "bubble.left.and.text.bubble.right", keywords: ["whatsapp", "telegram", "attachments"]) { [weak self] in guard let self else { return }; self.window.show("Messaging Downloads", size: CGSize(width: 720, height: 640)) { MessagingView(f: self) }; if self.files.isEmpty { self.scan() } },
     ] }
@@ -391,7 +391,7 @@ struct MessagingView: View {
             ForEach(MessagingApp.allCases) { a in
                 let folders = f.folders.filter { $0.app == a }
                 HStack(alignment: .top) {
-                    Toggle(a.title, isOn: Binding(get: { f.filter.apps.contains(a) }, set: { on in var x = f.filter; if on { x.apps.insert(a) } else { x.apps.remove(a) }; f.filter = x; f.applyFilter() })).frame(width: 120, alignment: .leading)
+                    KindToggle(title: a.title, isOn: Binding(get: { f.filter.apps.contains(a) }, set: { on in var x = f.filter; if on { x.apps.insert(a) } else { x.apps.remove(a) }; f.filter = x; f.applyFilter() })).frame(width: 140, alignment: .leading)
                     VStack(alignment: .leading, spacing: 2) {
                         if let v = t[a] { Text("\(v.count) files · \(v.bytes.fileSize)").monospacedDigit() }
                         ForEach(folders) { d in
@@ -408,8 +408,8 @@ struct MessagingView: View {
             }
         }
         SettingsGroup("Filter") {
-            HStack {
-                ForEach(FileKind.allCases) { k in Toggle(k.title, isOn: Binding(get: { f.filter.kinds.contains(k) }, set: { on in var x = f.filter; if on { x.kinds.insert(k) } else { x.kinds.remove(k) }; f.filter = x; f.applyFilter() })).toggleStyle(.checkbox) }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), alignment: .leading)], alignment: .leading) {
+                ForEach(FileKind.allCases) { k in KindToggle(title: k.title, isOn: Binding(get: { f.filter.kinds.contains(k) }, set: { on in var x = f.filter; if on { x.kinds.insert(k) } else { x.kinds.remove(k) }; f.filter = x; f.applyFilter() })).toggleStyle(.checkbox) }
             }
             SettingsRow("Older than") { Picker("Older than", selection: Binding(get: { f.filter.olderThanDays }, set: { var x = f.filter; x.olderThanDays = $0; f.filter = x; f.applyFilter() })) { ForEach([0, 7, 30, 90, 180, 365], id: \.self) { Text($0 == 0 ? "Any age" : "\($0) days").tag($0) } }.fixedSize() }
             SettingsRow("At least") { Picker("At least", selection: Binding(get: { f.filter.minBytes }, set: { var x = f.filter; x.minBytes = $0; f.filter = x; f.applyFilter() })) { ForEach([0, 1, 10, 50, 100, 500].map { Int64($0) * 1_000_000 }, id: \.self) { Text($0 == 0 ? "Any size" : "\($0 / 1_000_000) MB").tag($0) } }.fixedSize() }
@@ -417,7 +417,7 @@ struct MessagingView: View {
         }
         SettingsGroup("Files", footer: "Move to Trash can be undone from the Trash. Move to Folder keeps the files and can be undone here.") {
             HStack {
-                Button(f.review.scanned ? "Scan Again" : "Scan") { f.scan() }.disabled(!f.isRunning || f.scanning)
+                Button(f.review.scanned ? "Scan Again" : "Scan", systemImage: "magnifyingglass") { f.scan() }.primaryAction().disabled(!f.isRunning || f.scanning)
                 if f.scanning { ProgressView().controlSize(.small); Button("Cancel") { f.cancelScan() } }
                 Button("Select Older Than \(f.retentionDays) Days") { f.selectRetention() }.disabled(f.review.items.isEmpty)
                 Spacer()

@@ -134,7 +134,7 @@ final class DockClickActionsFeature: Feature {
         }
     }
 
-    override var settingsView: AnyView? { AnyView(DockClickSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(DockClickSettings(f: self).deskSettings()) }
 }
 
 struct DockClickSettings: View {

@@ -143,7 +143,7 @@ struct AppVerdict: Equatable, Sendable {
         }
     }
     func openWindow() { window.show("Gatekeeper") { GatekeeperView(f: self) }; refresh() }
-    override var settingsView: AnyView? { AnyView(GatekeeperView(f: self)) }
+    override var settingsView: AnyView? { AnyView(GatekeeperView(f: self).careControls()) }
     override var commands: [QoLCommand] { [
         QoLCommand(id: "gatekeeper.open", title: "Gatekeeper Status", icon: "shield.lefthalf.filled") { [weak self] in self?.openWindow() },
         QoLCommand(id: "gatekeeper.unblock", title: "Unblock an App…", subtitle: "Removes its quarantine mark after showing who signed it", icon: "lock.open", isDestructive: true) { [weak self] in if let u = pickApplication() { self?.choose(u); self?.openWindow() } },
@@ -154,9 +154,9 @@ struct GatekeeperView: View {
     var body: some View {
         SettingsGroup("Status") {
             HStack {
-                Image(systemName: f.status == .off ? "exclamationmark.shield.fill" : "checkmark.shield.fill").font(.title2).foregroundStyle(f.status == .off ? .red : f.status == .on ? .green : .secondary).accessibilityHidden(true)
+                IconTile(f.status == .off ? "exclamationmark.shield.fill" : "checkmark.shield.fill", color: f.status == .off ? .red : f.status == .on ? .green : .gray, size: 34).accessibilityHidden(true)
                 VStack(alignment: .leading) { Text("Gatekeeper: \(f.status.text)").bold(); if let o = f.offSince { Text("Off since \(o.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary) } }
-                Spacer(); Button("Refresh") { f.refresh() }; if f.status == .off { Button("Turn On Now") { f.enable() }.buttonStyle(.borderedProminent) }
+                Spacer(); Button("Refresh") { f.refresh() }; if f.status == .off { Button("Turn On Now") { f.enable() }.primaryAction() }
             }
             if let m = f.message { Label(m, systemImage: "info.circle").fixedSize(horizontal: false, vertical: true) }
         }.disabled(!f.isRunning)

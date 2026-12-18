@@ -194,17 +194,16 @@ struct AppListEditor: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(title); Spacer()
-                Button("Add App…") {
+                Button {
                     if let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier, !bundleIDs.contains(id) { bundleIDs.append(id) }
-                }
+                } label: { Label("Add App…", systemImage: "plus.app") }.glassButtonStyle().controlSize(.small)
             }
             if bundleIDs.isEmpty { Text("No apps").font(.caption).foregroundStyle(.secondary) }
             ForEach(bundleIDs, id: \.self) { id in
                 HStack(spacing: 6) {
                     AppIcon(bundleID: id).frame(width: 18, height: 18)
                     Text(AppNames.name(id)); Spacer()
-                    Button { bundleIDs.removeAll { $0 == id } } label: { Image(systemName: "minus.circle") }
-                        .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Remove \(AppNames.name(id))")
+                    RemoveButton("Remove \(AppNames.name(id))") { bundleIDs.removeAll { $0 == id } }
                 }
             }
         }

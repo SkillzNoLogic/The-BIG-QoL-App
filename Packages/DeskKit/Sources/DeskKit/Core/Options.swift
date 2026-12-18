@@ -66,8 +66,7 @@ struct SoundRow: View {
         SettingsRow(title, detail: detail) {
             HStack {
                 Picker(title, selection: $value) { ForEach(SoundChoice.allCases) { Text($0.title).tag($0) } }.fixedSize()
-                Button { value.play() } label: { Image(systemName: "speaker.wave.2") }.buttonStyle(.borderless)
-                    .disabled(value == .none).accessibilityLabel("Play sound")
+                GlassIconButton("speaker.wave.2.fill", "Play sound") { value.play() }.disabled(value == .none)
             }
         }
     }

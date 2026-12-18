@@ -74,7 +74,7 @@ enum WindowPick {
         if let picker, let s = NSScreen.underMouse {
             let size = CapturePickerBar.size
             let b = FloatingPanel(size: size, level: NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)) { CapturePickerBar(state: picker) { [weak self] in self?.finish(nil) } }
-            b.setFrameOrigin(CGPoint(x: s.frame.midX - size.width / 2, y: s.visibleFrame.maxY - size.height - 16)); b.orderFrontRegardless(); bar = b
+            b.setFrameOrigin(CGPoint(x: s.frame.midX - size.width / 2, y: s.visibleFrame.maxY - size.height - 4)) // the bar sits 12 pt inside its window; b.orderFrontRegardless(); bar = b
         }
         observers.on(NSApplication.didChangeScreenParametersNotification) { [weak self] in self?.finish(nil) }
         observers.on(NSWorkspace.willSleepNotification, workspace: true) { [weak self] in self?.finish(nil) }
@@ -96,7 +96,12 @@ private final class SelectionView: NSView {
     private weak var owner: Selector?
     private let screen: NSScreen
     private var start: CGPoint?, rect: CGRect?
-    init(_ o: Selector, _ s: NSScreen) { owner = o; screen = s; super.init(frame: CGRect(origin: .zero, size: s.frame.size)) }
+    /// Hint or size, and the loupe's colour: glass labels over the dimmed screen.
+    private let hintPill = PillHost(), loupePill = PillHost()
+    init(_ o: Selector, _ s: NSScreen) {
+        owner = o; screen = s; super.init(frame: CGRect(origin: .zero, size: s.frame.size))
+        addSubview(hintPill); addSubview(loupePill)
+    }
     required init?(coder: NSCoder) { nil }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -138,35 +143,63 @@ private final class SelectionView: NSView {
         default: if let p = owner?.picker, let ch = e.charactersIgnoringModifiers?.lowercased().first { _ = p.select(key: ch) }
         }
     }
-    override func draw(_ dirty: NSRect) {
-        guard let owner, let c = NSGraphicsContext.current?.cgContext else { return }
-        c.setFillColor(NSColor.black.withAlphaComponent(0.28).cgColor); c.fill(bounds)
+    /// The clear part: the area dragged, the window under the pointer, or the display.
+    private var hole: CGRect? {
+        guard let owner else { return nil }
         var hole = rect
         if let w = hovered { hole = Screens.toCocoa(w.frame).offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY).intersection(bounds) }
         if owner.mode == .screen, mouseInside { hole = bounds.insetBy(dx: 2, dy: 2) }
-        if let h = hole, !h.isNull {
+        return hole.flatMap { $0.isNull ? nil : $0 }
+    }
+    private var showsLoupe: Bool { guard let owner else { return false }; return (owner.mode == .area || owner.mode == .point) && mouseInside && owner.frozen[screen.displayID] != nil }
+    /// Labels are views, so they are placed before drawing rather than during it.
+    override func viewWillDraw() {
+        super.viewWillDraw()
+        guard let owner else { hintPill.hide(); loupePill.hide(); return }
+        if let h = hole {
+            if owner.mode == .area { hintPill.show("\(Int(h.width)) × \(Int(h.height))", at: CGPoint(x: h.midX, y: h.minY > 34 ? h.minY - 18 : h.minY + 18), in: bounds) }
+            else if owner.mode == .screen { hintPill.show(owner.hint + "  ·  Esc: cancel", icon: "display", at: CGPoint(x: bounds.midX, y: bounds.midY), in: bounds) }
+            else { hintPill.hide() }
+        } else if mouseInside {
+            hintPill.show(owner.hint + (owner.allowsSwitch ? (owner.mode == .area ? "  ·  Space: window" : "  ·  Space: area") : "") + "  ·  Esc: cancel",
+                          icon: owner.picker?.kind.icon, at: CGPoint(x: bounds.midX, y: owner.mode == .point ? bounds.minY + 80 : bounds.midY), in: bounds)
+        } else { hintPill.hide() }
+        if showsLoupe, let img = owner.frozen[screen.displayID] {
+            let (r, px) = loupeSpot(img)
+            let colour = LoupeMath.color(img, at: px).map { ColorFormat.hex.string($0) } ?? "—"
+            loupePill.show("\(colour)  \(px.x), \(px.y)", at: CGPoint(x: r.midX, y: r.minY - 18), in: bounds)
+        } else { loupePill.hide() }
+    }
+    override func draw(_ dirty: NSRect) {
+        guard let owner, let c = NSGraphicsContext.current?.cgContext else { return }
+        c.setFillColor(NSColor.black.withAlphaComponent(0.28).cgColor); c.fill(bounds)
+        if let h = hole {
             c.clear(h)
             c.setFillColor(NSColor.white.withAlphaComponent(0.01).cgColor); c.fill(h) // fully clear pixels would let clicks through
             c.setStrokeColor(NSColor.controlAccentColor.cgColor); c.setLineWidth(owner.mode == .area ? 1 : 3); c.stroke(h)
-            if owner.mode == .area { label("\(Int(h.width)) × \(Int(h.height))", at: CGPoint(x: h.midX, y: h.minY > 34 ? h.minY - 18 : h.minY + 18)) }
-            else if owner.mode == .screen { label(owner.hint + "  ·  Esc: cancel", at: CGPoint(x: bounds.midX, y: bounds.midY)) }
-        } else if mouseInside {
-            label(owner.hint + (owner.allowsSwitch ? (owner.mode == .area ? "  ·  Space: window" : "  ·  Space: area") : "") + "  ·  Esc: cancel", at: CGPoint(x: bounds.midX, y: owner.mode == .point ? bounds.minY + 80 : bounds.midY))
         }
-        if owner.mode == .area || owner.mode == .point, mouseInside, let img = owner.frozen[screen.displayID] { loupe(img, c) }
+        if showsLoupe, let img = owner.frozen[screen.displayID] { loupe(img, c) }
     }
-    /// A grid of the pixels around the pointer, with the one under it outlined and its colour.
-    private func loupe(_ img: CGImage, _ c: CGContext) {
-        let g = NSEvent.mouseLocation, n = LoupeMath.count, side: CGFloat = 143, cell = side / CGFloat(n)
+    /// Where the loupe goes beside the pointer, and the pixel under the pointer.
+    private func loupeSpot(_ img: CGImage) -> (CGRect, (x: Int, y: Int)) {
+        let g = NSEvent.mouseLocation, side: CGFloat = 143
         let local = CGPoint(x: g.x - screen.frame.minX, y: g.y - screen.frame.minY)
         var r = CGRect(x: local.x + 26, y: local.y - 26 - side, width: side, height: side)
         if r.maxX > bounds.maxX - 4 { r.origin.x = local.x - 26 - side }
-        if r.minY < bounds.minY + 34 { r.origin.y = local.y + 26 }
-        let px = LoupeMath.pixel(at: g, screen: screen.frame, scale: CGFloat(img.width) / max(screen.frame.width, 1))
+        if r.minY < bounds.minY + 40 { r.origin.y = local.y + 26 }
+        return (r, LoupeMath.pixel(at: g, screen: screen.frame, scale: CGFloat(img.width) / max(screen.frame.width, 1)))
+    }
+    /// A grid of the pixels around the pointer, with the one under it outlined. Its colour is in `loupePill`.
+    private func loupe(_ img: CGImage, _ c: CGContext) {
+        let n = LoupeMath.count, (r, px) = loupeSpot(img), cell = r.width / CGFloat(n)
         let win = LoupeMath.window(around: px, count: n), inside = win.intersection(CGRect(x: 0, y: 0, width: img.width, height: img.height))
-        let shape = CGPath(roundedRect: r, cornerWidth: 10, cornerHeight: 10, transform: nil)
+        let shape = NSBezierPath(roundedRect: r, xRadius: GlassStyle.card, yRadius: GlassStyle.card).cgPath
         c.saveGState()
-        c.addPath(shape); c.clip(); c.setFillColor(NSColor.black.cgColor); c.fill(r)
+        c.setShadow(offset: CGSize(width: 0, height: -4), blur: 14, color: NSColor.black.withAlphaComponent(0.4).cgColor)
+        c.addPath(shape); c.setFillColor(NSColor.black.cgColor); c.fillPath()
+        c.restoreGState()
+        c.saveGState()
+        c.addPath(shape); c.clip()
         if !inside.isNull, let part = img.cropping(to: inside) {
             c.interpolationQuality = .none
             c.draw(part, in: LoupeMath.destination(of: inside, window: win, in: r))
@@ -177,19 +210,7 @@ private final class SelectionView: NSView {
         c.setStrokeColor(NSColor.white.cgColor); c.setLineWidth(1.5); c.stroke(mid.insetBy(dx: -0.75, dy: -0.75))
         c.setStrokeColor(NSColor.black.cgColor); c.setLineWidth(0.75); c.stroke(mid.insetBy(dx: -2, dy: -2))
         c.restoreGState()
-        c.addPath(shape); c.setStrokeColor(NSColor.white.withAlphaComponent(0.85).cgColor); c.setLineWidth(2); c.strokePath()
-        let colour = LoupeMath.color(img, at: px).map { ColorFormat.hex.string($0) } ?? "—"
-        drawPill("\(colour)  \(px.x), \(px.y)", at: CGPoint(x: r.midX, y: r.minY - 16), in: bounds)
+        // A light rim like the edge of glass.
+        c.addPath(shape); c.setStrokeColor(NSColor.white.withAlphaComponent(0.7).cgColor); c.setLineWidth(1.5); c.strokePath()
     }
-    private func label(_ s: String, at p: CGPoint) { drawPill(s, at: p, in: bounds) }
-}
-
-/// White text on a dark pill, kept inside `bounds`.
-@MainActor func drawPill(_ s: String, at p: CGPoint, in bounds: CGRect) {
-    let t = NSAttributedString(string: s, attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium), .foregroundColor: NSColor.white])
-    let z = t.size()
-    var r = CGRect(x: p.x - z.width / 2 - 9, y: p.y - z.height / 2 - 4, width: z.width + 18, height: z.height + 8)
-    r.origin.x = min(max(r.minX, 4), bounds.width - r.width - 4); r.origin.y = min(max(r.minY, 4), bounds.height - r.height - 4)
-    NSColor.black.withAlphaComponent(0.75).setFill(); NSBezierPath(roundedRect: r, xRadius: 7, yRadius: 7).fill()
-    t.draw(at: CGPoint(x: r.minX + 9, y: r.minY + 4))
 }

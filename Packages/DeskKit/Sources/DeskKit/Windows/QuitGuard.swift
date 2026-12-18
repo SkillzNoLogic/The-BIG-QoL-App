@@ -195,7 +195,7 @@ final class QuitGuardFeature: Feature {
     }
     private func hideHUD() { hudTimer?.invalidate(); hudTimer = nil; hud?.orderOut(nil); hud = nil }
 
-    override var settingsView: AnyView? { AnyView(QuitGuardSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(QuitGuardSettings(f: self).deskSettings()) }
 }
 
 struct QuitGuardHUD: View {
@@ -206,16 +206,19 @@ struct QuitGuardHUD: View {
         HStack(spacing: 10) {
             if let duration {
                 ZStack {
-                    Circle().stroke(.secondary.opacity(0.3), lineWidth: 3)
+                    Circle().stroke(ring.color.opacity(0.22), lineWidth: 3)
                     Circle().trim(from: 0, to: filled ? 1 : 0).stroke(ring.color, style: StrokeStyle(lineWidth: 3, lineCap: .round)).rotationEffect(.degrees(-90))
                 }
-                .frame(width: 18, height: 18).accessibilityHidden(true)
+                .frame(width: 20, height: 20).accessibilityHidden(true)
                 .onAppear { withAnimation(.linear(duration: duration)) { filled = true } }
-            } else { Image(systemName: "hand.raised").accessibilityHidden(true) }
-            Text(text).lineLimit(1)
+            } else {
+                Image(systemName: "hand.raised.fill").symbolRenderingMode(.hierarchical).foregroundStyle(ring.color).accessibilityHidden(true)
+            }
+            Text(text).font(.callout.weight(.medium)).lineLimit(1)
         }
         .padding(.horizontal, 18).padding(.vertical, 10)
-        .background(.regularMaterial, in: .capsule)
+        .deskSurface(Capsule())
+        .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

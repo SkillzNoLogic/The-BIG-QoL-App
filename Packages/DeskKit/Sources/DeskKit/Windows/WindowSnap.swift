@@ -185,14 +185,17 @@ final class WindowSnapFeature: Feature {
     }
     private func hideOverlay() { overlay?.orderOut(nil); overlay = nil }
 
-    override var settingsView: AnyView? { AnyView(WindowSnapSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(WindowSnapSettings(f: self).deskSettings()) }
 }
 
 struct SnapPreview: View {
     var color = RGBA.accent, fill = 0.22, radius = 12.0
     var body: some View {
-        RoundedRectangle(cornerRadius: radius).fill(color.with(alpha: fill).color)
-            .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(color.with(alpha: 0.8).color, lineWidth: 2)).padding(4)
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        shape.fill(color.with(alpha: fill).color)
+            .deskSurface(shape, tint: color.with(alpha: 1).color)
+            .overlay(shape.strokeBorder(color.with(alpha: 0.8).color, lineWidth: 1.5))
+            .padding(4)
     }
 }
 

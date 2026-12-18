@@ -100,15 +100,26 @@ struct MirrorControls: View {
         LayerHost(layer: layer)
             .overlay(alignment: .top) {
                 if hover, m.style.controls {
-                    HStack(spacing: 10) {
-                        Button { m.close() } label: { Image(systemName: "xmark.circle.fill") }.accessibilityLabel("Unpin window")
-                        Button { Focus.window(pid: m.item.pid, id: m.item.id) } label: { Image(systemName: "arrow.up.forward.app") }.accessibilityLabel("Go to window")
-                        Slider(value: $m.opacity, in: 0.2...1).controlSize(.mini).frame(maxWidth: 120).accessibilityLabel("Opacity")
-                        Button { m.clickThrough = true; Toast.show("Clicks pass through. Unpin from the launcher or settings.", icon: "cursorarrow.rays") } label: { Image(systemName: "cursorarrow.rays") }
-                            .accessibilityLabel("Let clicks pass through")
-                    }.buttonStyle(.plain).padding(8).background(.regularMaterial, in: .capsule).padding(6)
+                    HStack(spacing: 8) {
+                        GlassIconButton("pin.slash", "Unpin window", tint: .red) { m.close() }
+                        GlassIconButton("arrow.up.forward.app", "Go to window") { Focus.window(pid: m.item.pid, id: m.item.id) }
+                        HStack(spacing: 6) {
+                            Image(systemName: "circle.lefthalf.filled").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary).accessibilityHidden(true)
+                            Slider(value: $m.opacity, in: 0.2...1).controlSize(.mini).frame(maxWidth: 110).accessibilityLabel("Opacity")
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .deskSurface(Capsule())
+                        GlassIconButton("cursorarrow.rays", "Let clicks pass through") {
+                            m.clickThrough = true; Toast.show("Clicks pass through. Unpin from the launcher or settings.", icon: "cursorarrow.rays")
+                        }
+                    }
+                    .deskGroup(spacing: 8)
+                    .padding(8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
+            .clipShape(.rect(cornerRadius: m.style.radius, style: .continuous))
+            .deskAnimation(hover)
             .onHover { hover = $0 }
     }
 }
@@ -155,7 +166,7 @@ final class WindowPinFeature: Feature {
             Task { do { try await m.start(fps: self.fps) } catch { m.close(); Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") } }
         }
     }
-    override var settingsView: AnyView? { AnyView(WindowPinSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(WindowPinSettings(f: self).deskSettings()) }
 }
 
 struct WindowPinSettings: View {

@@ -305,7 +305,7 @@ final class LiveProcess: @unchecked Sendable {
     var canCancel: Bool { job != nil }
     func cancel() { job?.cancel() }
 
-    override var settingsView: AnyView? { AnyView(BrewView(f: self)) }
+    override var settingsView: AnyView? { AnyView(BrewView(f: self).careControls()) }
     override var commands: [QoLCommand] { [QoLCommand(id: "brew-updates.open", title: "Homebrew", subtitle: "Search, install, update", icon: "mug", keywords: ["brew install", "brew search", "cask"]) { [weak self] in guard let self else { return }; self.window.show("Homebrew", size: CGSize(width: 680, height: 680)) { BrewView(f: self) } }] }
 }
 
@@ -314,29 +314,29 @@ struct BrewView: View {
     var body: some View {
         SettingsGroup("Search", footer: "Finds formulae (command-line tools) and casks (apps) with brew search, and describes them with brew info.") {
             HStack {
-                TextField("Name, e.g. wget or firefox", text: $f.query).textFieldStyle(.roundedBorder).onSubmit { f.search() }
-                if f.searching { ProgressView().controlSize(.small); Button("Cancel") { f.cancelSearch() } } else { Button("Search") { f.search() }.disabled(!f.isRunning) }
+                GlassSearchField(prompt: "Name, e.g. wget or firefox", text: $f.query, onSubmit: { f.search() })
+                if f.searching { ProgressView().controlSize(.small); Button("Cancel") { f.cancelSearch() } } else { Button("Search") { f.search() }.primaryAction().disabled(!f.isRunning) }
             }
             if let q = f.searched, f.results.isEmpty, !f.searching { Text("Nothing found for “\(q)”.").foregroundStyle(.secondary) }
             if !f.results.isEmpty {
-                ScrollView { LazyVStack(alignment: .leading, spacing: 6) { ForEach(f.results) { p in result(p) } }.padding(.trailing, 8) }.frame(height: min(300, CGFloat(f.results.count) * 44))
+                ScrollView { LazyVStack(alignment: .leading, spacing: 6) { ForEach(f.results) { p in result(p) } }.padding(.trailing, 8) }.frame(height: min(320, CGFloat(f.results.count) * 50))
             }
         }
         SettingsGroup("Activity") {
-            if let b = f.busy { HStack { ProgressView().controlSize(.small); Text(f.progress ?? b).lineLimit(1); Spacer(); if f.canCancel { Button("Cancel") { f.cancel() } } } }
+            if let b = f.busy { StatusStrip(text: f.progress ?? b, busy: true) { if f.canCancel { Button("Cancel") { f.cancel() } } } }
             if let m = f.message { Text(m).fixedSize(horizontal: false, vertical: true) }
             if !f.log.isEmpty {
                 ScrollViewReader { r in
-                    ScrollView { LazyVStack(alignment: .leading, spacing: 1) { ForEach(Array(f.log.enumerated()), id: \.offset) { i, l in Text(l).font(.system(.caption, design: .monospaced)).textSelection(.enabled).id(i) } }.frame(maxWidth: .infinity, alignment: .leading) }
-                        .frame(height: 140).onChange(of: f.log.count) { _, n in r.scrollTo(n - 1, anchor: .bottom) }
+                    ScrollView { LazyVStack(alignment: .leading, spacing: 1) { ForEach(Array(f.log.enumerated()), id: \.offset) { i, l in Text(l).font(.system(.caption, design: .monospaced)).textSelection(.enabled).id(i) } }.frame(maxWidth: .infinity, alignment: .leading).padding(10) }
+                        .frame(height: 140).glassCard(radius: GlassStyle.control).onChange(of: f.log.count) { _, n in r.scrollTo(n - 1, anchor: .bottom) }
                 }
             }
             if f.busy == nil, f.message == nil, f.log.isEmpty { Text("Nothing running.").foregroundStyle(.secondary) }
         }
         SettingsGroup("Outdated", footer: f.all.count > f.items.count ? "\(f.all.count - f.items.count) more left out by your settings below." : nil) {
             if f.loaded, f.items.isEmpty { Text("Everything is up to date.").foregroundStyle(.secondary) }
-            if !f.items.isEmpty { ScrollView { LazyVStack(spacing: 4) { ForEach(f.items) { i in HStack { Toggle("Select \(i.name)", isOn: Binding(get: { f.selected.contains(i.id) }, set: { if $0 { f.selected.insert(i.id) } else { f.selected.remove(i.id) } })).labelsHidden().disabled(i.pinned); Text(i.name); if i.cask { Text("app").font(.caption).foregroundStyle(.secondary) }; if i.pinned { Text("pinned").font(.caption).foregroundStyle(.secondary) }; Spacer(); Text("\(i.installed) → \(i.current)").font(.callout).foregroundStyle(.secondary).lineLimit(1) }.padding(.trailing, 8) } } }.frame(height: min(320, CGFloat(f.items.count) * 26)) }
-            HStack { Button("Check") { f.check() }; if f.lastCheck != .distantPast { Text("Last checked \(f.lastCheck.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary) }; Spacer(); Button("Select All") { f.selected = Set(f.items.filter { !$0.pinned }.map(\.id)) }.disabled(f.items.isEmpty); Button("Update Selected…") { f.upgrade() }.buttonStyle(.borderedProminent).disabled(f.selected.isEmpty) }.disabled(f.busy != nil || !f.isRunning)
+            if !f.items.isEmpty { ScrollView { LazyVStack(spacing: 4) { ForEach(f.items) { i in HStack { Toggle("Select \(i.name)", isOn: Binding(get: { f.selected.contains(i.id) }, set: { if $0 { f.selected.insert(i.id) } else { f.selected.remove(i.id) } })).labelsHidden().disabled(i.pinned); IconTile(i.cask ? "app.fill" : "terminal.fill", color: i.cask ? .blue : .brown, size: 20); Text(i.name); if i.cask { GlassBadge("app", color: .blue) }; if i.pinned { GlassBadge("pinned", color: .orange) }; Spacer(); Text("\(i.installed) → \(i.current)").font(.callout).foregroundStyle(.secondary).lineLimit(1) }.padding(.trailing, 8) } } }.frame(height: min(320, CGFloat(f.items.count) * 30)) }
+            HStack { Button("Check", systemImage: "arrow.clockwise") { f.check() }; if f.lastCheck != .distantPast { Text("Last checked \(f.lastCheck.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary) }; Spacer(); Button("Select All") { f.selected = Set(f.items.filter { !$0.pinned }.map(\.id)) }.disabled(f.items.isEmpty); Button("Update Selected…") { f.upgrade() }.primaryAction().disabled(f.selected.isEmpty) }.disabled(f.busy != nil || !f.isRunning)
         }
         options
     }
@@ -354,13 +354,14 @@ struct BrewView: View {
         }
     }
     private func result(_ p: BrewPackage) -> some View {
-        HStack(alignment: .top) {
+        HStack(alignment: .top, spacing: 10) {
+            IconTile(p.cask ? "app.fill" : "terminal.fill", color: p.cask ? .blue : .brown, size: 28)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
-                    Text(p.name).bold(); Text(p.cask ? "app" : "formula").font(.caption).foregroundStyle(.secondary)
+                    Text(p.name).bold(); GlassBadge(p.cask ? "app" : "formula", color: p.cask ? .blue : .brown)
                     if !p.version.isEmpty { Text(p.version).font(.caption).foregroundStyle(.secondary) }
-                    if let i = p.installed { Text(p.outdated ? "installed \(i), outdated" : "installed").font(.caption).foregroundStyle(.green) }
-                    if p.deprecated || p.disabled { Text(p.disabled ? "disabled" : "deprecated").font(.caption).foregroundStyle(.orange) }
+                    if let i = p.installed { GlassBadge(p.outdated ? "installed \(i), outdated" : "installed", color: p.outdated ? .orange : .green) }
+                    if p.deprecated || p.disabled { GlassBadge(p.disabled ? "disabled" : "deprecated", color: .orange) }
                 }
                 Text(p.described ? (p.desc.isEmpty ? p.title : p.desc) : "No details available.").font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }

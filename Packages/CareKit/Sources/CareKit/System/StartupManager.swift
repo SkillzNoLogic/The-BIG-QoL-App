@@ -93,7 +93,7 @@ import QoLCore
             if r.ok { self.loginItems = r.stdout.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: ", ").filter { !$0.isEmpty } } else { self.message = "Could not read login items: \(CareText.firstLine(r.stderr))" }
         }
     }
-    override var settingsView: AnyView? { AnyView(StartupView(f: self)) }
+    override var settingsView: AnyView? { AnyView(StartupView(f: self).careControls()) }
     override var commands: [QoLCommand] { [
         QoLCommand(id: "startup-manager.open", title: "Show Startup Items", icon: "power") { [weak self] in guard let self else { return }; self.window.show("Startup Manager") { StartupView(f: self) }; self.refresh() },
         QoLCommand(id: "startup-manager.launch", title: "Open My Startup Apps Now", icon: "play.rectangle.on.rectangle") { [weak self] in guard let self else { return }; self.launch(self.delayed) }] }
@@ -105,19 +105,20 @@ struct StartupView: View {
         SettingsGroup("Agents and daemons") {
             HStack {
                 Picker("Sort by", selection: $f.sort) { ForEach(["Impact", "Name", "Developer", "Kind"], id: \.self) { Text($0) } }.fixedSize(); Spacer()
-                if f.busy { ProgressView().controlSize(.small) }; Button("Refresh") { f.refresh() }.disabled(f.busy || !f.isRunning)
+                if f.busy { ProgressView().controlSize(.small) }; Button("Refresh", systemImage: "arrow.clockwise") { f.refresh() }.disabled(f.busy || !f.isRunning)
             }
             if let m = f.message { Label(m, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
             if f.items.isEmpty, !f.busy { Text("Press Refresh to list them.").foregroundStyle(.secondary) }
             if f.hiddenCount > 0 { Text("\(f.hiddenCount) hidden by the display options below.").font(.caption).foregroundStyle(.secondary) }
             ForEach(f.sorted) { i in
-                HStack {
+                HStack(spacing: 10) {
+                    IconTile(Self.symbol(i.kind), color: i.isApple ? .gray : Self.color(i.kind), size: 26)
                     VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 6) { Text(i.name).lineLimit(1); if i.isApple { Text("Apple").font(.caption2).padding(.horizontal, 5).background(.orange.opacity(0.25), in: .capsule) }; if i.pid != nil { Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(.green).accessibilityLabel("Running") } }
+                        HStack(spacing: 6) { Text(i.name).lineLimit(1); if i.isApple { GlassBadge("Apple", color: .orange) }; if i.pid != nil { Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(.green).accessibilityLabel("Running") } }
                         Text([i.kind.rawValue, i.starts, i.developer].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(i.programMissing ? Color.orange : .secondary).lineLimit(1)
                     }.help(i.label)
-                    Spacer(); VStack(alignment: .trailing) { Text(i.impact.text).font(.callout); if i.memory > 0 { Text(i.memory.fileSize).font(.caption).foregroundStyle(.secondary) } }
-                    Button { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: i.plist)]) } label: { Image(systemName: "folder") }.buttonStyle(.borderless).accessibilityLabel("Show in Finder")
+                    Spacer(); VStack(alignment: .trailing) { Text(i.impact.text).font(.callout.weight(.medium)); if i.memory > 0 { Text(i.memory.fileSize).font(.caption).foregroundStyle(.secondary) } }
+                    Button { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: i.plist)]) } label: { Image(systemName: "folder") }.buttonStyle(.borderless).foregroundStyle(.secondary).accessibilityLabel("Show in Finder").help("Show in Finder")
                     Toggle("\(i.name) starts by itself", isOn: Binding(get: { i.enabled }, set: { f.set(i, $0) })).labelsHidden().toggleStyle(.switch).disabled(!f.isRunning)
                 }
             }
@@ -125,11 +126,12 @@ struct StartupView: View {
         SettingsGroup("Login items and background items", footer: "macOS lets only its own settings page switch these.") {
             HStack { Button("Open Login Items Settings") { openSettings(Pane.loginItems) }; Button("List Login Items") { f.loadLoginItems() }; Button("List Background Items…") { f.loadBackground() } }.disabled(!f.isRunning)
             if let l = f.loginItems { Text(l.isEmpty ? "No login items." : l.joined(separator: ", ")) }
-            ForEach(f.background) { b in HStack { VStack(alignment: .leading) { Text(b.name.isEmpty ? b.identifier : b.name); Text([b.type, b.developer].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }; Spacer(); Text(b.enabled && b.allowed ? "On" : "Off").foregroundStyle(.secondary) } }
+            ForEach(f.background) { b in HStack(spacing: 10) { IconTile("gearshape.2.fill", color: .indigo, size: 22); VStack(alignment: .leading) { Text(b.name.isEmpty ? b.identifier : b.name); Text([b.type, b.developer].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }; Spacer(); GlassBadge(b.enabled && b.allowed ? "On" : "Off", color: b.enabled && b.allowed ? .green : .secondary) } }
         }
         SettingsGroup("Open in order after login", footer: "Each app waits for its own delay after the one before. Turn off the app's own “open at login” so that it does not start twice.") {
             ForEach($f.delayed) { $a in
                 HStack {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: a.path)).resizable().frame(width: 22, height: 22).accessibilityHidden(true)
                     Text(a.name).lineLimit(1); Spacer(); Stepper("wait \(Int(a.delay)) s", value: $a.delay, in: 0...300, step: 5).fixedSize(); Toggle("Hidden", isOn: $a.hidden)
                     Button { move(a, -1) } label: { Image(systemName: "arrow.up") }.accessibilityLabel("Move \(a.name) up"); Button { move(a, 1) } label: { Image(systemName: "arrow.down") }.accessibilityLabel("Move \(a.name) down")
                     Button { f.delayed.removeAll { $0.id == a.id } } label: { Image(systemName: "minus.circle") }.accessibilityLabel("Remove \(a.name)")
@@ -147,5 +149,7 @@ struct StartupView: View {
             }
         }
     }
+    static func symbol(_ k: StartupItem.Kind) -> String { switch k { case .userAgent: "person.fill"; case .globalAgent: "person.2.fill"; case .daemon: "gearshape.2.fill" } }
+    static func color(_ k: StartupItem.Kind) -> Color { switch k { case .userAgent: .blue; case .globalAgent: .teal; case .daemon: .orange } }
     private func move(_ a: DelayedApp, _ by: Int) { guard let i = f.delayed.firstIndex(where: { $0.id == a.id }), f.delayed.indices.contains(i + by) else { return }; f.delayed.swapAt(i, i + by) }
 }

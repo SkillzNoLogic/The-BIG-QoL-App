@@ -168,7 +168,7 @@ enum QuitPlan {
         message = failed.isEmpty ? nil : "Could not force quit: " + failed.joined(separator: ", ") + "."
     }
 
-    override var settingsView: AnyView? { AnyView(QuitAppsView(f: self)) }
+    override var settingsView: AnyView? { AnyView(QuitAppsView(f: self).careControls()) }
     override var commands: [QoLCommand] { [
         QoLCommand(id: "quit-apps.open", title: "Show Open Apps", icon: "xmark.app", keywords: ["quit apps"]) { [weak self] in guard let self else { return }; self.refresh(); self.window.show("Quit Apps", size: CGSize(width: 520, height: 560)) { QuitAppsView(f: self) } },
         QoLCommand(id: "quit-apps.quit-all", title: "Quit All Apps", subtitle: "Keeps Finder, this app and your keep-open list", icon: "xmark.square", keywords: ["close all"], isDestructive: true) { [weak self] in self?.quitMany(.all) },
@@ -184,13 +184,13 @@ struct QuitAppsView: View {
             HStack {
                 Text("\(f.apps.count) open").foregroundStyle(.secondary); if f.waiting > 0 { ProgressView().controlSize(.small); Text("Waiting for apps to quit…").foregroundStyle(.secondary) }
                 Spacer()
-                Button("Quit Hidden…") { f.quitMany(.hidden) }.disabled(!f.apps.contains(where: \.hidden)); Button("Quit Others…") { f.quitMany(.allButFrontmost) }; Button("Quit All…") { f.quitMany(.all) }.buttonStyle(.borderedProminent)
+                Button("Quit Hidden…") { f.quitMany(.hidden) }.disabled(!f.apps.contains(where: \.hidden)); Button("Quit Others…") { f.quitMany(.allButFrontmost) }; Button("Quit All…") { f.quitMany(.all) }.destructiveAction()
             }.disabled(!f.isRunning)
             if let m = f.message { Label(m, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             if !f.stuck.isEmpty {
-                HStack { Text("Did not quit: " + f.stuck.map(\.name).joined(separator: ", ")).fixedSize(horizontal: false, vertical: true); Spacer(); Button("Force Quit…", role: .destructive) { f.forceQuitStuck() } }
+                HStack { Text("Did not quit: " + f.stuck.map(\.name).joined(separator: ", ")).fixedSize(horizontal: false, vertical: true); Spacer(); Button("Force Quit…", role: .destructive) { f.forceQuitStuck() }.destructiveAction() }
             }
-            ScrollView { LazyVStack(spacing: 4) { ForEach(f.apps) { a in row(a) } }.padding(.trailing, 8) }.frame(height: min(360, CGFloat(max(f.apps.count, 1)) * 32))
+            ScrollView { LazyVStack(spacing: 4) { ForEach(f.apps) { a in row(a) } }.padding(.trailing, 8) }.frame(height: min(380, CGFloat(max(f.apps.count, 1)) * 36))
         }.onAppear { if f.isRunning { f.refresh() } }
         SettingsGroup("Keep open", footer: "Apps on this list are never quit by Quit All or Quit Others.") {
             ForEach(f.excluded, id: \.self) { k in
@@ -211,11 +211,11 @@ struct QuitAppsView: View {
     private func row(_ a: QuitCandidate) -> some View {
         let kept = f.keptReason(a)
         return HStack {
-            if let i = f.icon(a) { Image(nsImage: i).resizable().frame(width: 22, height: 22).accessibilityHidden(true) } else { Image(systemName: "app").frame(width: 22, height: 22).accessibilityHidden(true) }
+            if let i = f.icon(a) { Image(nsImage: i).resizable().frame(width: 26, height: 26).accessibilityHidden(true) } else { IconTile("app.fill", color: .gray, size: 26) }
             Text(a.name).lineLimit(1).help(a.path ?? a.name)
-            if a.pid == f.frontmostPID { Text("in use").font(.caption).foregroundStyle(.secondary) }
-            if a.hidden { Text("hidden").font(.caption).foregroundStyle(.secondary) }
-            if let k = kept { Text(k).font(.caption).foregroundStyle(.secondary) }
+            if a.pid == f.frontmostPID { GlassBadge("in use", color: .blue) }
+            if a.hidden { GlassBadge("hidden") }
+            if let k = kept { GlassBadge(k, color: .green) }
             Spacer()
             if a.bundleID.map({ !QuitPlan.alwaysKept.contains($0) }) ?? true, a.pid != getpid() {
                 Toggle("Keep open", isOn: Binding(get: { f.excluded.contains(a.key) }, set: { f.setExcluded(a, $0) })).toggleStyle(.checkbox).font(.caption)

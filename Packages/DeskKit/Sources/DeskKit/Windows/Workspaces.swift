@@ -168,7 +168,7 @@ final class WorkspacesFeature: Feature {
             }) { c.resume(returning: $0) }
         }
     }
-    override var settingsView: AnyView? { AnyView(WorkspacesSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(WorkspacesSettings(f: self).deskSettings()) }
 }
 
 struct WorkspacesSettings: View {

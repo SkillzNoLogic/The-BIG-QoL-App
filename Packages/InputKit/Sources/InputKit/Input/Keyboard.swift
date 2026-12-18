@@ -77,9 +77,10 @@ private struct AppHotkeysView: View {
                 }
             }
             HStack {
-                Button("Add App…") { if let u = pickApplication() { f.items.append(.init(hotkey: nil, action: .app(u.path))) } }
-                Button("Add Other") { f.items.append(.init(hotkey: nil, action: .none)) }
+                Button { if let u = pickApplication() { f.items.append(.init(hotkey: nil, action: .app(u.path))) } } label: { Label("Add App…", systemImage: "plus.app") }
+                Button { f.items.append(.init(hotkey: nil, action: .none)) } label: { Label("Add Other", systemImage: "plus") }
             }
+            .glassButtonStyle().glassGroup(spacing: 8)
         }
         SettingsGroup("Feedback") {
             ToggleRow(title: "Show what ran", isOn: $f.toast)

@@ -90,8 +90,9 @@ struct FolderRow: View {
         SettingsRow(title, detail: (path as NSString).abbreviatingWithTildeInPath) {
             HStack {
                 Button("Choose…") { if let u = pickFolder(URL(fileURLWithPath: path)) { path = u.path } }
-                Button { NSWorkspace.shared.open(URL(fileURLWithPath: path)) } label: { Image(systemName: "folder") }.accessibilityLabel("Open folder")
+                Button { NSWorkspace.shared.open(URL(fileURLWithPath: path)) } label: { Image(systemName: "folder").symbolRenderingMode(.hierarchical) }.help("Open folder").accessibilityLabel("Open folder")
             }
+            .glassButtonStyle().glassGroup(spacing: 6)
         }
     }
 }

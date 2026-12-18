@@ -172,6 +172,85 @@ extension FloatingPanel {
     }
 }
 
+// MARK: - Liquid Glass helpers (DeskKit-local, built on the QoLCore glass helpers)
+
+/// DeskKit draws glass only through the `desk…` modifiers below, which forward to the QoLCore helpers.
+@MainActor enum DeskGlass {
+    /// Tests only: draw the macOS 15 look, because offscreen renders cannot capture real Liquid Glass.
+    static var forceFallback = false
+}
+
+extension View {
+    @ViewBuilder func deskSurface<S: Shape>(_ shape: S, tint: Color? = nil, interactive: Bool = false) -> some View {
+        if DeskGlass.forceFallback {
+            background { ZStack { shape.fill(.ultraThinMaterial); if let tint { shape.fill(tint.opacity(0.18)) }; shape.stroke(.white.opacity(0.14), lineWidth: 0.6) } }
+        } else { glassSurface(shape, tint: tint, interactive: interactive) }
+    }
+    func deskCard(radius: CGFloat = GlassStyle.card, tint: Color? = nil, interactive: Bool = false) -> some View {
+        deskSurface(RoundedRectangle(cornerRadius: radius, style: .continuous), tint: tint, interactive: interactive)
+    }
+    @ViewBuilder func deskButtonStyle(prominent: Bool = false) -> some View {
+        if DeskGlass.forceFallback { if prominent { buttonStyle(.borderedProminent) } else { buttonStyle(.bordered) } }
+        else { glassButtonStyle(prominent: prominent) }
+    }
+    @ViewBuilder func deskGroup(spacing: CGFloat = 12) -> some View {
+        if DeskGlass.forceFallback { self } else { glassGroup(spacing: spacing) }
+    }
+}
+
+extension Animation {
+    /// The one motion used for DeskKit's panels and highlights: a short, well-damped spring.
+    static let desk = Animation.spring(response: 0.32, dampingFraction: 0.82)
+}
+
+/// Animates `value` changes with the DeskKit spring, or not at all with Reduce Motion on.
+private struct DeskAnimation<V: Equatable>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let value: V
+    func body(content: Content) -> some View { content.animation(reduceMotion ? nil : .desk, value: value) }
+}
+
+/// Tinted glass behind a selected or hovered item, with a hairline in the tint. Nothing when `on` is false.
+private struct SelectionGlass<S: InsettableShape>: ViewModifier {
+    let on: Bool, shape: S, tint: Color, stroke: Bool
+    func body(content: Content) -> some View {
+        if on {
+            content
+                .deskSurface(shape, tint: tint.opacity(0.55))
+                .overlay { if stroke { shape.strokeBorder(tint, lineWidth: 1.5) } }
+        } else { content }
+    }
+}
+
+extension View {
+    func deskAnimation<V: Equatable>(_ value: V) -> some View { modifier(DeskAnimation(value: value)) }
+    /// Tinted glass behind a selected item (continuous rounded rectangle by default).
+    func selectionGlass(_ on: Bool, tint: Color, radius: CGFloat = GlassStyle.control, stroke: Bool = true) -> some View {
+        modifier(SelectionGlass(on: on, shape: RoundedRectangle(cornerRadius: radius, style: .continuous), tint: tint, stroke: stroke))
+    }
+    /// Root style of every DeskKit settings page: glass buttons and hierarchical symbols, unless a control says otherwise.
+    func deskSettings() -> some View { deskButtonStyle().symbolRenderingMode(.hierarchical) }
+}
+
+/// Small round glass button with an SF Symbol, for list rows (move, remove, edit) and floating controls.
+struct GlassIconButton: View {
+    let symbol: String, label: String
+    var tint: Color? = nil
+    var size: ControlSize = .small
+    let action: () -> Void
+    init(_ symbol: String, _ label: String, tint: Color? = nil, size: ControlSize = .small, action: @escaping () -> Void) {
+        self.symbol = symbol; self.label = label; self.tint = tint; self.size = size; self.action = action
+    }
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol).symbolRenderingMode(.hierarchical).foregroundStyle(tint ?? Color.primary)
+                .fontWeight(.semibold).frame(width: 14, height: 14)
+        }
+        .deskButtonStyle().buttonBorderShape(.circle).controlSize(size)
+        .accessibilityLabel(label).help(label)
+    }
+}
+
 struct AppIcon: View {
     let bundleID: String
     var size: CGFloat = 18
@@ -209,8 +288,7 @@ struct AppListEditor: View {
             ForEach(apps.filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }, id: \.self) { id in
                 HStack {
                     AppIcon(bundleID: id); Text(AppNames.name(id)); Spacer()
-                    Button { apps.removeAll { $0 == id } } label: { Image(systemName: "minus.circle") }
-                        .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Remove \(AppNames.name(id))")
+                    GlassIconButton("minus", "Remove \(AppNames.name(id))", tint: .red) { apps.removeAll { $0 == id } }
                 }
             }
             AddAppButton { if !apps.contains($0) { apps.append($0) } }
@@ -222,7 +300,8 @@ struct AddAppButton: View {
     var title = "Add App…"
     let add: (String) -> Void
     var body: some View {
-        Button(title) { if let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier { add(id) } }
+        Button { if let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier { add(id) } } label: { Label(title, systemImage: "plus").labelStyle(.titleAndIcon) }
+            .deskButtonStyle()
     }
 }
 

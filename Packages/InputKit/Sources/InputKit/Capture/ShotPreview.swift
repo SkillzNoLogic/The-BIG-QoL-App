@@ -49,23 +49,29 @@ struct PreviewCard: View {
     var body: some View {
         VStack(spacing: 8) {
             Image(decorative: item.shot.image, scale: item.shot.scale).resizable().scaledToFit()
-                .frame(maxWidth: .infinity, maxHeight: .infinity).clipShape(.rect(cornerRadius: 6))
+                .clipShape(.rect(cornerRadius: GlassStyle.control - 2, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: GlassStyle.control - 2, style: .continuous).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onDrag { item.file().flatMap { NSItemProvider(contentsOf: $0) } ?? NSItemProvider() }
                 .accessibilityLabel("Screenshot. Drag it into an app.")
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
                 button("Copy", "doc.on.doc", copy)
                 button(item.saved == nil ? "Save" : "Saved", item.saved == nil ? "square.and.arrow.down" : "checkmark", save).disabled(item.saved != nil)
-                button("Mark up", "pencil.tip.crop.circle", annotate)
+                button("Mark up", "pencil.tip.crop.circle", annotate, prominent: true)
                 button("Pin to screen", "pin", pin)
-                Spacer()
+                Spacer(minLength: 0)
                 button("Close", "xmark", close)
             }
+            .glassGroup(spacing: 6)
+            .springAnimation(value: item.saved != nil)
         }
-        .padding(10).background(.regularMaterial, in: .rect(cornerRadius: 14)).overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.separator))
+        .padding(10).glassCard(radius: GlassStyle.card)
         .onHover(perform: hover)
     }
-    private func button(_ t: String, _ i: String, _ f: @escaping () -> Void) -> some View {
-        Button(action: f) { Image(systemName: i).frame(width: 18, height: 16) }.help(t).accessibilityLabel(t)
+    private func button(_ t: String, _ i: String, _ f: @escaping () -> Void, prominent: Bool = false) -> some View {
+        Button(action: f) { Image(systemName: i).font(.system(size: 12, weight: .medium)).frame(width: 16, height: 16).contentTransition(.symbolEffect(.replace)) }
+            .glassButtonStyle(prominent: prominent).buttonBorderShape(.circle).help(t).accessibilityLabel(t)
     }
 }
 
@@ -78,7 +84,10 @@ struct PreviewCard: View {
         let size = Geo.fit(full, in: CGSize(width: 700, height: 600))
         panel = FloatingPanel(size: size, level: .floating, keyable: true) { EmptyView() }
         let v = PinView(frame: CGRect(origin: .zero, size: size)); v.ratio = full.height / max(full.width, 1)
-        v.wantsLayer = true; v.layer?.contents = s.image; v.layer?.contentsGravity = .resizeAspect; v.layer?.borderWidth = 1; v.layer?.borderColor = NSColor.separatorColor.cgColor
+        v.wantsLayer = true; v.layer?.contents = s.image; v.layer?.contentsGravity = .resizeAspect
+        // Continuous corners and a hairline rim, like a window; the picture itself is left alone.
+        v.layer?.cornerRadius = 10; v.layer?.cornerCurve = .continuous; v.layer?.masksToBounds = true
+        v.layer?.borderWidth = 0.5; v.layer?.borderColor = NSColor.white.withAlphaComponent(0.28).cgColor
         v.setAccessibilityLabel("Pinned screenshot")
         panel.contentView = v; panel.hasShadow = true
         v.close = { [weak self] in self?.close() }; panel.onCancel = { [weak self] in self?.close() }

@@ -118,7 +118,9 @@ private struct AutoClickerView: View {
             SliderRow("Clicks per second", value: $f.rate, in: 1...ClickRun.maxRate) { "\(Int($0))" }
             SettingsRow("Button") { Picker("Button", selection: $f.button) { Text("Left").tag(0); Text("Right").tag(1); Text("Middle").tag(2) }.pickerStyle(.segmented).frame(width: 190) }
             SettingsRow("Each time") { Picker("Each time", selection: $f.clicksPerAction) { Text("Click").tag(1); Text("Double-click").tag(2); Text("Triple-click").tag(3) }.frame(width: 140) }
-            Button(f.isClicking || f.countdown > 0 ? "Stop" : "Start") { f.toggle() }.disabled(!f.isRunning)
+            let busy = f.isClicking || f.countdown > 0
+            Button { f.toggle() } label: { Label(busy ? "Stop" : "Start", systemImage: busy ? "stop.fill" : "cursorarrow.click.2") }
+                .glassButtonStyle(prominent: true).tint(busy ? .red : nil).disabled(!f.isRunning)
         }
         SettingsGroup("Stopping") {
             SliderRow("Stop after", value: $f.seconds, in: 5...ClickRun.maxSeconds) { "\(Int($0)) s" }

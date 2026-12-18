@@ -39,9 +39,12 @@ import QoLCore
 
 /// Renders the pages to PNG. Run with QOL_SNAP=<folder>.
 @MainActor final class SnapshotTests: XCTestCase {
-    func render(_ v: some View, _ name: String, _ size: CGSize, _ dir: String) throws {
+    /// `backdrop` puts a wallpaper-like colour field behind floating glass so it has something to refract.
+    func render(_ v: some View, _ name: String, _ size: CGSize, _ dir: String, backdrop: Bool = false) throws {
         for dark in [false, true] {
-            let h = NSHostingView(rootView: v.frame(width: size.width, height: size.height, alignment: .top).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, dark ? .dark : .light))
+            let h = NSHostingView(rootView: v.frame(width: size.width, height: size.height, alignment: .top)
+                .background { if backdrop { Self.wallpaper } else { Color(nsColor: .windowBackgroundColor) } }
+                .environment(\.colorScheme, dark ? .dark : .light))
             h.appearance = NSAppearance(named: dark ? .darkAqua : .aqua); h.frame = CGRect(origin: .zero, size: size)
             let w = NSWindow(contentRect: h.frame, styleMask: .borderless, backing: .buffered, defer: true); w.isReleasedWhenClosed = false; w.appearance = h.appearance; w.contentView = h
             h.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date() + 0.15); h.layoutSubtreeIfNeeded()
@@ -49,8 +52,14 @@ import QoLCore
             try XCTUnwrap(r.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
         }
     }
+    static var wallpaper: some View {
+        LinearGradient(colors: [.indigo, .blue, .teal, .orange], startPoint: .topLeading, endPoint: .bottomTrailing)
+            .overlay(LinearGradient(colors: [.clear, .black.opacity(0.25)], startPoint: .top, endPoint: .bottom))
+    }
     func testRender() throws {
         guard let dir = ProcessInfo.processInfo.environment["QOL_SNAP"] else { throw XCTSkip("QOL_SNAP not set") }
+        // Real Liquid Glass is composited by the window server and never reaches an offscreen render: draw the macOS 15 look.
+        DeskGlass.forceFallback = true; defer { DeskGlass.forceFallback = false }
         for f in DeskKit.features() {
             if let v = f.settingsView { try render(v.padding(20), f.id, CGSize(width: 620, height: 640), dir) }
         }
@@ -75,13 +84,22 @@ import QoLCore
             return WindowItem(id: UInt32(n), pid: 1, app: "Safari", bundleID: "com.apple.Safari", title: title, minimized: n == 3, otherSpace: n == 4)
         }
         let s = WindowSwitcherFeature(); s.model = SwitcherModel(items: items, frontID: 1)
-        try render(SwitcherView(f: s, thumbs: s.thumbs), "x-switcher", CGSize(width: 860, height: 440), dir)
+        try render(SwitcherView(f: s, thumbs: s.thumbs).padding(20), "x-switcher", CGSize(width: 900, height: 480), dir, backdrop: true)
         try render(FoldView(s: { let x = FoldState(); x.progress = 0.5; return x }(), image: nil), "x-fold", CGSize(width: 600, height: 400), dir)
-        try render(DockWidgetBar(f: DockWidgetsFeature()), "x-widgets", CGSize(width: 240, height: 34), dir)
-        try render(SnapPreview(), "x-snap", CGSize(width: 300, height: 200), dir)
+        try render(DockWidgetBar(f: DockWidgetsFeature()).frame(width: 240, height: 34).padding(16), "x-widgets", CGSize(width: 272, height: 66), dir, backdrop: true)
+        try render(SnapPreview().padding(20), "x-snap", CGSize(width: 340, height: 240), dir, backdrop: true)
         let radial = RadialMenuFeature(), slices = RadialConfig.starter.defaultProfile.slices
-        try render(RadialWheel(slices: slices, selected: 2, title: "Default", depth: 1, radius: radial.radius, icons: radial.icons).padding(14), "x-radial", CGSize(width: 264, height: 264), dir)
-        try render(RadialWheel(slices: Array(slices.prefix(3)), selected: nil, title: "Apps", depth: 2, radius: radial.radius, icons: radial.icons).padding(14), "x-radial-sub", CGSize(width: 264, height: 264), dir)
-        try render(RadialWheel(slices: (1...12).map { RadialSlice("Item \($0)", .url("x.com")) }, selected: 11, title: "Twelve", depth: 1, radius: radial.radius, icons: radial.icons).padding(14), "x-radial-12", CGSize(width: 264, height: 264), dir)
+        try render(RadialWheel(slices: slices, selected: 2, title: "Default", depth: 1, radius: radial.radius, icons: radial.icons).padding(14), "x-radial", CGSize(width: 264, height: 264), dir, backdrop: true)
+        try render(RadialWheel(slices: Array(slices.prefix(3)), selected: nil, title: "Apps", depth: 2, radius: radial.radius, icons: radial.icons).padding(14), "x-radial-sub", CGSize(width: 264, height: 264), dir, backdrop: true)
+        try render(RadialWheel(slices: (1...12).map { RadialSlice("Item \($0)", .url("x.com")) }, selected: 11, title: "Twelve", depth: 1, radius: radial.radius, icons: radial.icons).padding(14), "x-radial-12", CGSize(width: 264, height: 264), dir, backdrop: true)
+        let q = QuickBarFeature(); q.items = ["/System/Applications/Calendar.app", "/System/Applications/Notes.app", "/System/Applications/Utilities/Terminal.app", "/Applications"]
+        try render(QuickBarView(f: q, vertical: false).frame(width: 236, height: 64).padding(16), "x-quickbar", CGSize(width: 268, height: 96), dir, backdrop: true)
+        q.items = []
+        try render(QuickBarView(f: q, vertical: false).frame(width: 240, height: 56).padding(16), "x-quickbar-empty", CGSize(width: 272, height: 88), dir, backdrop: true)
+        let dp = DockPreviewsFeature(); dp.items = Array(items.prefix(3)); dp.appName = "Safari"
+        try render(DockPreviewView(f: dp, thumbs: dp.thumbs, columns: 3).frame(width: CGFloat(3) * (dp.size + 12) + 20, height: dp.size * 0.62 + 64).padding(16), "x-dockpreview", CGSize(width: 680, height: 200), dir, backdrop: true)
+        try render(QuitGuardHUD(text: "Hold ⌘Q to quit Safari", duration: 1).frame(width: 380, height: 56).padding(16), "x-quitguard", CGSize(width: 412, height: 88), dir, backdrop: true)
+        try render(DisconnectTrial(f: DisplayDisconnectFeature()).frame(width: 340, height: 150).padding(16), "x-disconnect", CGSize(width: 372, height: 182), dir, backdrop: true)
+        try render(TrialView(f: DisplayModesFeature(), what: "2560 × 1440 at 60 Hz").frame(width: 340, height: 170).padding(16), "x-modes-trial", CGSize(width: 372, height: 202), dir, backdrop: true)
     }
 }

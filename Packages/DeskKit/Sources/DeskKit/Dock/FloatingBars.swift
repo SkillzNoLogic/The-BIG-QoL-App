@@ -157,7 +157,7 @@ final class DockWidgetsFeature: Feature {
             updateVisibility()
         }
     }
-    override var settingsView: AnyView? { AnyView(DockWidgetSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(DockWidgetSettings(f: self).deskSettings()) }
 }
 
 struct DockWidgetBar: View {
@@ -166,20 +166,21 @@ struct DockWidgetBar: View {
         HStack(spacing: 12) {
             ForEach(DockWidgetsFeature.arranged(f.order), id: \.self) { widget($0) }
         }
-        .font(.system(size: f.fontSize)).monospacedDigit().lineLimit(1).fixedSize()
+        .font(.system(size: f.fontSize, weight: .medium)).monospacedDigit().lineLimit(1).fixedSize()
+        .symbolRenderingMode(.hierarchical)
         .padding(.horizontal, 8).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.regularMaterial, in: .rect(cornerRadius: 10)).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
+        .deskCard(radius: GlassStyle.control)
     }
     @ViewBuilder private func widget(_ name: String) -> some View {
         switch name {
         case "clock" where f.clock:
             TimelineView(.periodic(from: .now, by: f.seconds ? 1 : 10)) { c in
-                Text(f.clockStyle.string(c.date, seconds: f.seconds, date: f.showDate)).fontWeight(.medium)
+                Text(f.clockStyle.string(c.date, seconds: f.seconds, date: f.showDate)).fontWeight(.semibold)
             }
         case "battery" where f.battery:
             if let l = f.power.level {
                 Label("\(l)%", systemImage: f.power.onBattery ? (l > 60 ? "battery.75percent" : l > 25 ? "battery.50percent" : "battery.25percent") : "battery.100percent.bolt")
-                    .foregroundStyle(f.batteryWarn > 0 && f.power.onBattery && Double(l) <= f.batteryWarn ? Color.red : Color.primary)
+                    .foregroundStyle(f.batteryWarn > 0 && f.power.onBattery && Double(l) <= f.batteryWarn ? Color.red : f.power.onBattery ? Color.primary : Color.green)
             }
         case "cpu" where f.cpu:
             Label(f.load.map { "\(Int($0.rounded()))%" } ?? "–", systemImage: "cpu").accessibilityLabel("Processor load")
@@ -198,8 +199,8 @@ struct DockWidgetSettings: View {
                 let o = DockWidgetsFeature.arranged(f.order)
                 ForEach(Array(o.enumerated()), id: \.element) { i, n in
                     HStack {
-                        Button { f.move(n, by: -1) } label: { Image(systemName: "arrow.up") }.buttonStyle(.plain).disabled(i == 0).accessibilityLabel("Move \(title(n)) up")
-                        Button { f.move(n, by: 1) } label: { Image(systemName: "arrow.down") }.buttonStyle(.plain).disabled(i == o.count - 1).accessibilityLabel("Move \(title(n)) down")
+                        GlassIconButton("arrow.up", "Move \(title(n)) up", size: .mini) { f.move(n, by: -1) }.disabled(i == 0)
+                        GlassIconButton("arrow.down", "Move \(title(n)) down", size: .mini) { f.move(n, by: 1) }.disabled(i == o.count - 1)
                         switch n {
                         case "clock": ToggleRow("Clock", isOn: $f.clock)
                         case "battery": ToggleRow("Battery", isOn: $f.battery)
@@ -301,7 +302,7 @@ final class QuickBarFeature: Feature {
     override var commands: [QoLCommand] {
         [QoLCommand(id: "quick-bar.toggle", title: "Show Quick Bar", subtitle: "Dock", icon: "dock.rectangle") { [weak self] in self?.toggle() }]
     }
-    override var settingsView: AnyView? { AnyView(QuickBarSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(QuickBarSettings(f: self).deskSettings()) }
 }
 
 struct QuickBarView: View {
@@ -311,20 +312,23 @@ struct QuickBarView: View {
     var body: some View {
         let layout = vertical ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
         layout {
-            if f.items.isEmpty { Text("Add apps in the settings").foregroundStyle(.secondary) }
+            if f.items.isEmpty { Label("Add apps in the settings", systemImage: "plus.app").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary) }
             ForEach(f.items, id: \.self) { path in
                 let name = FileManager.default.displayName(atPath: path)
                 Button { f.open(path) } label: {
                     VStack(spacing: 2) {
-                        Image(nsImage: NSWorkspace.shared.icon(forFile: path)).resizable().frame(width: f.iconSize, height: f.iconSize).scaleEffect(hovered == path ? f.magnify : 1)
-                        if f.showLabels { Text(name).font(.caption2).lineLimit(1).truncationMode(.middle).frame(width: max(f.iconSize, 64)) }
+                        Image(nsImage: NSWorkspace.shared.icon(forFile: path)).resizable().frame(width: f.iconSize, height: f.iconSize)
+                            .shadow(color: .black.opacity(hovered == path ? 0.25 : 0.12), radius: hovered == path ? 6 : 2, y: hovered == path ? 3 : 1)
+                            .scaleEffect(hovered == path ? f.magnify : 1, anchor: vertical ? .center : .bottom)
+                        if f.showLabels { Text(name).font(.caption2.weight(.medium)).lineLimit(1).truncationMode(.middle).frame(width: max(f.iconSize, 64)) }
                     }
+                    .contentShape(.rect)
                 }.buttonStyle(.plain).onHover { hovered = $0 ? path : nil }.help(name).accessibilityLabel(name)
             }
         }
-        .animation(.easeOut(duration: 0.12), value: hovered)
+        .deskAnimation(hovered)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.regularMaterial, in: .rect(cornerRadius: f.cornerRadius)).overlay(RoundedRectangle(cornerRadius: f.cornerRadius).strokeBorder(.separator))
+        .deskCard(radius: f.cornerRadius)
     }
 }
 
@@ -338,11 +342,11 @@ struct QuickBarSettings: View {
                     HStack {
                         Image(nsImage: NSWorkspace.shared.icon(forFile: p)).resizable().frame(width: 18, height: 18).accessibilityHidden(true)
                         Text(FileManager.default.displayName(atPath: p)).lineLimit(1); Spacer()
-                        if let i = f.items.firstIndex(of: p), i > 0 { Button { f.items.swapAt(i, i - 1); f.refresh() } label: { Image(systemName: "arrow.up") }.buttonStyle(.plain).accessibilityLabel("Move up") }
-                        Button { f.items.removeAll { $0 == p }; f.refresh() } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Remove")
+                        if let i = f.items.firstIndex(of: p), i > 0 { GlassIconButton("arrow.up", "Move up", size: .mini) { f.items.swapAt(i, i - 1); f.refresh() } }
+                        GlassIconButton("minus", "Remove", tint: .red, size: .mini) { f.items.removeAll { $0 == p }; f.refresh() }
                     }
                 }
-                Button("Add…") { f.add() }
+                Button { f.add() } label: { Label("Add…", systemImage: "plus").labelStyle(.titleAndIcon) }
             }
             SettingsGroup("Position") {
                 SettingsRow("Appears") { Picker("Appears", selection: $f.edge) { ForEach(QuickBarFeature.Edge.allCases, id: \.self) { Text($0.title).tag($0) } }.fixedSize() }

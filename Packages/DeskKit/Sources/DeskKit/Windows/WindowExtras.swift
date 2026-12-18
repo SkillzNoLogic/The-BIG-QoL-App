@@ -46,7 +46,7 @@ final class TileAllFeature: Feature {
             return windows.count
         }) { n in if n == 0 { Notify.toast(toasts, "No windows to arrange", icon: "square.grid.2x2") } }
     }
-    override var settingsView: AnyView? { AnyView(TileAllSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(TileAllSettings(f: self).deskSettings()) }
 }
 
 struct TileAllSettings: View {
@@ -143,7 +143,7 @@ final class WindowTidyFeature: Feature {
         if let send = Private.symbol("CoreDockSendNotification", as: Send.self) { send("com.apple.showdesktop.awake" as CFString, 0) }
         else { Task { _ = await Shell.run("/System/Applications/Mission Control.app/Contents/MacOS/Mission Control", ["1"]) } }
     }
-    override var settingsView: AnyView? { AnyView(WindowTidySettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(WindowTidySettings(f: self).deskSettings()) }
 }
 
 /// Which windows the minimize commands reach.
@@ -300,7 +300,7 @@ final class BorderlessFeature: Feature {
         background({ AX.window(a.pid, id: a.id)?.setFrame(a.original) })
         objectWillChange.send()
     }
-    override var settingsView: AnyView? { AnyView(BorderlessSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(BorderlessSettings(f: self).deskSettings()) }
 }
 
 struct BorderlessSettings: View {

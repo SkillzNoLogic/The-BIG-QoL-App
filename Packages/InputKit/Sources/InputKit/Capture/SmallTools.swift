@@ -184,7 +184,8 @@ struct ColorTile: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(22), spacing: 6), count: 5), alignment: .leading, spacing: 6) {
-                Button { f.pick() } label: { Image(systemName: "eyedropper").frame(width: 22, height: 22).background(.quaternary, in: .rect(cornerRadius: 6)) }.buttonStyle(.plain).accessibilityLabel("Pick colour")
+                Button { f.pick() } label: { Image(systemName: "eyedropper").font(.system(size: 11, weight: .semibold)).frame(width: 22, height: 22).contentShape(.circle) }
+                    .buttonStyle(.plain).glassSurface(Circle(), interactive: true).help("Pick Colour").accessibilityLabel("Pick colour")
                 ForEach(f.history.prefix(14), id: \.self) { ColorSwatch(color: $0, size: 22, f: f) }
             }
             if f.history.isEmpty { Text("Picked colours appear here.").font(.caption).foregroundStyle(.secondary) }
@@ -195,7 +196,11 @@ private struct ColorSwatch: View {
     let color: CodableColor, size: CGFloat
     let f: ColorPickerTool
     var body: some View {
-        Button { f.copy(color) } label: { RoundedRectangle(cornerRadius: 6).fill(color.color).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(0.2))).frame(width: size, height: size) }
+        let shape = RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
+        Button { f.copy(color) } label: {
+            shape.fill(color.color).overlay(shape.strokeBorder(.primary.opacity(0.18), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.15), radius: 1.5, y: 0.5).frame(width: size, height: size)
+        }
             .buttonStyle(.plain).help(f.text(color)).accessibilityLabel("Copy \(f.text(color))")
     }
 }
@@ -208,7 +213,7 @@ private struct ColorPickerView: View {
                 ToggleRow(title: "Capital letters", detail: f.text(CodableColor(r: 1, g: 0.75, b: 0)), isOn: $f.uppercase)
                 ToggleRow(title: "Start with #", isOn: $f.hash)
             }
-            Button("Pick Colour") { f.pick() }.disabled(!f.isRunning)
+            Button { f.pick() } label: { Label("Pick Colour", systemImage: "eyedropper") }.glassButtonStyle(prominent: true).disabled(!f.isRunning)
         }
         SettingsGroup("Feedback") {
             ToggleRow(title: "Show the copied code", isOn: $f.toast)
@@ -223,7 +228,7 @@ private struct ColorPickerView: View {
                     Menu("Copy") { ForEach(ColorFormat.allCases, id: \.self) { k in Button("\(k.title): \(f.text(c, as: k))") { Clip.copy(f.text(c, as: k)) } } }.frame(width: 80)
                 }
             }
-            if !f.history.isEmpty { Button("Clear History") { f.history = [] } }
+            if !f.history.isEmpty { Button(role: .destructive) { f.history = [] } label: { Label("Clear History", systemImage: "trash") }.glassButtonStyle() }
         }
     }
 }
@@ -301,6 +306,9 @@ private final class RulerView: NSView {
     var scale: CGFloat = 1, close: (() -> Void)?, measured: ((String) -> Void)?
     var color = NSColor.systemRed, units = Measurement.Units.both, dim = 0.06
     private var m: Measurement?
+    private let pill = PillHost()
+    override init(frame: NSRect) { super.init(frame: frame); addSubview(pill) }
+    required init?(coder: NSCoder) { nil }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
@@ -309,22 +317,27 @@ private final class RulerView: NSView {
     override func mouseUp(with e: NSEvent) { if let m, m.start != m.end { measured?(m.text(scale: scale, units: units)) } }
     override func rightMouseDown(with e: NSEvent) { close?() }
     override func keyDown(with e: NSEvent) { if e.keyCode == 53 { close?() } }
+    /// The hint, or the measurement beside the end of the line, on glass.
+    override func viewWillDraw() {
+        super.viewWillDraw()
+        if let m { pill.show(m.text(scale: scale, units: units), at: CGPoint(x: m.end.x, y: m.end.y + (m.end.y >= m.start.y ? 22 : -22)), in: bounds) }
+        else { pill.show("Drag to measure  ·  Shift: straight  ·  Esc: close", icon: "ruler", at: CGPoint(x: bounds.midX, y: bounds.minY + 80), in: bounds) }
+    }
     override func draw(_ r: NSRect) {
         NSColor.black.withAlphaComponent(min(max(dim, 0.01), 0.6)).setFill(); bounds.fill()
-        guard let m else { drawPill("Drag to measure  ·  Shift: straight  ·  Esc: close", at: CGPoint(x: bounds.midX, y: bounds.minY + 80), in: bounds); return }
+        guard let m else { return }
         let box = Geo.rect(m.start, m.end)
         color.withAlphaComponent(0.12).setFill(); box.fill()
-        let p = NSBezierPath(); p.move(to: m.start); p.line(to: m.end); p.lineWidth = 1.5; color.setStroke(); p.stroke()
+        let p = NSBezierPath(); p.move(to: m.start); p.line(to: m.end); p.lineWidth = 1.5; p.lineCapStyle = .round; color.setStroke(); p.stroke()
         for q in [m.start, m.end] {
             let c = NSBezierPath(); c.move(to: CGPoint(x: q.x - 8, y: q.y)); c.line(to: CGPoint(x: q.x + 8, y: q.y)); c.move(to: CGPoint(x: q.x, y: q.y - 8)); c.line(to: CGPoint(x: q.x, y: q.y + 8)); c.lineWidth = 1; c.stroke()
         }
-        drawPill(m.text(scale: scale, units: units), at: CGPoint(x: m.end.x, y: m.end.y + (m.end.y >= m.start.y ? 22 : -22)), in: bounds)
     }
 }
 private struct PixelRulerView: View {
     @ObservedObject var f: PixelRuler
     var body: some View {
-        SettingsGroup(footer: "Hold Shift for a straight line. Esc or a right click closes the ruler.") { Button("Measure") { f.open() }.disabled(!f.isRunning) }
+        SettingsGroup(footer: "Hold Shift for a straight line. Esc or a right click closes the ruler.") { Button { f.open() } label: { Label("Measure", systemImage: "ruler") }.glassButtonStyle(prominent: true).disabled(!f.isRunning) }
         SettingsGroup("Appearance") {
             OptionalColorRow(title: "Colour", color: $f.color, fallback: .systemRed)
             SliderRow("Tint the screen", value: $f.dim, in: 0.01...0.4) { "\(Int(($0 * 100).rounded()))%" }

@@ -365,18 +365,25 @@ final class StayAwakeFeature: Feature {
     override var notchWidgets: [NotchWidget] {
         [NotchWidget(id: "stay-awake.toggle", title: "Stay Awake", icon: "cup.and.saucer", size: .small) { [unowned self] in AwakeWidget(f: self) }]
     }
-    override var settingsView: AnyView? { AnyView(StayAwakeSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(StayAwakeSettings(f: self).deskSettings()) }
 }
 
 struct AwakeWidget: View {
     @ObservedObject var f: StayAwakeFeature
     var body: some View {
-        Button { f.session == nil ? f.beginDefault() : f.end(nil, byUser: true) } label: {
+        let on = f.session != nil
+        Button { on ? f.end(nil, byUser: true) : f.beginDefault() } label: {
             VStack(spacing: 6) {
-                Image(systemName: f.session == nil ? "cup.and.saucer" : "cup.and.saucer.fill").font(.title)
-                Text(f.session.map { f.paused ?? $0.title } ?? "Stay awake").font(.caption).multilineTextAlignment(.center).lineLimit(2)
-            }.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(.rect)
-        }.buttonStyle(.plain).padding(8).accessibilityLabel(f.session == nil ? "Stay awake" : "Stop staying awake")
+                Image(systemName: on ? "cup.and.saucer.fill" : "cup.and.saucer").font(.title).symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(on ? Color.orange : Color.primary)
+                    .contentTransition(.symbolEffect(.replace))
+                Text(f.session.map { f.paused ?? $0.title } ?? "Stay awake").font(.caption.weight(.medium)).multilineTextAlignment(.center).lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .deskCard(radius: GlassStyle.card, tint: on ? .orange : nil, interactive: true)
+            .contentShape(.rect)
+        }.buttonStyle(.plain).padding(8).accessibilityLabel(on ? "Stop staying awake" : "Stay awake")
+        .deskAnimation(on)
     }
 }
 

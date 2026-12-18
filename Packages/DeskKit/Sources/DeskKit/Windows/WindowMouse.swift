@@ -141,7 +141,7 @@ final class WindowGrabFeature: Feature {
         }) { [weak self] in s.busy = false; self?.pump(s) }
     }
 
-    override var settingsView: AnyView? { AnyView(WindowGrabSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(WindowGrabSettings(f: self).deskSettings()) }
 }
 
 struct WindowGrabSettings: View {
@@ -229,7 +229,7 @@ final class FocusFollowsMouseFeature: Feature {
         if Focus.frontPID == w.pid, list.first(where: { $0.pid == w.pid && $0.layer == 0 })?.id == w.id { return }
         Focus.window(pid: w.pid, id: w.id)
     }
-    override var settingsView: AnyView? { AnyView(FocusFollowsSettings(f: self)) }
+    override var settingsView: AnyView? { AnyView(FocusFollowsSettings(f: self).deskSettings()) }
 }
 
 struct FocusFollowsSettings: View {
