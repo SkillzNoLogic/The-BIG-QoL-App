@@ -110,7 +110,7 @@ struct NowPlayingTile: View {
             HStack(spacing: 14) {
                 Button(action: f.openPlayer) { ArtworkView(image: f.artwork, size: 92) }.buttonStyle(PressStyle()).accessibilityLabel("Open player")
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(f.media.title).notchTitle().lineLimit(1)
+                    HStack(alignment: .top, spacing: 4) { Text(f.media.title).notchTitle().lineLimit(1); Spacer(minLength: 0); PopOutButton(size: 18) }
                     Text(f.media.artist).notchCaption().lineLimit(1)
                     Spacer(minLength: 0)
                     TransportButtons(f: f, size: 26).frame(maxWidth: .infinity)
@@ -137,6 +137,7 @@ struct NowPlayingPage: View {
                             Text([f.media.artist, f.media.album].filter { !$0.isEmpty }.joined(separator: " · ")).font(.system(size: 12.5)).foregroundStyle(Ink.secondary).lineLimit(1)
                         }
                         Spacer()
+                        PopOutButton()
                         VisualiserBars(playing: f.media.playing && f.visualiser, color: f.accent, count: 4).frame(width: 22, height: 18)
                     }
                     Spacer(minLength: 8)

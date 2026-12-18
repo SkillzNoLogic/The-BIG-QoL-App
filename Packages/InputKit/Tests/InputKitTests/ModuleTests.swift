@@ -5,7 +5,7 @@ import XCTest
 @MainActor final class ModuleTests: XCTestCase {
     func testFeatureMetadata() {
         let f = InputKit.features()
-        XCTAssertEqual(f.count, 28)
+        XCTAssertEqual(f.count, 32)
         XCTAssertEqual(Set(f.map(\.id)).count, f.count, "feature ids must be unique")
         let c = f.flatMap(\.commands)
         XCTAssertEqual(Set(c.map(\.id)).count, c.count, "command ids must be unique")

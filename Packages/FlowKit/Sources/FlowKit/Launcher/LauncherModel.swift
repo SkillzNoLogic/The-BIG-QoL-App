@@ -151,6 +151,9 @@ import QoLCore
         if let v = Calculator.evaluate(q) { return [LauncherSources.answer("calc", Calculator.format(v), q, icon: "equal.circle", copy: Calculator.raw(v))] }
         if let c = UnitConverter.convert(q) { return [LauncherSources.answer("unit", "\(Calculator.format(c.value)) \(c.unit.symbol)", c.from, icon: "ruler", copy: Calculator.raw(c.value))] }
         if let d = DateCalculator.evaluate(q) { return [LauncherSources.answer("date", d.text, d.detail, icon: "calendar", copy: d.text)] }
+        if let f = FeatureRegistry.shared.feature(CleanURLFeature.self), f.isRunning, let c = f.launcherAnswer(q) {
+            return [LauncherSources.answer("clean-url", c.clean, "Clean link · \(c.removed) characters of tracking removed", icon: "link.badge.plus", copy: c.clean)]
+        }
         for p in ["define ", "def ", "meaning of "] where q.lowercased().hasPrefix(p) { if let d = LauncherSources.define(String(q.dropFirst(p.count))) { return [d] } }
         return []
     }

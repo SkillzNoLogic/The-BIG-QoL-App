@@ -22,7 +22,7 @@ enum AppMatch {
 }
 
 /// One list of apps that every mouse enhancement of this module leaves alone: smooth scrolling, linear and sideways
-/// scrolling, the scroll reverser, mouse buttons, mouse gestures and middle click.
+/// scrolling, the scroll reverser, mouse buttons, mouse gestures, middle click and the click filter.
 /// Stored on its own because it belongs to no single feature; costs nothing while the list is empty.
 @MainActor final class LeaveAlone: ObservableObject {
     static let shared = LeaveAlone()
@@ -59,7 +59,7 @@ enum AppMatch {
 struct LeaveAloneSection: View {
     @ObservedObject var list: LeaveAlone = .shared
     var body: some View {
-        SettingsGroup("Apps to leave alone", footer: "Shared by Smooth Scrolling, Scroll Reverser (with linear and sideways scrolling), Mouse Buttons, Mouse Gestures and Middle Click.") {
+        SettingsGroup("Apps to leave alone", footer: "Shared by Smooth Scrolling, Scroll Reverser (with linear and sideways scrolling), Mouse Buttons, Mouse Gestures, Middle Click and Click Filter.") {
             AppListEditor(title: "Off in these apps", bundleIDs: $list.apps)
             if !list.apps.isEmpty {
                 SettingsRow("Decided by") {

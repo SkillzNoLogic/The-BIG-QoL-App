@@ -1,34 +1,74 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.skillznologic.bigqol</string>
-<key>CFBundleName</key><string>The BIG QoL App</string>
-<key>CFBundleDisplayName</key><string>The BIG QoL App</string>
-<key>CFBundleExecutable</key><string>BigQoL</string>
-<key>CFBundleIconFile</key><string>AppIcon</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.0.0</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>LSMinimumSystemVersion</key><string>15.0</string>
-<key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
-<key>LSUIElement</key><true/>
-<key>NSHighResolutionCapable</key><true/>
-<key>NSSupportsAutomaticTermination</key><false/>
-<key>NSSupportsSuddenTermination</key><false/>
-<key>CFBundleURLTypes</key><array><dict>
-<key>CFBundleURLName</key><string>com.skillznologic.bigqol</string>
-<key>CFBundleURLSchemes</key><array><string>qol</string></array></dict></array>
-<key>NSAppleEventsUsageDescription</key><string>Used to control music apps, Finder and Notes when you use those features.</string>
-<key>NSMicrophoneUsageDescription</key><string>Used for dictation and for recording your voice with the screen.</string>
-<key>NSCameraUsageDescription</key><string>Used for the camera mirror in the notch.</string>
-<key>NSAudioCaptureUsageDescription</key><string>Used to set the volume of each app. Audio is processed live and never saved.</string>
-<key>NSSpeechRecognitionUsageDescription</key><string>Used to turn your dictation into text on this Mac.</string>
-<key>NSCalendarsFullAccessUsageDescription</key><string>Used to show your next events.</string>
-<key>NSRemindersFullAccessUsageDescription</key><string>Used to show and add reminders.</string>
-<key>NSLocalNetworkUsageDescription</key><string>Used to find nearby devices for LocalSend.</string>
-<key>NSBluetoothAlwaysUsageDescription</key><string>Used to read battery levels of connected devices.</string>
-<key>NSDesktopFolderUsageDescription</key><string>Used to find disk images and files you ask the app to clean up.</string>
-<key>NSDownloadsFolderUsageDescription</key><string>Used to find disk images and files you ask the app to clean up.</string>
-<key>NSDocumentsFolderUsageDescription</key><string>Used for file search and cleanup you start.</string>
-<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
-</dict></plist>
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>The BIG QoL App</string>
+	<key>CFBundleExecutable</key>
+	<string>BigQoL</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.skillznologic.bigqol</string>
+	<key>CFBundleName</key>
+	<string>The BIG QoL App</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.skillznologic.bigqol</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>qol</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>15.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Used to control music apps, Finder and Notes when you use those features.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Used to set the volume of each app. Audio is processed live and never saved.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Reads the battery of connected devices and, if you turn it on, switches Bluetooth off while your Mac sleeps.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Used to show your next events.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Used for the camera mirror in the notch.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Used to find disk images and files you ask the app to clean up.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Used for file search and cleanup you start.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Used to find disk images and files you ask the app to clean up.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Used to find nearby devices for LocalSend.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Used for dictation and for recording your voice with the screen.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Used to show and add reminders.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Used to turn your dictation into text on this Mac.</string>
+	<key>NSSupportsAutomaticTermination</key>
+	<false/>
+	<key>NSSupportsSuddenTermination</key>
+	<false/>
+</dict>
+</plist>

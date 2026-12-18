@@ -3,7 +3,7 @@ import QoLCore
 /// Every feature this module contributes to the app.
 @MainActor public enum NotchKit {
     public static func features() -> [Feature] {
-        [NotchFeature(), NowPlayingFeature(), LyricsFeature(), NotchHUDFeature(), FileShelfFeature(),
+        [NotchFeature(), NowPlayingFeature(), LyricsFeature(), FloatingPlayerFeature(), NotchHUDFeature(), FileShelfFeature(),
          CalendarFeature(), RemindersFeature(), MeetingControlsFeature(), NotchNotificationsFeature(),
          PomodoroFeature(), TimersFeature(), MeditationFeature(), BreakRemindersFeature(),
          WeatherFeature(), StocksFeature(), CameraMirrorFeature(), TeleprompterFeature(),

@@ -10,45 +10,6 @@ enum Versions {
         return yp && !xp
     }
 }
-struct BrewItem: Identifiable, Equatable, Sendable { let name: String, installed: String, current: String, cask: Bool, pinned: Bool; var id: String { (cask ? "cask/" : "formula/") + name } }
-enum Brew {
-    static var path: String? { ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].first(where: FileManager.default.isExecutableFile) }
-    static func parse(_ d: Data) -> [BrewItem]? {
-        guard let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
-        func l(_ k: String, _ cask: Bool) -> [BrewItem] { (j[k] as? [[String: Any]] ?? []).compactMap { i in guard let n = i["name"] as? String, let c = i["current_version"] as? String else { return nil }; let v = (i["installed_versions"] as? [String])?.last ?? i["installed_versions"] as? String ?? ""; return BrewItem(name: n, installed: v, current: c, cask: cask, pinned: i["pinned"] as? Bool ?? false) } }
-        return l("formulae", false) + l("casks", true)
-    }
-    static func upgrade(_ i: [BrewItem]) -> [[String]] { [false, true].compactMap { c in let n = i.filter { $0.cask == c && !$0.pinned }.map(\.name); return n.isEmpty ? nil : ["upgrade", c ? "--cask" : "--formula"] + n } }
-}
-@MainActor final class BrewUpdates: Feature {
-    @Published private(set) var items: [BrewItem] = []
-    @Published var selected: Set<String> = []
-    @Published private(set) var busy: String?
-    @Published var message: String?
-    @Published private(set) var loaded = false
-    private var task: Task<Void, Never>?
-    init() { super.init(FeatureInfo(id: "brew-updates", title: "Homebrew Updates", summary: "Lists outdated Homebrew packages and apps and updates those you choose. Homebrew contacts its own servers.", icon: "mug", category: .system, keywords: ["homebrew", "brew", "outdated", "upgrade"], limitations: "Needs Homebrew. Casks whose installer asks for a password cannot be updated from here: Homebrew says so, and you can run the command in Terminal. Homebrew may also update packages that the chosen ones depend on.")) }
-    override func start() throws { guard Brew.path != nil || Settings.isTesting else { throw FeatureError("Homebrew is not installed.") } }
-    override func stop() { task?.cancel(); task = nil; busy = nil; items = []; selected = []; loaded = false }
-    func check() { guard let b = Brew.path, busy == nil else { return }; busy = "Checking…"; message = nil
-        task = Task { [weak self] in _ = await Shell.run(b, ["update", "--quiet"], timeout: 180); let r = await Shell.run(b, ["outdated", "--json=v2"], timeout: 120); guard !Task.isCancelled, let self else { return }; self.busy = nil; if let l = Brew.parse(Data(r.stdout.utf8)) { self.items = l; self.loaded = true; self.selected = [] } else { self.message = "Homebrew did not answer as expected: \(CareText.firstLine(r.stderr))" } } }
-    func upgrade() { let c = items.filter { selected.contains($0.id) }; guard let b = Brew.path, busy == nil, !c.isEmpty, confirm("Update \(c.count) Homebrew item\(c.count == 1 ? "" : "s")?", c.map { "\($0.name) \($0.installed) → \($0.current)" }.joined(separator: "\n") + "\n\nApps being updated may have to be reopened.", button: "Update", destructive: false) else { return }
-        busy = "Updating. This can take several minutes…"
-        task = Task { [weak self] in var errors: [String] = []; for a in Brew.upgrade(c) { let r = await Shell.run(b, a, timeout: 3600); if !r.ok { errors.append(r.stderr.split(separator: "\n").last { $0.contains("Error") }.map(String.init) ?? CareText.firstLine(r.stderr)) } }; guard !Task.isCancelled, let self else { return }; self.busy = nil; self.check(); self.message = errors.isEmpty ? "Updated." : errors.joined(separator: "\n") } }
-    override var settingsView: AnyView? { AnyView(BrewView(f: self)) }
-}
-struct BrewView: View {
-    @ObservedObject var f: BrewUpdates
-    var body: some View {
-        SettingsGroup("Outdated") {
-            if let b = f.busy { HStack { ProgressView().controlSize(.small); Text(b) } }; if let m = f.message { Text(m).fixedSize(horizontal: false, vertical: true) }
-            if f.loaded, f.items.isEmpty { Text("Everything is up to date.").foregroundStyle(.secondary) }
-            if !f.items.isEmpty { ScrollView { LazyVStack(spacing: 4) { ForEach(f.items) { i in HStack { Toggle("Select \(i.name)", isOn: Binding(get: { f.selected.contains(i.id) }, set: { if $0 { f.selected.insert(i.id) } else { f.selected.remove(i.id) } })).labelsHidden().disabled(i.pinned); Text(i.name); if i.cask { Text("app").font(.caption).foregroundStyle(.secondary) }; if i.pinned { Text("pinned").font(.caption).foregroundStyle(.secondary) }; Spacer(); Text("\(i.installed) → \(i.current)").font(.callout).foregroundStyle(.secondary).lineLimit(1) }.padding(.trailing, 8) } } }.frame(height: min(320, CGFloat(f.items.count) * 26)) }
-            HStack { Button("Check") { f.check() }; Spacer(); Button("Select All") { f.selected = Set(f.items.filter { !$0.pinned }.map(\.id)) }.disabled(f.items.isEmpty); Button("Update Selected…") { f.upgrade() }.buttonStyle(.borderedProminent).disabled(f.selected.isEmpty) }.disabled(f.busy != nil || !f.isRunning)
-        }
-    }
-}
-
 /// Reads a Sparkle appcast and keeps the newest release on the default channel that this macOS can run.
 final class AppcastParser: NSObject, XMLParserDelegate {
     struct Release: Equatable { var build = "", short = "", minimum = "", channel = "", link = "" ; var version: String { short.isEmpty ? build : short } }

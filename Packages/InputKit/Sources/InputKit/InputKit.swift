@@ -5,8 +5,9 @@ import QoLCore
     public static func features() -> [Feature] {
         [
             ScrollReverser(), SmoothScroll(), Gestures(), MouseGestures(), MouseButtons(), MiddleClick(), HotCorners(), AppHotkeys(), HyperKey(),
+            ClickFilter(), KeyDebounce(), EdgeGestures(),
             MouseAccel(), CursorRing(), Magnifier(), KeyOverlay(), KeySounds(), CleaningMode(), ContextMenu(), AutoClicker(), Jiggler(),
-            AppVolume(), AudioSwitcher(), MicMute(), DynamicSound(),
+            AppVolume(), AudioSwitcher(), MicMute(), DynamicSound(), MusicBlocker(),
             InstantScreenshots(), ScreenshotTool(), ScreenRecorder(), OCRGrab(), ColorPickerTool(), PixelRuler(),
         ]
     }

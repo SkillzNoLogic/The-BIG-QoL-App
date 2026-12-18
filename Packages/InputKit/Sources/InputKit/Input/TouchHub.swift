@@ -3,11 +3,12 @@ import os
 import QoLCore
 
 /// Raw trackpad contacts through the private MultitouchSupport framework, shared by every feature that needs them.
-/// Frames arrive on a private thread; only recognised gestures reach the main thread.
+/// Frames arrive on a private thread; only recognised gestures and edge-swipe steps reach the main thread.
 @MainActor final class TouchHub {
     static let shared = TouchHub()
     typealias Token = UUID
     private var subscribers: [UUID: @MainActor (TouchGesture) -> Void] = [:]
+    private var edgeSubscribers: [UUID: @MainActor (EdgeStep) -> Void] = [:]
     private var devices: [UnsafeMutableRawPointer] = []
     private var list: CFArray?
     private var watcher: PlugWatcher?
@@ -18,24 +19,36 @@ import QoLCore
     var fingersDown: Int { TouchTable.shared.fingersDown }
     var lastTouchWasMouse: Bool { TouchTable.shared.lastTouchWasMouse }
     var deviceCount: Int { devices.count }
-    var isActive: Bool { !subscribers.isEmpty }
+    var isActive: Bool { !subscribers.isEmpty || !edgeSubscribers.isEmpty }
 
     var config = GestureRecognizer.Config() { didSet { TouchTable.shared.setConfig(config) } }
+    /// Edge swipes are only tracked while someone listens for them.
+    var edgeConfig = EdgeSwipeRecognizer.Config() { didSet { if !edgeSubscribers.isEmpty { TouchTable.shared.setEdgeConfig(edgeConfig) } } }
 
     func add(_ f: @escaping @MainActor (TouchGesture) -> Void) -> Token {
-        let id = UUID(); subscribers[id] = f
-        if subscribers.count == 1 { begin() }
+        let was = isActive, id = UUID(); subscribers[id] = f
+        if !was { begin() }
+        return id
+    }
+    /// Single-finger slides that start at an edge of the trackpad, from the same contact stream.
+    func addEdges(_ f: @escaping @MainActor (EdgeStep) -> Void) -> Token {
+        let was = isActive, id = UUID(); edgeSubscribers[id] = f
+        if edgeSubscribers.count == 1 { TouchTable.shared.setEdgeConfig(edgeConfig) }
+        if !was { begin() }
         return id
     }
     func remove(_ t: Token?) {
-        guard let t, subscribers.removeValue(forKey: t) != nil, subscribers.isEmpty else { return }
-        end()
+        guard let t, subscribers.removeValue(forKey: t) != nil || edgeSubscribers.removeValue(forKey: t) != nil else { return }
+        if edgeSubscribers.isEmpty { TouchTable.shared.setEdgeConfig(nil) }
+        if !isActive { end() }
     }
     func deliver(_ g: TouchGesture) { for s in Array(subscribers.values) { s(g) } }
+    func deliver(_ s: EdgeStep) { for f in Array(edgeSubscribers.values) { f(s) } }
 
     private func begin() {
         guard !Settings.isTesting else { return }
         TouchTable.shared.onGesture = { g in DispatchQueue.main.async { MainActor.assumeIsolated { TouchHub.shared.deliver(g) } } }
+        TouchTable.shared.onEdge = { s in DispatchQueue.main.async { MainActor.assumeIsolated { TouchHub.shared.deliver(s) } } }
         connect()
         watcher = PlugWatcher("AppleMultitouchDevice") { [weak self] in self?.reconnect() }
         observers.on(NSWorkspace.didWakeNotification, workspace: true) { [weak self] in
@@ -46,7 +59,7 @@ import QoLCore
     }
     private func end() {
         watcher?.stop(); watcher = nil; observers.removeAll(); disconnect()
-        TouchTable.shared.onGesture = nil
+        TouchTable.shared.onGesture = nil; TouchTable.shared.onEdge = nil
     }
     private func reconnect() { guard isActive else { return }; disconnect(); connect() }
 
@@ -78,22 +91,27 @@ import QoLCore
 /// State touched by the framework's thread.
 final class TouchTable: @unchecked Sendable {
     static let shared = TouchTable()
-    private struct Device { var isMouse: Bool; var recognizer: GestureRecognizer }
+    private struct Device { var isMouse: Bool; var recognizer: GestureRecognizer; var edges: EdgeSwipeRecognizer }
     private var lock = os_unfair_lock_s()
     private var devices: [UnsafeMutableRawPointer: Device] = [:]
     private var config = GestureRecognizer.Config()
+    /// nil while nobody listens for edge swipes: frames then cost nothing extra.
+    private var edgeConfig: EdgeSwipeRecognizer.Config?
     private var _lastMouse = false
     private var _onGesture: (@Sendable (TouchGesture) -> Void)?
+    private var _onEdge: (@Sendable (EdgeStep) -> Void)?
 
     private func locked<T>(_ f: () -> T) -> T { os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }; return f() }
     var onGesture: (@Sendable (TouchGesture) -> Void)? { get { locked { _onGesture } } set { locked { _onGesture = newValue } } }
+    var onEdge: (@Sendable (EdgeStep) -> Void)? { get { locked { _onEdge } } set { locked { _onEdge = newValue } } }
     var lastTouchWasMouse: Bool { locked { _lastMouse } }
     var fingersDown: Int { locked { devices.values.filter { !$0.isMouse }.map(\.recognizer.fingers).max() ?? 0 } }
 
     func add(_ d: UnsafeMutableRawPointer, isMouse: Bool, aspect: Double?) {
         locked {
             var c = config; if let aspect { c.aspect = aspect }
-            devices[d] = Device(isMouse: isMouse, recognizer: GestureRecognizer(config: c))
+            var e = edgeConfig ?? EdgeSwipeRecognizer.Config(); e.aspect = c.aspect
+            devices[d] = Device(isMouse: isMouse, recognizer: GestureRecognizer(config: c), edges: EdgeSwipeRecognizer(config: e))
         }
     }
     func remove(_ d: UnsafeMutableRawPointer) { locked { devices[d] = nil } }
@@ -103,14 +121,25 @@ final class TouchTable: @unchecked Sendable {
             for k in devices.keys { let a = devices[k]!.recognizer.config.aspect; devices[k]!.recognizer.config = c; devices[k]!.recognizer.config.aspect = a }
         }
     }
+    func setEdgeConfig(_ c: EdgeSwipeRecognizer.Config?) {
+        locked {
+            edgeConfig = c
+            for k in devices.keys {
+                var e = c ?? EdgeSwipeRecognizer.Config(); e.aspect = devices[k]!.recognizer.config.aspect
+                devices[k]!.edges = EdgeSwipeRecognizer(config: e)
+            }
+        }
+    }
     func frame(_ d: UnsafeMutableRawPointer, _ touches: [Touch], _ t: Double) {
-        let (g, f): (TouchGesture?, (@Sendable (TouchGesture) -> Void)?) = locked {
-            guard devices[d] != nil else { return (nil, nil) }
+        let (g, f, s, fe): (TouchGesture?, (@Sendable (TouchGesture) -> Void)?, EdgeStep?, (@Sendable (EdgeStep) -> Void)?) = locked {
+            guard devices[d] != nil else { return (nil, nil, nil, nil) }
             if !touches.isEmpty { _lastMouse = devices[d]!.isMouse }
-            guard !devices[d]!.isMouse else { return (nil, nil) } // resting fingers on a mouse are not gestures
-            return (devices[d]!.recognizer.feed(touches, at: t), _onGesture)
+            guard !devices[d]!.isMouse else { return (nil, nil, nil, nil) } // resting fingers on a mouse are not gestures
+            let step = edgeConfig == nil ? nil : devices[d]!.edges.feed(touches)
+            return (devices[d]!.recognizer.feed(touches, at: t), _onGesture, step, _onEdge)
         }
         if let g { f?(g) }
+        if let s { fe?(s) }
     }
 }
 

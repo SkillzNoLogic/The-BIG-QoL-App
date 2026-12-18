@@ -12,6 +12,18 @@ final class LiveTests: XCTestCase {
         XCTAssertEqual(r.cores.count, ProcessInfo.processInfo.processorCount); XCTAssertTrue((0...1).contains(r.cpu)); XCTAssertNotNil(r.gpu); XCTAssertGreaterThan(r.memory.used, 1_000_000_000)
     }
     func testBatteriesAndNetwork() { let b = BatteryParser.read(); print("LIVE batteries", b.map { "\($0.percent)% h\($0.health ?? -1) c\($0.cycles ?? -1) t\($0.temperature ?? -1)" }); XCTAssertTrue(b.contains(where: \.isMac)); print("LIVE primary", NetInfo.primaryInterface() as Any, NetInfo.parseServices(Shell.runSync("/usr/sbin/networksetup", ["-listnetworkserviceorder"]).stdout).count, "addresses", NetInfo.addresses().count) }
+    /// Read-only: brew search and brew info only; nothing is installed. The messaging scan only lists.
+    func testBrewSearchAndMessagingScan() async throws {
+        if let b = Brew.path {
+            let f = await Shell.run(b, ["search", "--formula", "wget"]), c = await Shell.run(b, ["search", "--cask", "firefox"])
+            let fn = Brew.names(f.stdout), cn = Brew.names(c.stdout); XCTAssertTrue(fn.contains("wget")); XCTAssertTrue(cn.contains("firefox"))
+            let fi = await Shell.run(b, ["info", "--json=v2", "--formula"] + fn), ci = await Shell.run(b, ["info", "--json=v2", "--cask"] + cn)
+            let m = Brew.merge(formulae: fn, casks: cn, info: (Brew.packages(Data(fi.stdout.utf8)) ?? []) + (Brew.packages(Data(ci.stdout.utf8)) ?? []), query: "wget")
+            print("LIVE brew", m.map { "\($0.id) \($0.version) inst=\($0.installed ?? "-") described=\($0.described)" }); XCTAssertEqual(m.first?.id, "formula/wget"); XCTAssertTrue(m.allSatisfy(\.described))
+        }
+        let r = MessagingScan.scan(home: FileManager.default.homeDirectoryForCurrentUser, quiet: true)
+        print("LIVE messaging", MessagingFilter.totals(r.files).map { "\($0.key.title) \($0.value.count) \($0.value.bytes.fileSize)" }, "folders", r.folders.map { "\($0.app.title) blocked=\($0.blocked)" })
+    }
     func testProcessesPortsStartup() {
         let p = Procs.list(); XCTAssertGreaterThan(p.count, 100); print("LIVE top", Procs.byApp(p).sorted { $0.memory > $1.memory }.prefix(5).map { "\($0.name) \($0.memory.fileSize)" }); print("LIVE ports", Ports.parse(Shell.runSync("/usr/sbin/lsof", Ports.args).stdout).map(\.port))
         let lc = "/bin/launchctl", u = StartupScan.parseOverrides(Shell.runSync(lc, ["print-disabled", "gui/\(getuid())"]).stdout), s = StartupScan.parseOverrides(Shell.runSync(lc, ["print-disabled", "system"]).stdout)

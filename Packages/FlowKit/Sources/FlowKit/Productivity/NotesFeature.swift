@@ -1,10 +1,13 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import QoLCore
 
 @MainActor final class NotesFeature: Feature {
     @Setting("notes.folder") var folder = ""
     @Setting("notes.links") var links: [String: NoteSync.Link] = [:]
+    @Setting("notes.tabs") var tabs = NoteTabs()
+    @Published var preview = false
     @Published private(set) var notes: [NoteFile] = []
     @Published var current: NoteFile?
     @Published var text = "" { didSet { if !loading, text != oldValue { scheduleSave() } } }
@@ -17,18 +20,18 @@ import QoLCore
     var directory: URL { folder.isEmpty ? Settings.supportDirectory.appendingPathComponent("Notes", isDirectory: true) : URL(fileURLWithPath: folder, isDirectory: true) }
 
     init() {
-        super.init(FeatureInfo(id: "notes", title: "Quick Notes", summary: "A small notes window backed by Markdown files. Can exchange notes with a “BigQoL” folder in Apple Notes when you press Sync.", icon: "note.text", category: .productivity, keywords: ["markdown", "apple notes", "memo"],
+        super.init(FeatureInfo(id: "notes", title: "Quick Notes", summary: "A floating scratchpad of Markdown notes in tabs, saved as you type, with a preview and export to Markdown, plain text or PDF. Can exchange notes with a “BigQoL” folder in Apple Notes when you press Sync.", icon: "note.text", category: .productivity, keywords: ["markdown", "apple notes", "memo", "scratchpad", "tabs", "pdf"],
             limitations: "Apple Notes has no live sync interface, so syncing happens only when you ask. Text, headings, lists and links are kept; images, tables, drawings and locked notes are not. Deleting a note on one side leaves the other side alone."))
         panel.onClose = { [weak self] in self?.saveNow() }
     }
-    override func start() throws { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true); watch(); reload() }
-    override func stop() { panel.close(); saveNow(); watcher?.cancel(); watcher = nil; searchTask?.cancel(); notes = []; current = nil; loading = true; text = ""; loading = false }
+    override func start() throws { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true); watch(); reload(); restoreTabs() }
+    override func stop() { panel.close(); saveNow(); watcher?.cancel(); watcher = nil; searchTask?.cancel(); notes = []; current = nil; loading = true; text = ""; loading = false; preview = false }
 
     private func watch() {
         watcher?.cancel(); watcher = nil
         let fd = Darwin.open(directory.path, O_EVTONLY); guard fd >= 0 else { return }
         let s = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
-        s.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.reload(); self?.reloadCurrentIfChanged() } }
+        s.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.reload(); self?.pruneTabs(); self?.reloadCurrentIfChanged() } }
         s.setCancelHandler { Darwin.close(fd) }; s.resume(); watcher = s
     }
     func reload() {
@@ -43,6 +46,7 @@ import QoLCore
         saveNow()
         guard let t = try? String(contentsOf: n.url, encoding: .utf8) else { message = "“\(n.title)” could not be read"; return }
         loading = true; current = n; text = t; known = NoteStore.modified(n.url); loading = false; dirty = false
+        tabs.open(n.url.lastPathComponent)
     }
     private func reloadCurrentIfChanged() {
         guard let c = current, !dirty, let m = NoteStore.modified(c.url), m != known, let t = try? String(contentsOf: c.url, encoding: .utf8), t != text else { return }
@@ -62,8 +66,8 @@ import QoLCore
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let u = current?.url ?? NoteStore.unique(NoteStore.title(of: text), in: directory)
             switch try NoteStore.save(text, to: u, known: known) {
-            case .saved(let s): known = NoteStore.modified(s); if current == nil { current = NoteFile(url: s, title: s.deletingPathExtension().lastPathComponent, preview: "", modified: Date()) }
-            case .conflict(let c): message = "Another app changed this note. Your text is in “\(c.lastPathComponent)”."; current = NoteFile(url: c, title: c.deletingPathExtension().lastPathComponent, preview: "", modified: Date()); known = NoteStore.modified(c)
+            case .saved(let s): known = NoteStore.modified(s); if current == nil { current = NoteFile(url: s, title: s.deletingPathExtension().lastPathComponent, preview: "", modified: Date()); tabs.open(s.lastPathComponent) }
+            case .conflict(let c): message = "Another app changed this note. Your text is in “\(c.lastPathComponent)”."; current = NoteFile(url: c, title: c.deletingPathExtension().lastPathComponent, preview: "", modified: Date()); known = NoteStore.modified(c); tabs.open(c.lastPathComponent)
             }
             reload()
         } catch { dirty = true; message = error.localizedDescription }
@@ -78,14 +82,67 @@ import QoLCore
         do {
             try FileManager.default.moveItem(at: n.url, to: to)
             if let l = links.removeValue(forKey: n.url.lastPathComponent) { links[to.lastPathComponent] = l }
+            tabs.rename(n.url.lastPathComponent, to: to.lastPathComponent)
             if current?.url == n.url { current = NoteFile(url: to, title: to.deletingPathExtension().lastPathComponent, preview: n.preview, modified: n.modified); known = NoteStore.modified(to) }
         } catch { message = error.localizedDescription }
         reload()
     }
     func trash(_ n: NoteFile) {
-        if current?.url == n.url { dirty = false; saveWork?.cancel(); loading = true; current = nil; text = ""; loading = false }
-        if let e = SafeFiles.trash([n.url]).failed.first { message = e.1 }
+        let wasCurrent = current?.url == n.url
+        if wasCurrent { dirty = false; saveWork?.cancel(); loading = true; current = nil; text = ""; loading = false }
+        if let e = SafeFiles.trash([n.url]).failed.first { message = e.1; reload(); return }
+        tabs.close(n.url.lastPathComponent)
+        if wasCurrent, let a = tabs.active { open(file(a)) }
         reload()
+    }
+
+    // MARK: tabs
+
+    func file(_ name: String) -> NoteFile {
+        let u = directory.appendingPathComponent(name)
+        return NoteFile(url: u, title: u.deletingPathExtension().lastPathComponent, preview: "", modified: NoteStore.modified(u) ?? Date())
+    }
+    var isDraft: Bool { current == nil }
+    func select(tab name: String) { guard current?.url.lastPathComponent != name else { return }; open(file(name)) }
+    /// Closing a tab only hides the note; the file stays.
+    func close(tab name: String) {
+        let wasCurrent = current?.url.lastPathComponent == name
+        if wasCurrent { saveNow() }
+        tabs.close(name)
+        guard wasCurrent else { return }
+        if let a = tabs.active { open(file(a)) } else { new() }
+    }
+    func cycleTab(_ step: Int) { saveNow(); if let n = tabs.neighbour(of: current?.url.lastPathComponent, step) { select(tab: n) } }
+    private func restoreTabs() {
+        pruneTabs()
+        if let a = tabs.active { open(file(a)) }
+    }
+    private func pruneTabs() {
+        let d = directory
+        tabs.prune { FileManager.default.fileExists(atPath: d.appendingPathComponent($0).path) }
+    }
+
+    // MARK: export
+
+    /// Asks where to save, then writes off the main thread.
+    func export(_ f: NoteExport.Format) {
+        saveNow()
+        guard !text.trimmed.isEmpty else { message = "This note is empty"; return }
+        let title = current?.title ?? NoteStore.title(of: text)
+        guard !Settings.isTesting else { return }
+        let p = NSSavePanel()
+        p.nameFieldStringValue = "\(title).\(f.rawValue)"; p.canCreateDirectories = true; p.level = .modalPanel
+        if let t = UTType(filenameExtension: f.rawValue) { p.allowedContentTypes = [t] }
+        NSApp.activate()
+        guard p.runModal() == .OK, let u = p.url else { return }
+        Task { await exportFile(f, to: u, title: title) }
+    }
+    @discardableResult func exportFile(_ f: NoteExport.Format, to u: URL, title: String? = nil) async -> Bool {
+        let t = text, name = title ?? current?.title ?? NoteStore.title(of: text)
+        do {
+            try await Task.detached(priority: .userInitiated) { try NoteExport.write(t, as: f, title: name, to: u) }.value
+            Toast.show("Exported \(u.lastPathComponent)", icon: "square.and.arrow.up"); return true
+        } catch { message = error.localizedDescription; return false }
     }
 
     func syncAppleNotes() {
@@ -130,7 +187,7 @@ import QoLCore
     }
     override var notchWidgets: [NotchWidget] { [NotchWidget(id: "notes.quick", title: "Notes", icon: "note.text", size: .medium) { NotesWidget(f: self) }] }
     override var settingsView: AnyView? { AnyView(NotesSettings(f: self)) }
-    func chooseFolder() { if let u = pickFiles(folders: true, multiple: false).first { saveNow(); folder = u.path; links = [:]; current = nil; if isRunning { watch(); reload() } } }
+    func chooseFolder() { if let u = pickFiles(folders: true, multiple: false).first { saveNow(); folder = u.path; links = [:]; tabs = NoteTabs(); current = nil; if isRunning { watch(); reload() } } }
 }
 
 struct NotesPanel: View {
@@ -154,11 +211,55 @@ struct NotesPanel: View {
             }.frame(width: 220)
             Divider()
             VStack(spacing: 0) {
-                HStack { Text(f.current?.title ?? "New note").font(.headline).lineLimit(1); Spacer(); Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction) }.padding(10)
-                TextEditor(text: $f.text).font(.system(size: 13)).scrollContentBackground(.hidden).padding(.horizontal, 8).focused($editing)
+                NoteTabBar(f: f)
+                HStack {
+                    Text(f.current?.title ?? "New note").font(.headline).lineLimit(1); Spacer()
+                    Toggle(isOn: $f.preview) { Image(systemName: f.preview ? "eye.fill" : "eye") }.toggleStyle(.button).buttonStyle(.plain).help("Markdown preview (⇧⌘P)").accessibilityLabel("Markdown preview").keyboardShortcut("p", modifiers: [.command, .shift])
+                    Menu { ForEach(NoteExport.Format.allCases) { x in Button("\(x.title) (.\(x.rawValue))…") { f.export(x) } } } label: { Image(systemName: "square.and.arrow.up") }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Export").accessibilityLabel("Export note").disabled(f.text.trimmed.isEmpty)
+                    Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction)
+                }.padding(10)
+                if f.preview {
+                    ScrollView { MessageText(text: f.text.isEmpty ? "*Nothing to preview*" : f.text).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.bottom, 10) }
+                } else {
+                    TextEditor(text: $f.text).font(.system(size: 13)).scrollContentBackground(.hidden).padding(.horizontal, 8).focused($editing)
+                }
                 if let m = f.message { Text(m).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(8) }
             }
         }.onAppear { editing = true }
+        .background {
+            // Keyboard-only buttons: new tab, close tab, next and previous tab.
+            Group {
+                Button("New Tab") { f.new(); f.preview = false; editing = true }.keyboardShortcut("t")
+                Button("Close Tab") { if let n = f.current?.url.lastPathComponent { f.close(tab: n) } else { f.new() } }.keyboardShortcut("w")
+                Button("Next Tab") { f.cycleTab(1) }.keyboardShortcut(.tab, modifiers: .control)
+                Button("Previous Tab") { f.cycleTab(-1) }.keyboardShortcut(.tab, modifiers: [.control, .shift])
+            }.opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+        }
+    }
+}
+
+struct NoteTabBar: View {
+    @ObservedObject var f: NotesFeature
+    var body: some View {
+        let open = f.current?.url.lastPathComponent
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 2) {
+                ForEach(f.tabs.files, id: \.self) { name in tab(name.replacingOccurrences(of: "\\.(md|markdown|txt)$", with: "", options: .regularExpression), selected: name == open, select: { f.select(tab: name) }, close: { f.close(tab: name) }) }
+                // The note being written before its first save, or one whose tab was closed elsewhere.
+                if open == nil || !f.tabs.files.contains(open!) { tab(f.current?.title ?? "New note", selected: true, select: {}, close: nil) }
+                Button { f.new() } label: { Image(systemName: "plus") }.buttonStyle(.plain).padding(.horizontal, 6).help("New tab (⌘T)").accessibilityLabel("New tab")
+            }.padding(.horizontal, 8).padding(.top, 8)
+        }
+    }
+    private func tab(_ title: String, selected: Bool, select: @escaping () -> Void, close: (() -> Void)?) -> some View {
+        HStack(spacing: 4) {
+            Text(title).lineLimit(1).frame(maxWidth: 130)
+            if let close { Button(action: close) { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)) }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Close tab \(title)") }
+        }
+        .font(.caption).padding(.horizontal, 8).padding(.vertical, 4)
+        .background(selected ? Color.accentColor.opacity(0.25) : Color.secondary.opacity(0.1), in: .rect(cornerRadius: 6))
+        .contentShape(.rect).onTapGesture(perform: select).accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 }
 struct NotesWidget: View {

@@ -7,11 +7,12 @@ import QoLCore
             // Windows
             WindowSnapFeature(), WindowGrabFeature(), WindowSwitcherFeature(), DockPreviewsFeature(), RedQuitsFeature(), FocusGuardFeature(),
             WorkspacesFeature(), WindowPinFeature(), TileAllFeature(), WindowTidyFeature(), FocusFollowsMouseFeature(), AutoHideAppsFeature(), BorderlessFeature(),
+            GreenFillFeature(), QuitGuardFeature(), DockClickActionsFeature(),
             // Displays and power
             DisplayControlFeature(), DisplayModesFeature(), StayAwakeFeature(), VideoWakeFixFeature(), SleepHooksFeature(), NightTintFeature(),
-            AppBrightnessFeature(), XDRBrightnessFeature(), DisplayDisconnectFeature(), TextClarityFeature(),
+            AppBrightnessFeature(), XDRBrightnessFeature(), DisplayDisconnectFeature(), TextClarityFeature(), BluetoothSleepFeature(),
             // Dock and menu bar
-            MenuBarManagerFeature(), DockTweaksFeature(), DockWidgetsFeature(), QuickBarFeature(), FoldAnimationFeature(),
+            MenuBarManagerFeature(), DockTweaksFeature(), DockWidgetsFeature(), QuickBarFeature(), FoldAnimationFeature(), FixedSpaceOrderFeature(),
         ]
     }
 }
