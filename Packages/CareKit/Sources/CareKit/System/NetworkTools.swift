@@ -102,22 +102,31 @@ enum NetInfo {
 struct NetworkView: View {
     @ObservedObject var f: NetworkTools
     var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            MainActionCard("Test your internet speed", detail: "Measures download and upload with Apple's own servers.", symbol: "speedometer", color: .teal, busy: f.busy != nil) {
+                Button("Speed Test", systemImage: "speedometer") { f.speed() }.primaryAction().disabled(f.busy != nil)
+            }
+            if let b = f.busy { StatusStrip(b, busy: true) }
+            if let r = f.result {
+                Label { Text(r).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "info.circle.fill").foregroundStyle(.teal) }
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(12).glassCard(radius: GlassStyle.control).bounceOnAppear().streamIn()
+            }
+        }.springAnimation(value: f.busy).springAnimation(value: f.result).disabled(!f.isRunning)
         SettingsGroup("Connection") {
-            ForEach(NetInfo.shown(f.addresses, ipv6: f.ipv6)) { a in SettingsRow(a.interface, detail: nil) { Text(a.ip).textSelection(.enabled).font(.body.monospaced()) } }
+            ForEach(NetInfo.shown(f.addresses, ipv6: f.ipv6)) { a in SettingsRow(a.interface, detail: nil) { Text(a.ip).textSelection(.enabled).font(.body.monospaced()) }.streamIn() }
             if let w = f.wifi { SettingsRow("Wi-Fi") { Text(w) } }
-            HStack { Button("Speed Test", systemImage: "speedometer") { f.speed() }.primaryAction(); Button("Public Address") { f.fetchPublic() }; Button("Refresh", systemImage: "arrow.clockwise") { f.refresh() }; Spacer(); TextField("Host", text: $f.host).frame(width: 140).textFieldStyle(.roundedBorder); Button("Ping") { f.ping() } }.disabled(f.busy != nil)
-            if let b = f.busy { StatusStrip(b, busy: true) }; if let r = f.result { Text(r).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).padding(12).glassCard(radius: GlassStyle.control) }
-        }.disabled(!f.isRunning).onAppear { if f.isRunning { f.refresh() } }
+            HStack { Button("Public Address", systemImage: "globe") { f.fetchPublic() }; Button("Refresh", systemImage: "arrow.clockwise") { f.refresh() }; Spacer(); TextField("Host", text: $f.host).frame(width: 140).textFieldStyle(.roundedBorder).onSubmit { f.ping() }; Button("Ping") { f.ping() } }.disabled(f.busy != nil)
+        }.springAnimation(value: f.addresses.count).disabled(!f.isRunning).onAppear { if f.isRunning { f.refresh() } }
         SettingsGroup("DNS", footer: f.service.map { "Applies to “\($0)”, the connection in use." }) {
             SettingsRow("Now", detail: f.dns.isEmpty ? "From the network" : f.dns.joined(separator: ", ")) { Menu("Change…") { ForEach(NetInfo.dnsPresets, id: \.name) { p in Button(p.name) { f.setDNS(p.name, p.servers) } }; if let c = NetInfo.servers(f.customDNS) { Divider(); Button("Custom (\(c.joined(separator: ", ")))") { f.setDNS("your custom servers", c) } } }.fixedSize().disabled(f.service == nil) }
-            HStack { Button("Clear DNS Cache…") { f.flush() }; if f.oldDNS != nil { Button("Restore My Old DNS…") { f.restoreDNS() } } }
-            Text("Custom servers").font(.caption).foregroundStyle(.secondary)
+            HStack { Button("Clear DNS Cache…", systemImage: "arrow.clockwise") { f.flush() }; if f.oldDNS != nil { Button("Restore My Old DNS…", systemImage: "arrow.uturn.backward") { f.restoreDNS() } } }
+            HelpText("Custom servers")
             ListEditor(items: $f.customDNS, placeholder: "IP address, e.g. 9.9.9.9", label: { $0 })
             if !f.customDNS.isEmpty, NetInfo.servers(f.customDNS) == nil { Label("Only IP addresses can be used. The Custom choice appears when every entry is one.", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange) }
         }.disabled(!f.isRunning || f.busy != nil)
         SettingsGroup("Tests", footer: "Sequential speed tests measure download and upload separately: slower, but closer to what one transfer gets.") {
             SettingsRow("Speed test") { Picker("Speed test", selection: $f.speedMode) { ForEach(NetInfo.SpeedMode.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }
-            SettingsRow("Show speeds in") { Picker("Show speeds in", selection: $f.speedUnit) { ForEach(NetInfo.SpeedUnit.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).fixedSize() }
+            SettingsRow("Show speeds in") { GlassTabs(selection: $f.speedUnit, items: NetInfo.SpeedUnit.allCases.map { ($0, $0.rawValue, nil) }).fixedSize() }
             SliderRow("Ping packets", value: Binding(get: { f.pingCount }, set: { f.pingCount = $0.rounded() }), in: 1...30) { "\(Int($0))" }
         }
         SettingsGroup("Display") {

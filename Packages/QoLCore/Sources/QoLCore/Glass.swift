@@ -23,7 +23,7 @@ public extension View {
                 ZStack {
                     shape.fill(.ultraThinMaterial)
                     if let tint { shape.fill(tint.opacity(0.18)) }
-                    shape.stroke(.white.opacity(0.14), lineWidth: 0.6)
+                    shape.stroke(.white.opacity(0.14), lineWidth: 0.6).padding(0.3)
                 }
             }
         }

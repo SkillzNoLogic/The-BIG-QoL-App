@@ -152,32 +152,38 @@ struct AppVerdict: Equatable, Sendable {
 struct GatekeeperView: View {
     @ObservedObject var f: Gatekeeper
     var body: some View {
-        SettingsGroup("Status") {
-            HStack {
-                IconTile(f.status == .off ? "exclamationmark.shield.fill" : "checkmark.shield.fill", color: f.status == .off ? .red : f.status == .on ? .green : .gray, size: 34).accessibilityHidden(true)
-                VStack(alignment: .leading) { Text("Gatekeeper: \(f.status.text)").bold(); if let o = f.offSince { Text("Off since \(o.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary) } }
-                Spacer(); Button("Refresh") { f.refresh() }; if f.status == .off { Button("Turn On Now") { f.enable() }.primaryAction() }
+        Group {
+            MainActionCard("Gatekeeper: \(f.status.text)", detail: f.offSince.map { "Off since \($0.formatted(date: .abbreviated, time: .shortened)). Turn it back on as soon as you can." } ?? "Checks every app you download before it opens. To open one blocked app, unblock just that app below.",
+                           symbol: f.status == .off ? "exclamationmark.shield.fill" : "checkmark.shield.fill", color: f.status == .off ? .red : f.status == .on ? .green : .gray) {
+                Button("Refresh", systemImage: "arrow.clockwise") { f.refresh() }
+                if f.status == .off { Button("Turn On Now", systemImage: "checkmark.shield") { f.enable() }.primaryAction() }
             }
-            if let m = f.message { Label(m, systemImage: "info.circle").fixedSize(horizontal: false, vertical: true) }
-        }.disabled(!f.isRunning)
+            if let m = f.message { StatusStrip(m, symbol: "info.circle.fill", color: .blue).bounceOnAppear() }
+        }.disabled(!f.isRunning).springAnimation(value: f.message).springAnimation(value: f.status.text)
         SettingsGroup("Unblock one app (recommended)", footer: "Every other download is still checked.") {
-            HStack { Text(f.app?.name ?? "Choose an app macOS refuses to open."); Spacer(); Button("Choose App…") { if let u = pickApplication() { f.choose(u) } } }
-            if f.app != nil {
-                if let v = f.verdict {
-                    Label(v.text, systemImage: v.level == .notarised || v.level == .appStore ? "checkmark.seal" : "exclamationmark.triangle").foregroundStyle(v.level == .revoked ? .red : v.risky ? .orange : .primary)
-                    if !v.origin.isEmpty { Text("Signed by: \(v.origin)").font(.caption).foregroundStyle(.secondary) }
-                    if f.showDetails, let d = f.details { Text(d).font(.system(.caption, design: .monospaced)).textSelection(.enabled).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-                    if f.quarantined == false { Text("It has no quarantine mark, so there is nothing to unblock.").foregroundStyle(.secondary) }
-                    else if v.mayUnblock { Button("Unblock…") { f.unblock() } }
-                } else { HStack { ProgressView().controlSize(.small); Text("Checking its signature…") } }
+            HStack {
+                IconTile("lock.open.fill", color: .blue, size: 26)
+                Text(f.app?.name ?? "Choose an app macOS refuses to open.").foregroundStyle(f.app == nil ? .secondary : .primary)
+                Spacer(); Button("Choose App…", systemImage: "app.badge.checkmark") { if let u = pickApplication() { f.choose(u) } }.glassButtonStyle(prominent: f.app == nil)
             }
-        }.disabled(!f.isRunning)
+            if f.app != nil {
+                Group {
+                    if let v = f.verdict {
+                        Label(v.text, systemImage: v.level == .notarised || v.level == .appStore ? "checkmark.seal.fill" : "exclamationmark.triangle.fill").foregroundStyle(v.level == .revoked ? .red : v.risky ? .orange : .primary).bounceOnAppear()
+                        if !v.origin.isEmpty { HelpText("Signed by: \(v.origin)") }
+                        if f.showDetails, let d = f.details { Text(d).font(.system(.caption, design: .monospaced)).textSelection(.enabled).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                        if f.quarantined == false { HelpText("It has no quarantine mark, so there is nothing to unblock.") }
+                        else if v.mayUnblock { HStack { Spacer(); Button("Unblock…", systemImage: "lock.open") { f.unblock() }.glassButtonStyle(prominent: true).tint(v.risky ? .orange : .accentColor) } }
+                    } else { HStack { ProgressView().controlSize(.small); Text("Checking its signature…") } }
+                }.streamIn()
+            }
+        }.disabled(!f.isRunning).springAnimation(value: f.verdict == nil).springAnimation(value: f.app?.path)
         if f.status != .off {
             SettingsGroup("Turn the check off for every app") {
                 switch f.step {
                 case 0:
                     Text("This removes a main protection against malware from your whole Mac. You almost never need it.").fixedSize(horizontal: false, vertical: true)
-                    Button("I Still Want To…") { f.step = 1 }
+                    Button("I Still Want To…") { f.step = 1 }.streamIn()
                 case 1:
                     Label("With Gatekeeper off, a malicious download opens without any warning. It could read your files, passwords and messages.", systemImage: "exclamationmark.octagon.fill").foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                     SliderRow("Remind me to turn it on after", value: $f.minutes, in: 5...120) { "\(Int($0)) min" }
@@ -191,13 +197,13 @@ struct GatekeeperView: View {
                     HStack { ProgressView().controlSize(.small); Text("In Privacy & Security, scroll to Security and choose “Anywhere” next to “Allow applications from”. Waiting…").fixedSize(horizontal: false, vertical: true) }
                     Button("Open Privacy & Security") { openSettings(Pane.privacy) }
                 }
-            }.disabled(!f.isRunning)
+            }.disabled(!f.isRunning).springAnimation(value: f.step)
         }
-        SettingsGroup("Options", footer: "While Gatekeeper is off you are always reminded; these only change how often and how you are told.") {
+        SettingsGroup("Advanced", footer: "While Gatekeeper is off you are always reminded; these only change how often and how you are told.") {
             SliderRow("Check the status every", value: Binding(get: { f.checkSeconds }, set: { f.setCheckSeconds(($0 / 15).rounded() * 15) }), in: 15...600) { $0 < 60 ? "\(Int($0)) s" : "\(Int($0 / 60)) min\(Int($0) % 60 == 0 ? "" : " \(Int($0) % 60) s")" }
             SliderRow("Repeat the reminder every", value: Binding(get: { f.repeatMinutes }, set: { f.repeatMinutes = $0 < 10 ? 0 : $0.rounded() }), in: 0...240) { $0 < 10 ? "as first" : "\(Int($0)) min" }
             SettingsRow("Tell me when Gatekeeper changes by itself", detail: "For example when macOS turns it back on, or another app turns it off.") { Toggle("Tell me when Gatekeeper changes by itself", isOn: $f.notifyChange).toggleStyle(.switch) }
-            if f.notifyChange { SettingsRow("Show as") { Picker("Show as", selection: $f.noticeStyle) { ForEach(NoticeStyle.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() } }
+            if f.notifyChange { SettingsRow("Show as") { GlassTabs(selection: $f.noticeStyle, items: NoticeStyle.allCases.map { ($0, $0.rawValue, nil) }) }.streamIn() }
             SettingsRow("Check everything inside an app", detail: "Verifies every helper and framework too. Slower for big apps.") { Toggle("Check everything inside an app", isOn: $f.deepCheck).toggleStyle(.switch) }
             SettingsRow("Show the full check results", detail: "What spctl and codesign reported, for the app you chose.") { Toggle("Show the full check results", isOn: $f.showDetails).toggleStyle(.switch) }
         }

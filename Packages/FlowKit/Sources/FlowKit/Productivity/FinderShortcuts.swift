@@ -186,7 +186,7 @@ struct FinderShortcutsSettings: View {
             SettingsGroup("Keys", footer: "Both work only while Finder is in front, and never while you are typing a name or a search.") {
                 Toggle("⌘X then ⌘V moves files", isOn: $f.cutPaste)
                 Toggle("F2 renames the selected item", isOn: $f.renameF2)
-                if f.cut.armed != nil { HStack { Label("Files are waiting to be moved", systemImage: "scissors").font(.caption); Button("Cancel") { f.cancelCut() }.controlSize(.small) } }
+                if f.cut.armed != nil { HStack { Label("Files are waiting to be moved", systemImage: "scissors").font(.caption).symbolEffect(.pulse); Spacer(); Button("Cancel") { f.cancelCut() }.glassButtonStyle().controlSize(.small) }.transition(.opacity) }
             }
             SettingsGroup("Cut and paste") {
                 SettingsRow("Forget a cut after", detail: "After this, ⌘V copies again instead of moving.") { Picker("", selection: $f.cutTimeout) { Text("Never").tag(0.0); Text("1 minute").tag(60.0); Text("5 minutes").tag(300.0); Text("15 minutes").tag(900.0); Text("1 hour").tag(3600.0) }.frame(width: 120) }

@@ -216,19 +216,20 @@ struct NotesPanel: View {
         HStack(spacing: 0) {
             if f.showList { VStack(spacing: 0) {
                 HStack(spacing: 8) {
-                    HStack(spacing: 6) { Image(systemName: "magnifyingglass").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary); TextField("Search", text: $f.query).textFieldStyle(.plain) }.glassField(height: 30)
+                    GlassSearchField("Search", text: $f.query)
                     Button { f.new(); editing = true } label: { Image(systemName: "square.and.pencil").symbolRenderingMode(.hierarchical) }.glassButtonStyle().buttonBorderShape(.circle).help("New note").accessibilityLabel("New note")
                 }.glassGroup().padding(10)
-                if f.notes.isEmpty { EmptyState(f.query.isEmpty ? "No notes yet" : "Nothing found", "note.text") }
+                if f.notes.isEmpty { EmptyStateView(f.query.isEmpty ? "No notes yet" : "Nothing found", message: f.query.isEmpty ? "Start typing on the right." : nil, symbol: f.query.isEmpty ? "note.text" : "magnifyingglass").frame(maxHeight: .infinity).transition(.opacity) }
                 else {
                     ScrollView { LazyVStack(spacing: 2) { ForEach(f.notes) { n in
                         VStack(alignment: .leading, spacing: 1) { Text(n.title).lineLimit(1); Text(n.preview.isEmpty ? Dates.ago(n.modified) : n.preview).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 6).glassSelection(f.current?.url == n.url, in: selectionSpace).contentShape(.rect)
                             .onTapGesture { f.open(n) }.accessibilityAddTraits(.isButton)
-                            .contextMenu { Button("Rename…") { f.rename(n) }; Button("Show in Finder") { LauncherSources.reveal(n.url.path) }; Button("Move to Trash") { f.trash(n) } }
-                    } }.padding(8).animation(Motion.spring, value: f.current?.url) }
+                            .contextMenu { Button("Rename…") { f.rename(n) }; Button("Show in Finder") { LauncherSources.reveal(n.url.path) }; Button("Move to Trash", role: .destructive) { f.trash(n) } }
+                            .rowTransition()
+                    } }.padding(8).springAnimation(value: f.current?.url, Motion.snappy).springAnimation(value: f.notes.map(\.url)) }
                 }
-                HStack { Button("Sync with Apple Notes", systemImage: "arrow.triangle.2.circlepath") { f.syncAppleNotes() }.glassButtonStyle().disabled(f.syncing).controlSize(.small); if f.syncing { ProgressView().controlSize(.mini) } }.padding(10)
+                HStack { Button("Sync with Apple Notes", systemImage: "arrow.triangle.2.circlepath") { f.syncAppleNotes() }.glassButtonStyle().disabled(f.syncing).controlSize(.small); if f.syncing { ProgressView().controlSize(.mini).transition(.opacity) } }.padding(10).springAnimation(value: f.syncing)
             }.frame(width: 224)
             .glassCard(radius: GlassStyle.card).padding([.vertical, .leading], 10)
             .transition(.move(edge: .leading).combined(with: .opacity)) }
@@ -243,14 +244,19 @@ struct NotesPanel: View {
                         CloseButton(action: close).keyboardShortcut(.cancelAction)
                     }.glassGroup(spacing: 6)
                 }.padding(.horizontal, 16).padding(.vertical, 10)
-                if f.preview {
-                    ScrollView { MessageText(text: f.text.isEmpty ? "*Nothing to preview*" : f.text).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.bottom, 10) }
-                } else {
-                    TextEditor(text: $f.text).font(.system(size: f.fontSize, design: f.monospaced ? .monospaced : .default)).scrollContentBackground(.hidden).padding(.horizontal, 8).focused($editing)
-                }
-                if let m = f.message { Text(m).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(8) }
+                Group {
+                    if f.preview {
+                        ScrollView { MessageText(text: f.text.isEmpty ? "*Nothing to preview*" : f.text).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.bottom, 10) }
+                    } else {
+                        TextEditor(text: $f.text).font(.system(size: f.fontSize, design: f.monospaced ? .monospaced : .default)).scrollContentBackground(.hidden).padding(.horizontal, 8).focused($editing)
+                    }
+                }.transition(.opacity)
+                if let m = f.message { Text(m).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(8).transition(.opacity) }
             }
+            .springAnimation(value: f.preview)
+            .springAnimation(value: f.message)
         }.onAppear { editing = true }
+        .springAnimation(value: f.showList)
         .background {
             // Keyboard-only buttons: new tab, close tab, next and previous tab.
             Group {
@@ -265,6 +271,8 @@ struct NotesPanel: View {
 
 struct NoteTabBar: View {
     @ObservedObject var f: NotesFeature
+    /// The selected tab's highlight slides between tabs.
+    @Namespace private var tabSpace
     var body: some View {
         let open = f.current?.url.lastPathComponent
         ScrollView(.horizontal, showsIndicators: false) {
@@ -276,8 +284,8 @@ struct NoteTabBar: View {
             }
             .glassGroup(spacing: 6)
             .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 2)
-            .animation(Motion.spring, value: f.tabs.files)
-            .animation(Motion.spring, value: open)
+            .springAnimation(value: f.tabs.files)
+            .springAnimation(value: open)
         }
     }
     private func tab(_ title: String, selected: Bool, select: @escaping () -> Void, close: (() -> Void)?) -> some View {
@@ -287,9 +295,10 @@ struct NoteTabBar: View {
         }
         .font(.caption.weight(selected ? .semibold : .regular)).padding(.horizontal, 12).padding(.vertical, 5)
         return Group {
-            if selected { label.glassSelection(true, radius: 13) } else { label.foregroundStyle(.secondary).glassSurface(Capsule(), interactive: true) }
+            if selected { label.glassSelection(true, radius: 13, in: tabSpace) } else { label.foregroundStyle(.secondary).glassSurface(Capsule(), interactive: true) }
         }
         .contentShape(Capsule()).onTapGesture(perform: select).accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .transition(.scale(scale: 0.85).combined(with: .opacity))
     }
 }
 struct NotesWidget: View {
@@ -309,18 +318,18 @@ struct NotesSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             SettingsGroup("Storage", footer: "Notes are ordinary Markdown files. Choose a folder in iCloud Drive to have them on your other devices.") {
-                SettingsRow("Folder", detail: f.directory.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { HStack { Button("Choose…") { f.chooseFolder() }; Button("Open") { NSWorkspace.shared.open(f.directory) } } }
-                SettingsRow("New notes are saved as") { Picker("", selection: $f.fileExtension) { Text("Markdown (.md)").tag("md"); Text("Plain text (.txt)").tag("txt") }.frame(width: 160) }
+                SettingsRow("Folder", detail: f.directory.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { HStack { Button("Choose…", systemImage: "folder") { f.chooseFolder() }.glassButtonStyle(); Button("Open") { NSWorkspace.shared.open(f.directory) }.glassButtonStyle() }.glassGroup() }
+                SettingsRow("New notes are saved as") { GlassTabs(items: ["md", "txt"], selection: $f.fileExtension, title: { $0 == "md" ? "Markdown" : "Plain text" }).accessibilityLabel("New notes are saved as") }
                 SettingsRow("Save after a pause of", detail: "Notes are saved by themselves once you stop typing.") { Picker("", selection: $f.saveDelay) { ForEach([0.3, 0.8, 2, 5], id: \.self) { Text("\($0.formatted()) s") } }.frame(width: 90) }
-                SettingsRow("Apple Notes", detail: f.message ?? "Uses a folder named “BigQoL” in your default account.") { Button("Sync Now") { f.syncAppleNotes() }.disabled(!f.isRunning || f.syncing) }
+                SettingsRow("Apple Notes", detail: f.message ?? "Uses a folder named “BigQoL” in your default account.") { Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") { f.syncAppleNotes() }.glassButtonStyle().disabled(!f.isRunning || f.syncing) }
             }
             SettingsGroup("Window") {
                 SliderRow("Width", value: $f.width, in: 420...1600) { "\(Int($0)) pt" }
                 SliderRow("Height", value: $f.height, in: 280...1200) { "\(Int($0)) pt" }
                 Toggle("Show the list of notes", isOn: $f.showList)
                 Toggle("Open in Markdown preview", isOn: $f.openInPreview)
-                SettingsRow("List order") { Picker("", selection: $f.sortByTitle) { Text("Recently changed").tag(false); Text("Title").tag(true) }.frame(width: 160).onChange(of: f.sortByTitle) { if f.isRunning { f.reload() } } }
-                SettingsRow("Notes in the notch") { Stepper("\(f.widgetCount)", value: $f.widgetCount, in: 0...3) }
+                SettingsRow("List order") { GlassTabs(items: [false, true], selection: $f.sortByTitle, title: { $0 ? "Title" : "Recent" }).accessibilityLabel("List order").onChange(of: f.sortByTitle) { if f.isRunning { f.reload() } } }
+                SettingsRow("Notes in the notch") { CountStepper("\(f.widgetCount)", value: $f.widgetCount, in: 0...3) }
             }
             SettingsGroup("Text") {
                 SliderRow("Size", value: $f.fontSize, in: 10...24) { "\(Int($0)) pt" }
@@ -390,9 +399,16 @@ struct VaultSearch: View {
                 TextField("Search vault", text: $f.query).textFieldStyle(.plain).font(.title2).focused($focus).onChange(of: f.query) { f.search() }.onSubmit { if let r = f.results.first { f.open(r.url) } }
             }.padding(.horizontal, 20).frame(height: 54)
             Divider().opacity(0.6).padding(.horizontal, 14)
-            if f.results.isEmpty { EmptyState(f.vault.isEmpty ? "Choose your vault in settings first" : f.query.isEmpty ? "Type to search titles and text" : "Nothing found", "diamond") }
+            if f.results.isEmpty {
+                Group {
+                    if f.vault.isEmpty { EmptyStateView("No vault chosen", message: "Choose your vault in Obsidian settings first.", symbol: "diamond") }
+                    else if f.query.isEmpty { EmptyStateView("Search your vault", message: "Titles and text are searched.", symbol: "diamond") }
+                    else { EmptyStateView("Nothing found", symbol: "magnifyingglass") }
+                }.frame(maxHeight: .infinity).transition(.opacity)
+            }
             else { List(f.results) { r in Button { f.open(r.url) } label: { HStack(spacing: 10) { IconTile("doc.text.fill", color: .purple, size: 26); VStack(alignment: .leading) { Text(r.title); Text(r.preview).font(.caption).foregroundStyle(.secondary).lineLimit(1) } } }.buttonStyle(.plain) }.scrollContentBackground(.hidden) }
         }.onAppear { focus = true }
+        .springAnimation(value: f.results.map(\.url))
     }
 }
 struct ObsidianSettings: View {
@@ -400,11 +416,11 @@ struct ObsidianSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             SettingsGroup("Vault", footer: "The folder, date format and template of Obsidian's Daily Notes plugin are used.") {
-                SettingsRow("Vault", detail: f.vault.isEmpty ? "Not chosen" : f.vault.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { Button("Choose…") { if let u = pickFiles(folders: true, multiple: false).first { f.vault = u.path } } }
+                SettingsRow("Vault", detail: f.vault.isEmpty ? "Not chosen" : f.vault.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { Button("Choose…", systemImage: "folder") { if let u = pickFiles(folders: true, multiple: false).first { f.vault = u.path } }.glassButtonStyle(prominent: f.vault.isEmpty) }
                 if !f.vault.isEmpty, !FileManager.default.fileExists(atPath: f.vault + "/.obsidian") { ErrorLine("This folder has no .obsidian folder, so it may not be a vault.") }
             }
             SettingsGroup("Captured lines", footer: "Example: " + ObsidianFeature.line("Call the plumber", prefix: f.prefix, time: f.timestamp ? f.timeFormat : nil)) {
-                SettingsRow("Line starts with") { Picker("", selection: $f.prefix) { Text("Bullet  (- )").tag("- "); Text("Task  (- [ ] )").tag("- [ ] "); Text("Nothing").tag("") }.frame(width: 160) }
+                SettingsRow("Line starts with") { GlassTabs(items: ["- ", "- [ ] ", ""], selection: $f.prefix, title: { $0 == "- " ? "Bullet" : $0.isEmpty ? "Nothing" : "Task" }).accessibilityLabel("Line starts with") }
                 Toggle("Put the time in front of captured lines", isOn: $f.timestamp)
                 SettingsRow("Time format", detail: "Obsidian style: HH:mm, h:mm A, YYYY-MM-DD HH:mm") { TextField("HH:mm", text: $f.timeFormat).textFieldStyle(.roundedBorder).frame(width: 140) }.disabled(!f.timestamp)
                 Toggle("Open the daily note after adding", isOn: $f.openAfterCapture)

@@ -134,7 +134,7 @@ final class CursorRing: Feature {
         l.fillColor = nil; l.strokeColor = c.cgColor; l.lineWidth = 3; l.position = overlays[i].local(p); l.opacity = 0
         overlays[i].root.addSublayer(l)
         // With Reduce Motion the ripple only fades, without growing.
-        let s = CABasicAnimation(keyPath: "transform.scale"); s.fromValue = Motion.reduced ? 1 : 0.4; s.toValue = Motion.reduced ? 1 : max(pulseScale, 0.5)
+        let s = CABasicAnimation(keyPath: "transform.scale"); let still = Motion.current == nil; s.fromValue = still ? 1 : 0.4; s.toValue = still ? 1 : max(pulseScale, 0.5)
         let o = CABasicAnimation(keyPath: "opacity"); o.fromValue = 0.9; o.toValue = 0
         let g = CAAnimationGroup(); g.animations = [s, o]; g.duration = max(pulseDuration, 0.1); g.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
         CATransaction.begin(); CATransaction.setCompletionBlock { l.removeFromSuperlayer() }
@@ -146,20 +146,25 @@ private struct CursorRingView: View {
     @ObservedObject var f: CursorRing
     var body: some View {
         SettingsGroup("Appearance") {
-            SettingsRow("Style") { Picker("Style", selection: $f.style) { ForEach(CursorRing.Style.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.segmented).frame(width: 280) }
+            TabsRow(title: "Style", selection: $f.style, items: CursorRing.Style.allCases.map { ($0, $0.title, nil) })
+            SettingsRow("Colour") { ColorPicker("Colour", selection: $f.color.asColor, supportsOpacity: false) }
             SliderRow("Size", value: $f.size, in: 24...160) { "\(Int($0)) pt" }
             SliderRow("Opacity", value: $f.opacity, in: 0.1...1) { "\(Int($0 * 100))%" }
-            SettingsRow("Colour") { ColorPicker("Colour", selection: $f.color.asColor, supportsOpacity: false) }
-            if f.style == .ring { SliderRow("Ring thickness", value: $f.thickness, in: 0...16) { $0 < 0.5 ? "Auto" : "\(Int($0)) pt" } }
+            if f.style == .ring { SliderRow("Ring thickness", value: $f.thickness, in: 0...16) { $0 < 0.5 ? "Auto" : "\(Int($0)) pt" }.listRowTransition() }
         }
+        .springAnimation(value: f.style)
         SettingsGroup("Clicks") {
-            SettingsRow("Pulse on click") { Toggle("Pulse on click", isOn: $f.pulse).toggleStyle(.switch) }
+            ToggleRow(title: "Pulse on click", isOn: $f.pulse)
             if f.pulse {
-                OptionalColorRow(title: "Right-click colour", color: $f.clickColor, fallback: .systemBlue)
-                SliderRow("Pulse size", value: $f.pulseScale, in: 0.8...3) { String(format: "%.1f×", $0) }
-                SliderRow("Pulse length", value: $f.pulseDuration, in: 0.15...1.5) { String(format: "%.2f s", $0) }
+                Group {
+                    OptionalColorRow(title: "Right-click colour", color: $f.clickColor, fallback: .systemBlue)
+                    SliderRow("Pulse size", value: $f.pulseScale, in: 0.8...3) { String(format: "%.1f×", $0) }
+                    SliderRow("Pulse length", value: $f.pulseDuration, in: 0.15...1.5) { String(format: "%.2f s", $0) }
+                }
+                .listRowTransition()
             }
         }
+        .springAnimation(value: f.pulse)
         SettingsGroup("When to show", footer: "Holding a key is handy for presentations: the highlight appears only while you point at something.") {
             HoldKeyRow(title: "Only while holding", key: $f.holdKey, offTitle: "Always")
             SliderRow("Hide when the pointer rests for", value: $f.idleHide, in: 0...10) { $0 < 0.25 ? "Never" : String(format: "%.1f s", $0) }

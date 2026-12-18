@@ -24,6 +24,8 @@ import QoLCore
     func testRenderGlass() throws {
         guard let p = ProcessInfo.processInfo.environment["CARE_GLASS"] else { throw XCTSkip("CARE_GLASS is not set") }
         out = URL(fileURLWithPath: p); try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        // Offscreen snapshots cannot capture real Liquid Glass: draw the macOS 15 fallback.
+        let wasFallback = GlassStyle.forceFallback; GlassStyle.forceFallback = true; defer { GlassStyle.forceFallback = wasFallback }
         func item(_ p: String, _ g: String, _ s: Int64, _ t: Bool, _ w: String? = nil) -> CareItem {
             CareItem(url: URL(fileURLWithPath: "/Users/example/" + p), group: g, why: "Cache of an app that is not running. The app rebuilds it.", size: s, modified: Date(timeIntervalSince1970: 1_790_000_000), preselected: t, warning: w)
         }
@@ -66,5 +68,14 @@ import QoLCore
         try shot("network", CGSize(width: 700, height: 420)) { NetworkView(f: NetworkTools()) }
         try shot("large-files", CGSize(width: 700, height: 760)) { LargeFilesView(f: LargeFiles()) }
         try shot("messaging", CGSize(width: 720, height: 760)) { MessagingView(f: MessagingDownloads()) }
+        try shot("duplicates", CGSize(width: 700, height: 700)) { DuplicatesView(f: DuplicateFinder()) }
+        try shot("tidy", CGSize(width: 700, height: 900)) { TidyView(f: AutoTidy()) }
+        try shot("trash-reminder", CGSize(width: 700, height: 600)) { TrashReminderView(f: TrashReminder()) }
+        try shot("junk", CGSize(width: 700, height: 700)) { JunkView(f: JunkFiles()) }
+        try shot("dmg", CGSize(width: 700, height: 900)) { DmgView(f: DmgCleaner()) }
+        try shot("apple-intelligence", CGSize(width: 700, height: 760)) { AppleIntelligenceView(f: AppleIntelligence()) }
+        try shot("updates", CGSize(width: 700, height: 500)) { AppUpdatesView(f: AppUpdates()) }
+        try shot("quit-apps", CGSize(width: 700, height: 600)) { QuitAppsView(f: QuitApps()) }
+        try shot("smooth", CGSize(width: 700, height: 600)) { SmoothView(f: SmoothMacOS()) }
     }
 }

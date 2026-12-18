@@ -135,7 +135,7 @@ struct RecordingEditorView: View {
     @ObservedObject var m: RecordingEditModel
     var body: some View {
         if let f = m.failure {
-            ContentUnavailableView("The recording cannot be edited", systemImage: "exclamationmark.triangle", description: Text(f))
+            EmptyStateView("The recording cannot be edited", message: f, symbol: "exclamationmark.triangle").frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if m.source == nil {
             ProgressView("Opening…").frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -147,7 +147,7 @@ struct RecordingEditorView: View {
                         Button { m.togglePlay() } label: { Image(systemName: m.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 15)).frame(width: 22, height: 22).contentTransition(.symbolEffect(.replace)) }
                             .glassButtonStyle(prominent: true).buttonBorderShape(.circle).controlSize(.large)
                             .keyboardShortcut(.space, modifiers: []).accessibilityLabel(m.isPlaying ? "Pause" : "Play")
-                        Text("\(TimeText.precise(m.time)) / \(TimeText.precise(m.duration))").monospacedDigit().foregroundStyle(.secondary)
+                        Text("\(TimeText.precise(m.time)) / \(TimeText.precise(m.duration))").monospacedDigit().numericTransition().foregroundStyle(.secondary)
                         Spacer()
                         HStack(spacing: 8) {
                             Button { m.setStart() } label: { Label("Start Here", systemImage: "arrow.right.to.line") }.help("Trim everything before the playhead")
@@ -155,35 +155,38 @@ struct RecordingEditorView: View {
                             Button { m.cutSelection() } label: { Label("Cut Selection", systemImage: "scissors") }.disabled(m.selection == nil).help("Drag across the timeline to select, then cut it out")
                         }
                         .glassButtonStyle().glassGroup(spacing: 8)
-                        Toggle(isOn: $m.drawingBlur) { Label("Blur", systemImage: "drop.halffull") }.toggleStyle(.button).tint(.orange)
+                        Toggle(isOn: $m.drawingBlur) { Label("Blur", systemImage: "drop.halffull").pulsing(m.drawingBlur) }.toggleStyle(.button).tint(.orange)
                             .glassButtonStyle(prominent: m.drawingBlur)
                             .help("Drag over the video to blur that area for the selected time, or the next 3 seconds")
                     }
                     EditTimelineBar(m: m).frame(height: 54)
                     HStack(spacing: 6) {
-                        Text("Kept \(TimeText.precise(m.plan.timeline.outputDuration))").font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                        if m.plan.timeline.start > 0 || m.plan.timeline.end < m.duration { chip("Trim \(TimeText.precise(m.plan.timeline.start))–\(TimeText.precise(m.plan.timeline.end))") { m.resetTrim() } }
+                        Text("Kept \(TimeText.precise(m.plan.timeline.outputDuration))").font(.caption).monospacedDigit().numericTransition().foregroundStyle(.secondary)
+                        if m.plan.timeline.start > 0 || m.plan.timeline.end < m.duration {
+                            chip("Trim \(TimeText.precise(m.plan.timeline.start))–\(TimeText.precise(m.plan.timeline.end))") { m.resetTrim() }.transition(.scale(scale: 0.85).combined(with: .opacity))
+                        }
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
-                                ForEach(m.plan.timeline.cuts, id: \.start) { c in chip("Cut \(TimeText.precise(c.start))–\(TimeText.precise(c.end))") { m.removeCut(c) } }
-                                ForEach(m.plan.blurs) { b in chip("Blur \(TimeText.precise(b.span.start))–\(TimeText.precise(b.span.end))") { m.removeBlur(b.id) } }
+                                ForEach(m.plan.timeline.cuts, id: \.start) { c in chip("Cut \(TimeText.precise(c.start))–\(TimeText.precise(c.end))") { m.removeCut(c) }.transition(.scale(scale: 0.85).combined(with: .opacity)) }
+                                ForEach(m.plan.blurs) { b in chip("Blur \(TimeText.precise(b.span.start))–\(TimeText.precise(b.span.end))") { m.removeBlur(b.id) }.transition(.scale(scale: 0.85).combined(with: .opacity)) }
                             }
                         }
                     }
-                    Divider()
+                    .springAnimation(value: m.plan.timeline.cuts.count + m.plan.blurs.count)
+                    .springAnimation(value: m.plan.timeline.start > 0 || m.plan.timeline.end < m.duration)
                     HStack(spacing: 10) {
                         Toggle("Automatic zoom", isOn: $m.plan.autoZoom).toggleStyle(.switch).disabled(m.plan.clicks.isEmpty)
                             .help(m.plan.clicks.isEmpty ? "No clicks were noted while this was recorded" : "Zooms in towards each click made while recording")
-                        Text(m.plan.clicks.isEmpty ? "No clicks recorded" : "\(m.plan.clicks.count) clicks").font(.caption).foregroundStyle(.secondary)
+                        Text(m.plan.clicks.isEmpty ? "No clicks recorded" : "\(m.plan.clicks.count) clicks").font(.caption).monospacedDigit().numericTransition().foregroundStyle(.secondary)
                         Slider(value: $m.plan.zoom.scale, in: 1.25...3) { Text("Zoom") }.labelsHidden().frame(width: 110).disabled(!m.plan.autoZoom)
-                        Text(String(format: "%.1f×", m.plan.zoom.scale)).monospacedDigit().font(.caption).frame(width: 34)
+                        Text(String(format: "%.1f×", m.plan.zoom.scale)).monospacedDigit().numericTransition().font(.caption).frame(width: 34)
                         Spacer()
                         if let p = m.progress {
                             ProgressView(value: p).frame(width: 140)
-                            Text("\(Int(p * 100))%").monospacedDigit().font(.caption).frame(width: 36)
+                            Text("\(Int(p * 100))%").monospacedDigit().numericTransition().font(.caption).frame(width: 36)
                             Button("Cancel") { m.cancelExport() }.glassButtonStyle()
                         } else {
-                            Picker("Format", selection: $m.format) { ForEach(RecordingEditModel.Format.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(width: 100)
+                            GlassTabs(selection: $m.format, items: RecordingEditModel.Format.allCases.map { ($0, $0.title, nil) }).fixedSize().accessibilityLabel("Format")
                             if m.format == .mp4 {
                                 Picker("Quality", selection: $m.quality) { ForEach(EditExport.Quality.allCases, id: \.self) { Text($0.title).tag($0) } }.labelsHidden().frame(width: 120)
                             } else { Text("\(Int(m.gifFPS)) fps, \(Int(m.gifWidth)) px").font(.caption).foregroundStyle(.secondary) }
@@ -193,6 +196,7 @@ struct RecordingEditorView: View {
                 }
                 .padding(14)
                 .springAnimation(value: m.progress == nil)
+                .springAnimation(value: m.format)
             }
             .background(Color(nsColor: .underPageBackgroundColor))
         }
@@ -201,7 +205,7 @@ struct RecordingEditorView: View {
     private func chip(_ t: String, remove: @escaping () -> Void) -> some View {
         HStack(spacing: 4) {
             Text(t).font(.caption).monospacedDigit()
-            Button(action: remove) { Image(systemName: "xmark.circle.fill").symbolRenderingMode(.hierarchical) }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Remove \(t)")
+            Button { Motion.animate(remove) } label: { Image(systemName: "xmark.circle.fill").symbolRenderingMode(.hierarchical) }.buttonStyle(.pressable).foregroundStyle(.secondary).accessibilityLabel("Remove \(t)")
         }
         .padding(.leading, 9).padding(.trailing, 5).padding(.vertical, 4)
         // A tinted tag rather than glass: most chips sit in a scroll view, where glass would be clipped.
@@ -229,7 +233,7 @@ private struct BlurOverlay: View {
                     ForEach(m.plan.blurs.filter { $0.span.contains(m.time) }) { b in
                         let r = Self.view(b.rect, in: video)
                         Rectangle().strokeBorder(Color.orange, lineWidth: 2).background(Color.orange.opacity(0.15)).frame(width: r.width, height: r.height).offset(x: r.minX, y: r.minY)
-                        Button { m.removeBlur(b.id) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.white, .orange) }.buttonStyle(.plain)
+                        Button { m.removeBlur(b.id) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.white, .orange) }.buttonStyle(.pressable)
                             .offset(x: r.maxX - 9, y: r.minY - 9).accessibilityLabel("Remove blur")
                     }
                     if let d = drag { Rectangle().strokeBorder(Color.orange, style: StrokeStyle(lineWidth: 2, dash: [5, 3])).frame(width: d.width, height: d.height).offset(x: d.minX, y: d.minY) }

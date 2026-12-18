@@ -71,30 +71,43 @@ final class TextClarityFeature: Feature {
 struct TextClaritySettings: View {
     @ObservedObject var f: TextClarityFeature
     @State private var advice: [(String, String)] = []
+    private static let symbols = ["textformat", "textformat.size.smaller", "textformat.size", "bold"]
+    private func tabs(_ value: Binding<TextClarityFeature.Level>) -> some View {
+        GlassTabs(selection: value, items: TextClarityFeature.Level.allCases.map { ($0, $0.title, Self.symbols[$0.rawValue]) })
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsGroup("Font smoothing", footer: "Reopen an app to see the change there.") {
-                Picker("Font smoothing", selection: $f.level) { ForEach(TextClarityFeature.Level.allCases, id: \.self) { Text($0.title).tag($0) } }
-                    .pickerStyle(.segmented).labelsHidden().onChange(of: f.level) { if f.isRunning { f.apply() } }
-            }
-            SettingsGroup("External displays", footer: "Switches by itself when a monitor is connected or disconnected.") {
-                ToggleRow("Different level with an external display", isOn: $f.differentWithExternal).onChange(of: f.differentWithExternal) { if f.isRunning { f.apply() } }
+                tabs($f.level).onChange(of: f.level) { if f.isRunning { f.apply() } }
+                    .accessibilityElement(children: .contain).accessibilityLabel("Font smoothing")
+                ToggleRow("Different level with an external display", detail: "Switches by itself when a monitor is connected or disconnected.", isOn: $f.differentWithExternal)
+                    .onChange(of: f.differentWithExternal) { if f.isRunning { f.apply() } }
                 if f.differentWithExternal {
-                    Picker("With an external display", selection: $f.externalLevel) { ForEach(TextClarityFeature.Level.allCases, id: \.self) { Text($0.title).tag($0) } }
-                        .pickerStyle(.segmented).labelsHidden().onChange(of: f.externalLevel) { if f.isRunning { f.apply() } }
+                    tabs($f.externalLevel).onChange(of: f.externalLevel) { if f.isRunning { f.apply() } }
+                        .accessibilityElement(children: .contain).accessibilityLabel("With an external display")
+                        .rowTransition()
                 }
+            }
+            .springAnimation(value: f.differentWithExternal)
+            if f.showAdvice {
+                SettingsGroup("Your displays") {
+                    ForEach(advice, id: \.0) { a in
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: "display").foregroundStyle(.secondary).accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) { Text(a.0); Text(a.1).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                        }
+                    }
+                }
+                .transition(.opacity)
             }
             SettingsGroup("Behaviour") {
                 ToggleRow("Put back when this app quits", detail: "Otherwise the setting stays while the app is closed.", isOn: $f.revertOnQuit)
-                ToggleRow("Tell me when it changes", isOn: $f.toasts)
                 ToggleRow("Advice for each display", isOn: $f.showAdvice)
+                ToggleRow("Tell me when it changes", isOn: $f.toasts)
             }
-            if f.showAdvice {
-                SettingsGroup("Your displays") {
-                    ForEach(advice, id: \.0) { a in VStack(alignment: .leading, spacing: 2) { Text(a.0); Text(a.1).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }
-                }
-            }
-        }.onAppear { advice = f.advice }
+        }
+        .springAnimation(value: f.showAdvice)
+        .onAppear { advice = f.advice }
     }
 }
 
@@ -231,13 +244,13 @@ struct DisconnectTrial: View {
                 }
             }
             HStack {
-                Button("Turn Back On") { f.finish(keep: false) }.keyboardShortcut(.cancelAction).deskButtonStyle()
-                Button("Keep Off") { f.finish(keep: true) }.keyboardShortcut(.defaultAction).deskButtonStyle(prominent: true)
-            }.controlSize(.large).deskGroup()
+                Button("Turn Back On") { f.finish(keep: false) }.keyboardShortcut(.cancelAction).glassButtonStyle()
+                Button("Keep Off") { f.finish(keep: true) }.keyboardShortcut(.defaultAction).glassButtonStyle(prominent: true)
+            }.controlSize(.large).glassGroup()
         }
         .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .deskCard(radius: GlassStyle.panel)
-        .deskAnimation(f.trial)
+        .glassCard(radius: GlassStyle.panel)
+        .springAnimation(value: f.trial)
     }
 }
 
@@ -245,28 +258,47 @@ struct DisconnectSettings: View {
     @ObservedObject var f: DisplayDisconnectFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SettingsGroup("Displays", footer: f.isRunning ? nil : "Turn this on to use the buttons.") {
+            if !f.isRunning { StatusStrip("Turn this on to use the buttons.", symbol: "power") }
+            SettingsGroup("Displays") {
                 ForEach(NSScreen.screens, id: \.displayID) { s in
-                    HStack {
-                        Image(systemName: CGDisplayIsBuiltin(s.displayID) != 0 ? "laptopcomputer" : "display"); Text(s.deskName); Spacer()
-                        Button(f.covered.contains(s.displayID) ? "Show" : "Black Out") { f.toggleCover(s) }
-                        Button("Disconnect") { f.disconnect(s) }.disabled(NSScreen.screens.count < 2)
+                    let covered = f.covered.contains(s.displayID)
+                    HStack(spacing: 10) {
+                        Image(systemName: CGDisplayIsBuiltin(s.displayID) != 0 ? "laptopcomputer" : "display").frame(width: 20).accessibilityHidden(true)
+                        Text(s.deskName)
+                        if covered { GlassBadge("Blacked out", color: .secondary, icon: "moon.fill") }
+                        Spacer()
+                        Button(covered ? "Show" : "Black Out", systemImage: covered ? "eye" : "moon.fill") { f.toggleCover(s) }
+                            .contentTransition(.symbolEffect(.replace))
+                        Button("Disconnect", systemImage: "bolt.horizontal.circle") { f.disconnect(s) }.disabled(NSScreen.screens.count < 2)
                     }
+                    .labelStyle(.titleAndIcon)
+                    .rowTransition()
                 }
-                ForEach(f.off) { d in HStack { Image(systemName: "display").foregroundStyle(.tertiary); Text("\(d.name) (off)").foregroundStyle(.secondary); Spacer(); Button("Reconnect") { f.reconnect(d.id) } } }
-            }.disabled(!f.isRunning)
-            SettingsGroup("Black-out", footer: "Applies to displays covered from now on. Below 100% the display stays usable, and the cover lets clicks through when no click is needed to remove it.") {
+                ForEach(f.off) { d in
+                    HStack(spacing: 10) {
+                        Image(systemName: "display").foregroundStyle(.tertiary).frame(width: 20).accessibilityHidden(true)
+                        Text(d.name).foregroundStyle(.secondary)
+                        GlassBadge("Off", color: .orange, icon: "power")
+                        Spacer()
+                        Button("Reconnect", systemImage: "bolt.horizontal.circle.fill") { f.reconnect(d.id) }.labelStyle(.titleAndIcon).glassButtonStyle(prominent: true)
+                    }
+                    .rowTransition()
+                }
+            }
+            .disabled(!f.isRunning)
+            .springAnimation(value: f.off.map(\.id))
+            .springAnimation(value: f.covered)
+            SettingsGroup("Black-out", footer: "Applies to displays covered from now on. Below 100% the display stays usable and lets clicks through when no click is needed to remove it.") {
+                TabsRow("Show again with", value: $f.clicksToShow, options: [1, 2, 0], label: { [1: "Click", 2: "Double-click", 0: "Command only"][$0] ?? "" })
                 ColorRow("Colour", value: $f.coverColor, allowsAccent: false, supportsOpacity: false)
-                SliderRow("Opacity", value: $f.coverOpacity, in: 0.2...1) { "\(Int($0 * 100))%" }
-                SettingsRow("Show again with") {
-                    Picker("Show again with", selection: $f.clicksToShow) { Text("A click").tag(1); Text("A double-click").tag(2); Text("Only the command").tag(0) }.fixedSize()
-                }
+                DetailSlider("Opacity", value: $f.coverOpacity, in: 0.2...1) { "\(Int($0 * 100))%" }
                 ToggleRow("Show messages", isOn: $f.toasts)
             }
             SettingsGroup("Disconnecting") {
                 DetailSlider("Comes back unless kept within", value: .double($f.trialSeconds), in: 5...60, step: 1) { "\(Int($0)) s" }
             }
         }
+        .springAnimation(value: f.isRunning)
     }
 }
 
@@ -353,26 +385,35 @@ final class AppBrightnessFeature: Feature {
 
 struct AppBrightnessSettings: View {
     @ObservedObject var f: AppBrightnessFeature
+    private func add(_ id: String) { if !f.rules.contains(where: { $0.bundleID == id }) { f.rules.append(BrightnessRule(bundleID: id, level: f.defaultLevel)) } }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-        SettingsGroup("Behaviour") {
-            ChoiceRow("Displays", value: $f.displays, options: DisplaySet.allCases, label: \.title)
-            ToggleRow("Go back when leaving the app", detail: "Off keeps the app's brightness until you change it.", isOn: $f.restoreOnLeave)
-            SliderRow("Fade", value: $f.fade, in: 0...2) { $0 < 0.05 ? "Off" : String(format: "%.1f s", $0) }
-            SliderRow("New apps start at", value: $f.defaultLevel, in: 0...1) { "\(Int($0 * 100))%" }
-            ToggleRow("Show a message", isOn: $f.toasts)
-        }
-        SettingsGroup("Apps", footer: "The previous brightness comes back when you switch to an app that is not listed.") {
-            if f.rules.isEmpty { Text("No apps added").foregroundStyle(.secondary) }
-            ForEach($f.rules) { $r in
-                HStack {
-                    AppIcon(bundleID: r.bundleID); Text(AppNames.name(r.bundleID)).lineLimit(1); Spacer()
-                    Slider(value: $r.level, in: 0...1).frame(width: 160).accessibilityLabel("Brightness"); Text("\(Int(r.level * 100))%").monospacedDigit().frame(width: 44, alignment: .trailing)
-                    GlassIconButton("minus", "Remove", tint: .red) { f.rules.removeAll { $0.id == r.id } }
+            SettingsGroup("Apps", footer: "The previous brightness comes back when you switch to an app that is not listed.") {
+                if f.rules.isEmpty {
+                    EmptyStateView("No apps added", message: "Give an app its own brightness.", symbol: "sun.max",
+                                   action: ("Add App…", { if let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier { add(id) } }))
+                        .padding(-12).transition(.opacity)
+                } else {
+                    ForEach($f.rules) { $r in
+                        HStack {
+                            AppIcon(bundleID: r.bundleID); Text(AppNames.name(r.bundleID)).lineLimit(1); Spacer()
+                            Slider(value: $r.level, in: 0...1).frame(width: 160).accessibilityLabel("Brightness for \(AppNames.name(r.bundleID))")
+                            Text("\(Int(r.level * 100))%").monospacedDigit().numericTransition().frame(width: 44, alignment: .trailing)
+                            RemoveButton("Remove \(AppNames.name(r.bundleID))") { f.rules.removeAll { $0.id == r.id } }
+                        }
+                        .rowTransition()
+                    }
+                    AddAppButton { add($0) }
                 }
             }
-            AddAppButton { id in if !f.rules.contains(where: { $0.bundleID == id }) { f.rules.append(BrightnessRule(bundleID: id, level: f.defaultLevel)) } }
-        }
+            .springAnimation(value: f.rules.map(\.id))
+            SettingsGroup("Behaviour") {
+                TabsRow("Displays", value: $f.displays, options: DisplaySet.allCases, label: \.shortTitle)
+                ToggleRow("Go back when leaving the app", detail: "Off keeps the app's brightness until you change it.", isOn: $f.restoreOnLeave)
+                DetailSlider("Fade", value: $f.fade, in: 0...2) { $0 < 0.05 ? "Off" : String(format: "%.1f s", $0) }
+                DetailSlider("New apps start at", value: $f.defaultLevel, in: 0...1) { "\(Int($0 * 100))%" }
+                ToggleRow("Show a message", isOn: $f.toasts)
+            }
         }
     }
 }
@@ -382,6 +423,8 @@ enum DisplaySet: String, CaseIterable, Codable, Identifiable {
     case all, builtIn, external
     var id: String { rawValue }
     var title: String { switch self { case .all: "Every display"; case .builtIn: "Built-in display only"; case .external: "External displays only" } }
+    /// For tabs.
+    var shortTitle: String { switch self { case .all: "All"; case .builtIn: "Built-in"; case .external: "External" } }
     func includes(builtin: Bool) -> Bool { self == .all || (self == .builtIn) == builtin }
 }
 
@@ -482,21 +525,32 @@ struct XDRSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsGroup {
-                SliderRow("Extra brightness", value: $f.boost, in: 1...2) { "\(Int(($0 - 1) * 100))%" }.onChange(of: f.boost) { if f.isRunning { f.update() } }
-            }
-            SettingsGroup("Pause", footer: "While paused the picture has normal brightness.") {
-                ToggleRow("On battery", isOn: $f.offOnBattery)
-                if f.offOnBattery { SliderRow("Only below", value: $f.batteryBelow, in: 10...100) { $0 >= 100 ? "Always" : "\(Int($0))%" } }
-                ToggleRow("When the Mac runs hot", detail: "macOS also lowers it by itself when the panel is hot.", isOn: $f.pauseWhenHot)
+                HStack(spacing: 12) {
+                    IconTile("sun.max.trianglebadge.exclamationmark", color: .orange, size: 34)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Extra brightness").font(.headline)
+                        Text("Above the usual maximum, on displays with XDR headroom.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text("+\(Int((f.boost - 1) * 100))%").font(.title2.weight(.semibold)).monospacedDigit()
+                        .numericTransition().springAnimation(value: Int((f.boost - 1) * 100), Motion.snappy)
+                }
+                Slider(value: $f.boost, in: 1...2) { Text("Extra brightness") }.onChange(of: f.boost) { if f.isRunning { f.update() } }
             }
             SettingsGroup("Your displays") {
                 ForEach(NSScreen.screens, id: \.displayID) { s in
                     if XDRBrightnessFeature.supports(s) {
                         let uuid = DisplayID.uuid(s.displayID)
                         ToggleRow(s.deskName, isOn: Binding(get: { !f.excludedDisplays.contains(uuid) }, set: { f.setDisplay(uuid, on: $0) }))
-                    } else { SettingsRow(s.deskName) { Text("No XDR headroom").foregroundStyle(.secondary) } }
+                    } else { SettingsRow(s.deskName) { GlassBadge("No XDR headroom", icon: "minus.circle") } }
                 }
             }
+            SettingsGroup("Pause", footer: "While paused the picture has normal brightness.") {
+                ToggleRow("On battery", isOn: $f.offOnBattery)
+                if f.offOnBattery { DetailSlider("Only below", value: $f.batteryBelow, in: 10...100) { $0 >= 100 ? "Always" : "\(Int($0))%" }.rowTransition() }
+                ToggleRow("When the Mac runs hot", detail: "macOS also lowers it by itself when the panel is hot.", isOn: $f.pauseWhenHot)
+            }
+            .springAnimation(value: f.offOnBattery)
             AppListEditor("Paused in these apps", apps: $f.pausedApps, footer: "For example video players, where HDR content would clip.")
         }
     }
@@ -608,26 +662,36 @@ struct NightTintSettings: View {
     private func refresh() { if f.isRunning { f.update() } }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if f.isRunning {
+                StatusStrip(f.active ? "Tint is on now" : "Tint is off now", symbol: f.active ? "moon.stars.fill" : "moon.zzz", color: f.active ? .orange : .secondary)
+            }
             SettingsGroup("Tint") {
-                Picker("Tint", selection: $f.mode) { ForEach(NightTintFeature.Mode.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden().onChange(of: f.mode) { refresh() }
-                if f.mode == .warm { SliderRow("Colour temperature", value: $f.kelvin, in: 1500...6500) { "\(Int($0)) K" }.onChange(of: f.kelvin) { refresh() } }
-                if f.mode == .red { SliderRow("Strength", value: $f.red, in: 0...1) { "\(Int($0 * 100))%" }.onChange(of: f.red) { refresh() } }
-                SliderRow("Also darken", value: $f.darken, in: 0...0.8) { $0 < 0.005 ? "Off" : "\(Int($0 * 100))%" }.onChange(of: f.darken) { refresh() }
-                ChoiceRow("Displays", detail: f.mode == .grey ? "Greyscale always affects every display." : nil, value: $f.displays, options: DisplaySet.allCases, label: \.title)
+                GlassTabs(selection: $f.mode, items: NightTintFeature.Mode.allCases.map { ($0, $0.title, $0 == .warm ? "sun.horizon.fill" : $0 == .red ? "drop.fill" : "circle.lefthalf.filled") })
+                    .onChange(of: f.mode) { refresh() }
+                    .accessibilityElement(children: .contain).accessibilityLabel("Tint")
+                if f.mode == .warm { DetailSlider("Colour temperature", value: $f.kelvin, in: 1500...6500) { "\(Int($0)) K" }.onChange(of: f.kelvin) { refresh() }.rowTransition() }
+                if f.mode == .red { DetailSlider("Strength", value: $f.red, in: 0...1) { "\(Int($0 * 100))%" }.onChange(of: f.red) { refresh() }.rowTransition() }
+                DetailSlider("Also darken", value: $f.darken, in: 0...0.8) { $0 < 0.005 ? "Off" : "\(Int($0 * 100))%" }.onChange(of: f.darken) { refresh() }
+                TabsRow("Displays", detail: f.mode == .grey ? "Greyscale always affects every display." : nil, value: $f.displays, options: DisplaySet.allCases, label: \.shortTitle)
                     .onChange(of: f.displays) { refresh() }
             }
+            .springAnimation(value: f.mode)
             SettingsGroup("Schedule") {
                 SettingsRow("Only at certain times") { Toggle("Only at certain times", isOn: $f.scheduled).toggleStyle(.switch).onChange(of: f.scheduled) { refresh() } }
                 if f.scheduled {
-                    SettingsRow("From") { DatePicker("From", selection: time(\.from), displayedComponents: .hourAndMinute) }
-                    SettingsRow("To") { DatePicker("To", selection: time(\.to), displayedComponents: .hourAndMinute) }
-                    DetailSlider("Fade in and out over", value: .double($f.fadeMinutes), in: 0...120, step: 5) { $0 < 1 ? "Off" : "\(Int($0)) min" }
-                        .onChange(of: f.fadeMinutes) { refresh() }
-                    ToggleRow("Tell me when it starts and ends", isOn: $f.toasts)
+                    Group {
+                        SettingsRow("From") { DatePicker("From", selection: time(\.from), displayedComponents: .hourAndMinute) }
+                        SettingsRow("To") { DatePicker("To", selection: time(\.to), displayedComponents: .hourAndMinute) }
+                        DetailSlider("Fade in and out over", value: .double($f.fadeMinutes), in: 0...120, step: 5) { $0 < 1 ? "Off" : "\(Int($0)) min" }
+                            .onChange(of: f.fadeMinutes) { refresh() }
+                        ToggleRow("Tell me when it starts and ends", isOn: $f.toasts)
+                    }
+                    .rowTransition()
                 }
-                if f.isRunning { Text(f.active ? "On now" : "Off now").font(.caption).foregroundStyle(.secondary) }
             }
+            .springAnimation(value: f.scheduled)
             AppListEditor("Off in these apps", apps: $f.excluded)
         }
+        .springAnimation(value: f.active)
     }
 }

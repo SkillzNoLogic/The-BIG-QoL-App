@@ -43,7 +43,7 @@ public struct SliderRow: View {
     }
     public var body: some View {
         SettingsRow(title) {
-            HStack { Slider(value: $value, in: range) { Text(title) }.frame(width: 180); Text(format(value)).monospacedDigit().frame(width: 52, alignment: .trailing) }
+            HStack { Slider(value: $value, in: range) { Text(title) }.frame(width: 180); Text(format(value)).monospacedDigit().numericTransition().frame(width: 52, alignment: .trailing) }
         }
     }
 }

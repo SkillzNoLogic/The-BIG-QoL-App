@@ -128,17 +128,17 @@ struct ExtensionsSettings: View {
     }
     var body: some View {
         SettingsGroup("Scripts", footer: "Each script needs a first line such as #!/bin/bash and a comment “# @title Name”. Optional: @mode (fullOutput, compact, silent), @packageName, @icon, @needsConfirmation, @argument1…3.") {
-            SettingsRow("Folder", detail: f.directory.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { HStack { Button("Choose…") { f.choose() }; Button("Open") { NSWorkspace.shared.open(f.directory) } } }
-            if f.scripts.isEmpty { Text(f.isRunning ? "No scripts in this folder yet." : "Turn the feature on to see your scripts.").foregroundStyle(.secondary) }
+            SettingsRow("Folder", detail: f.directory.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { HStack { Button("Choose…", systemImage: "folder") { f.choose() }.glassButtonStyle(); Button("Open") { NSWorkspace.shared.open(f.directory) }.glassButtonStyle() }.glassGroup() }
+            if f.scripts.isEmpty { EmptyStateView(f.isRunning ? "No scripts yet" : "Turned off", message: f.isRunning ? "Add a script to the folder, or start from the example." : "Turn the feature on to see your scripts.", symbol: "terminal").padding(-12) }
             ForEach(f.scripts) { s in SettingsRow(s.title, detail: "\(s.details ?? (s.path as NSString).lastPathComponent) · \(s.mode.rawValue)") { Toggle("Show \(s.title)", isOn: shown(s)) } }
-            HStack { Button("Add Example", systemImage: "plus") { f.addSample() }; Button("Reload") { f.reload() }.disabled(!f.isRunning) }
+            HStack { Button("Add Example", systemImage: "plus") { f.addSample() }.glassButtonStyle(); Button("Reload", systemImage: "arrow.clockwise") { f.reload() }.glassButtonStyle().disabled(!f.isRunning) }.glassGroup()
         }
         SettingsGroup("Running", footer: "Scripts that take longer than the time limit are stopped.") {
             SettingsRow("Time limit") { Picker("", selection: $f.timeout) { ForEach([10.0, 30, 60, 300, 900, 3600], id: \.self) { Text(Dates.duration($0)) } }.frame(width: 120) }
             SettingsRow("Always ask before running", detail: "Also for scripts without @needsConfirmation.") { Toggle("", isOn: $f.alwaysConfirm) }
             SettingsRow("Message when a silent script ends", detail: "Shows its last line of output.") { Toggle("", isOn: $f.notifySilent) }
             SettingsRow("Extra PATH folders", detail: "Searched before the standard ones; separate with “:”.") { TextField("~/bin:/opt/tools", text: $f.extraPath).textFieldStyle(.roundedBorder).frame(width: 200) }
-            SettingsRow("Subfolder depth", detail: "How deep inside the folder scripts are looked for.") { Stepper("\(f.depth)", value: $f.depth, in: 0...6).onChange(of: f.depth) { if f.isRunning { f.reload() } } }
+            SettingsRow("Subfolder depth", detail: "How deep inside the folder scripts are looked for.") { CountStepper("\(f.depth)", value: $f.depth, in: 0...6).onChange(of: f.depth) { if f.isRunning { f.reload() } } }
         }
     }
 }

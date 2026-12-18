@@ -100,18 +100,19 @@ private struct OCRGrabView: View {
     @ObservedObject var f: OCRGrab
     var body: some View {
         SettingsGroup("Text") {
-            SettingsRow("Keep line breaks") { Toggle("Keep line breaks", isOn: $f.keepBreaks).toggleStyle(.switch) }
-            if f.keepBreaks { ToggleRow(title: "Join words split at a line end", detail: "“exam-” and “ple” become “example”.", isOn: $f.joinHyphens) }
+            ToggleRow(title: "Keep line breaks", isOn: $f.keepBreaks)
+            if f.keepBreaks { ToggleRow(title: "Join words split at a line end", detail: "“exam-” and “ple” become “example”.", isOn: $f.joinHyphens).listRowTransition() }
             ToggleRow(title: "Add to the clipboard", detail: "Collect text from several places: each grab is added after the text already copied.", isOn: $f.append)
         }
-        SettingsGroup("Recognition", footer: "Everything is read on this Mac.") {
-            ToggleRow(title: "Fast", detail: "Quicker, but makes more mistakes.", isOn: $f.fast)
-            ToggleRow(title: "Correct spelling", detail: "Off suits code, serial numbers and names.", isOn: $f.correction)
-        }
+        .springAnimation(value: f.keepBreaks)
         SettingsGroup("Codes and feedback") {
-            SettingsRow("Offer to open links in QR codes") { Toggle("Offer to open links", isOn: $f.offerLinks).toggleStyle(.switch) }
+            ToggleRow(title: "Offer to open links in QR codes", isOn: $f.offerLinks)
             ToggleRow(title: "Show what was copied", isOn: $f.toast)
             SoundRow(title: "Sound", sound: $f.sound)
+        }
+        SettingsGroup("Advanced", footer: "Everything is read on this Mac.") {
+            ToggleRow(title: "Fast", detail: "Quicker, but makes more mistakes.", isOn: $f.fast)
+            ToggleRow(title: "Correct spelling", detail: "Off suits code, serial numbers and names.", isOn: $f.correction)
         }
     }
 }
@@ -185,11 +186,13 @@ struct ColorTile: View {
         VStack(alignment: .leading, spacing: 6) {
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(22), spacing: 6), count: 5), alignment: .leading, spacing: 6) {
                 Button { f.pick() } label: { Image(systemName: "eyedropper").font(.system(size: 11, weight: .semibold)).frame(width: 22, height: 22).contentShape(.circle) }
-                    .buttonStyle(.plain).glassSurface(Circle(), interactive: true).help("Pick Colour").accessibilityLabel("Pick colour")
-                ForEach(f.history.prefix(14), id: \.self) { ColorSwatch(color: $0, size: 22, f: f) }
+                    .buttonStyle(.pressable).glassSurface(Circle(), interactive: true).hoverLift(1.08).help("Pick Colour").accessibilityLabel("Pick colour")
+                ForEach(f.history.prefix(14), id: \.self) { ColorSwatch(color: $0, size: 22, f: f).transition(.scale.combined(with: .opacity)) }
             }
             if f.history.isEmpty { Text("Picked colours appear here.").font(.caption).foregroundStyle(.secondary) }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .springAnimation(value: f.history)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 private struct ColorSwatch: View {
@@ -201,34 +204,44 @@ private struct ColorSwatch: View {
             shape.fill(color.color).overlay(shape.strokeBorder(.primary.opacity(0.18), lineWidth: 0.5))
                 .shadow(color: .black.opacity(0.15), radius: 1.5, y: 0.5).frame(width: size, height: size)
         }
-            .buttonStyle(.plain).help(f.text(color)).accessibilityLabel("Copy \(f.text(color))")
+        .buttonStyle(.pressable).hoverLift(1.1).help(f.text(color)).accessibilityLabel("Copy \(f.text(color))")
     }
 }
 private struct ColorPickerView: View {
     @ObservedObject var f: ColorPickerTool
     var body: some View {
         SettingsGroup {
-            SettingsRow("Copy as") { Picker("Copy as", selection: $f.format) { ForEach(ColorFormat.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 120) }
-            if f.format == .hex {
-                ToggleRow(title: "Capital letters", detail: f.text(CodableColor(r: 1, g: 0.75, b: 0)), isOn: $f.uppercase)
-                ToggleRow(title: "Start with #", isOn: $f.hash)
-            }
             Button { f.pick() } label: { Label("Pick Colour", systemImage: "eyedropper") }.glassButtonStyle(prominent: true).disabled(!f.isRunning)
+            TabsRow(title: "Copy as", selection: $f.format, items: ColorFormat.allCases.map { ($0, $0.title, nil) })
+            if f.format == .hex {
+                Group {
+                    ToggleRow(title: "Capital letters", detail: f.text(CodableColor(r: 1, g: 0.75, b: 0)), isOn: $f.uppercase)
+                    ToggleRow(title: "Start with #", isOn: $f.hash)
+                }
+                .listRowTransition()
+            }
         }
-        SettingsGroup("Feedback") {
-            ToggleRow(title: "Show the copied code", isOn: $f.toast)
-            SoundRow(title: "Sound", sound: $f.sound)
-        }
+        .springAnimation(value: f.format)
         SettingsGroup("History") {
-            if f.history.isEmpty { Text("Picked colours appear here.").foregroundStyle(.secondary) }
-            SettingsRow("Keep") { Picker("Keep", selection: $f.limit) { ForEach([6, 12, 24, 48, 96], id: \.self) { Text("\($0) colours").tag($0) } }.frame(width: 120) }
+            if f.history.isEmpty {
+                EmptyStateView("No colours yet", message: "Picked colours appear here. Click one to copy it again.", symbol: "eyedropper.halffull").listRowTransition()
+            }
             ForEach(f.history.prefix(12), id: \.self) { c in
                 HStack(spacing: 10) {
                     ColorSwatch(color: c, size: 24, f: f); Text(f.text(c)).monospaced().textSelection(.enabled); Spacer()
-                    Menu("Copy") { ForEach(ColorFormat.allCases, id: \.self) { k in Button("\(k.title): \(f.text(c, as: k))") { Clip.copy(f.text(c, as: k)) } } }.frame(width: 80)
+                    Menu("Copy") { ForEach(ColorFormat.allCases, id: \.self) { k in Button("\(k.title): \(f.text(c, as: k))") { Clip.copy(f.text(c, as: k)) } } }.fixedSize()
                 }
+                .insetRow().listRowTransition()
             }
-            if !f.history.isEmpty { Button(role: .destructive) { f.history = [] } label: { Label("Clear History", systemImage: "trash") }.glassButtonStyle() }
+            TabsRow(title: "Keep", detail: "Colours in the history.", selection: $f.limit, items: [6, 12, 24, 48, 96].map { ($0, "\($0)", nil) })
+            if !f.history.isEmpty {
+                Button(role: .destructive) { Motion.animate { f.history = [] } } label: { Label("Clear History", systemImage: "trash") }.glassButtonStyle()
+            }
+        }
+        .springAnimation(value: f.history)
+        SettingsGroup("Feedback") {
+            ToggleRow(title: "Show the copied code", isOn: $f.toast)
+            SoundRow(title: "Sound", sound: $f.sound)
         }
     }
 }
@@ -337,15 +350,17 @@ private final class RulerView: NSView {
 private struct PixelRulerView: View {
     @ObservedObject var f: PixelRuler
     var body: some View {
-        SettingsGroup(footer: "Hold Shift for a straight line. Esc or a right click closes the ruler.") { Button { f.open() } label: { Label("Measure", systemImage: "ruler") }.glassButtonStyle(prominent: true).disabled(!f.isRunning) }
-        SettingsGroup("Appearance") {
-            OptionalColorRow(title: "Colour", color: $f.color, fallback: .systemRed)
-            SliderRow("Tint the screen", value: $f.dim, in: 0.01...0.4) { "\(Int(($0 * 100).rounded()))%" }
-            SettingsRow("Show") { Picker("Show", selection: $f.units) { ForEach(Measurement.Units.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 170) }
+        SettingsGroup(footer: "Hold Shift for a straight line. Esc or a right click closes the ruler.") {
+            Button { f.open() } label: { Label("Measure", systemImage: "ruler") }.glassButtonStyle(prominent: true).disabled(!f.isRunning)
+            TabsRow(title: "Show", selection: $f.units, items: [(Measurement.Units.both, "Both", nil), (.points, "Points", nil), (.pixels, "Pixels", nil)])
         }
         SettingsGroup("After measuring") {
             ToggleRow(title: "Copy the measurement", isOn: $f.copyOnRelease)
             ToggleRow(title: "Close the ruler", isOn: $f.closeAfter)
+        }
+        SettingsGroup("Appearance") {
+            OptionalColorRow(title: "Colour", color: $f.color, fallback: .systemRed)
+            SliderRow("Tint the screen", value: $f.dim, in: 0.01...0.4) { "\(Int(($0 * 100).rounded()))%" }
         }
     }
 }

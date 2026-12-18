@@ -190,9 +190,9 @@ struct VideoWakeSettings: View {
                 SettingsRow("Last wake") { Text(f.lastResult ?? "Nothing yet").foregroundStyle(.secondary) }
             }
             SettingsGroup("Timing") {
-                SliderRow("Wait for sound at most", value: $f.timeout, in: 3...30) { "\(Int($0)) s" }
-                SliderRow("Extra pause before playing", value: $f.resumeDelay, in: 0...3) { $0 < 0.05 ? "None" : String(format: "%.1f s", $0) }
-                SliderRow("Skip naps shorter than", value: $f.minSleepMinutes, in: 0...30) { $0 < 0.5 ? "Off" : "\(Int($0)) min" }
+                DetailSlider("Wait for sound at most", value: $f.timeout, in: 3...30) { "\(Int($0)) s" }
+                DetailSlider("Extra pause before playing", value: $f.resumeDelay, in: 0...3) { $0 < 0.05 ? "None" : String(format: "%.1f s", $0) }
+                DetailSlider("Skip naps shorter than", value: $f.minSleepMinutes, in: 0...30) { $0 < 0.5 ? "Off" : "\(Int($0)) min" }
             }
             SettingsGroup("Behaviour", footer: "Changes to the display option take effect the next time the feature starts.") {
                 ToggleRow("Also when only the displays sleep", detail: "Pause when the displays turn off and wait for sound when they turn on.", isOn: $f.displaySleep)
@@ -294,34 +294,50 @@ final class SleepHooksFeature: Feature {
 
 struct SleepHooksSettings: View {
     @ObservedObject var f: SleepHooksFeature
+    private var addMenu: some View {
+        Menu {
+            if f.shortcuts.isEmpty { Text("No shortcuts found in the Shortcuts app") }
+            ForEach(f.shortcuts, id: \.self) { s in Button(s) { f.hooks.append(PowerHook(shortcut: s)) } }
+        } label: { Label("Add Shortcut", systemImage: "plus") }
+        .fixedSize()
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-        SettingsGroup("Shortcuts", footer: "Untick a shortcut to pause it without removing it. The power menu limits it to battery or the adapter.") {
-            if f.hooks.isEmpty { Text("No shortcuts added").foregroundStyle(.secondary) }
-            ForEach($f.hooks) { $h in
-                HStack {
-                    Toggle("On", isOn: Binding(get: { h.paused != true }, set: { h.paused = $0 ? nil : true })).toggleStyle(.checkbox).labelsHidden()
-                        .accessibilityLabel("Run \(h.shortcut)")
-                    Picker("When", selection: $h.event) { ForEach(PowerHook.Event.allCases, id: \.self) { Text($0.title).tag($0) } }.labelsHidden().fixedSize()
-                    Image(systemName: "arrow.right").foregroundStyle(.secondary).accessibilityHidden(true)
-                    Text(h.shortcut).lineLimit(1).foregroundStyle(h.paused == true ? .secondary : .primary); Spacer()
-                    Picker("Power", selection: Binding(get: { h.power ?? .any }, set: { h.power = $0 == .any ? nil : $0 })) {
-                        ForEach(PowerHook.Power.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }.labelsHidden().fixedSize()
-                    GlassIconButton("minus", "Remove", tint: .red) { f.hooks.removeAll { $0.id == h.id } }
+            SettingsGroup("Shortcuts", footer: "Untick a shortcut to pause it without removing it. The power menu limits it to battery or the adapter.") {
+                if f.hooks.isEmpty {
+                    VStack(spacing: 10) {
+                        EmptyStateView("No shortcuts added", message: "Run a shortcut from the Shortcuts app when the Mac sleeps, wakes or changes power.", symbol: "bolt.badge.clock")
+                            .padding(-12)
+                        addMenu.glassButtonStyle(prominent: true)
+                    }
+                    .frame(maxWidth: .infinity).transition(.opacity)
+                } else {
+                    ForEach($f.hooks) { $h in
+                        HStack {
+                            Toggle("On", isOn: Binding(get: { h.paused != true }, set: { h.paused = $0 ? nil : true })).toggleStyle(.checkbox).labelsHidden()
+                                .accessibilityLabel("Run \(h.shortcut)")
+                            Picker("When", selection: $h.event) { ForEach(PowerHook.Event.allCases, id: \.self) { Text($0.title).tag($0) } }.labelsHidden().fixedSize()
+                            Image(systemName: "arrow.right").foregroundStyle(.secondary).accessibilityHidden(true)
+                            Text(h.shortcut).lineLimit(1).foregroundStyle(h.paused == true ? .secondary : .primary); Spacer()
+                            Picker("Power", selection: Binding(get: { h.power ?? .any }, set: { h.power = $0 == .any ? nil : $0 })) {
+                                ForEach(PowerHook.Power.allCases, id: \.self) { Text($0.title).tag($0) }
+                            }.labelsHidden().fixedSize()
+                            RemoveButton("Remove \(h.shortcut)") { f.hooks.removeAll { $0.id == h.id } }
+                        }
+                        .rowTransition()
+                    }
+                    addMenu
                 }
             }
-            Menu("Add Shortcut") {
-                if f.shortcuts.isEmpty { Text("No shortcuts found in the Shortcuts app") }
-                ForEach(f.shortcuts, id: \.self) { s in Button(s) { f.hooks.append(PowerHook(shortcut: s)) } }
-            }.fixedSize()
-        }
-        SettingsGroup("Timing", footer: "Lid and power changes are checked this often. Before sleep there is never a delay.") {
-            SliderRow("Wait after waking", value: $f.wakeDelay, in: 0...30) { $0 < 0.5 ? "None" : "\(Int($0)) s" }
-            SliderRow("Check lid and power every", value: $f.pollInterval, in: 1...30) { "\(Int($0)) s" }
-            SliderRow("Give up after", value: $f.timeout, in: 10...600) { "\(Int($0)) s" }
-            ToggleRow("Tell me when a shortcut ran", detail: "Failures are always shown.", isOn: $f.toasts)
-        }
+            .springAnimation(value: f.hooks.map(\.id))
+            SettingsGroup("Timing", footer: "Lid and power changes are checked this often. Before sleep there is never a delay.") {
+                DetailSlider("Wait after waking", value: $f.wakeDelay, in: 0...30) { $0 < 0.5 ? "None" : "\(Int($0)) s" }
+                DetailSlider("Check lid and power every", value: $f.pollInterval, in: 1...30) { "\(Int($0)) s" }
+                DetailSlider("Give up after", value: $f.timeout, in: 10...600) { "\(Int($0)) s" }
+            }
+            SettingsGroup("Feedback") {
+                ToggleRow("Tell me when a shortcut ran", detail: "Failures are always shown.", isOn: $f.toasts)
+            }
         }.onAppear { f.loadShortcuts() }
     }
 }

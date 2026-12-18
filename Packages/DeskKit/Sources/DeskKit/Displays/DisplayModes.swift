@@ -167,13 +167,13 @@ struct TrialView: View {
                 Text("Going back in \(n) seconds").font(.callout).monospacedDigit().foregroundStyle(.secondary).contentTransition(.numericText(countsDown: true))
             }
             HStack {
-                Button("Go Back") { f.finish(keep: false) }.keyboardShortcut(.cancelAction).deskButtonStyle()
-                Button("Keep") { f.finish(keep: true) }.keyboardShortcut(.defaultAction).deskButtonStyle(prominent: true)
-            }.controlSize(.large).deskGroup()
+                Button("Go Back") { f.finish(keep: false) }.keyboardShortcut(.cancelAction).glassButtonStyle()
+                Button("Keep") { f.finish(keep: true) }.keyboardShortcut(.defaultAction).glassButtonStyle(prominent: true)
+            }.controlSize(.large).glassGroup()
         }
         .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .deskCard(radius: GlassStyle.panel)
-        .deskAnimation(f.trial)
+        .glassCard(radius: GlassStyle.panel)
+        .springAnimation(value: f.trial)
     }
 }
 
@@ -182,62 +182,111 @@ struct DisplayModesSettings: View {
     @State private var expanded: Set<CGDirectDisplayID> = []
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            if !f.isRunning { Text("Turn this on to see your displays.").foregroundStyle(.secondary) }
-            ForEach(f.displays) { d in card(d) }
+            if !f.isRunning { StatusStrip("Turn this on to see your displays.", symbol: "power") }
+            if f.trial != nil { StatusStrip("Confirm or undo the last change first.", symbol: "hourglass", color: .orange) }
+            ForEach(f.displays) { d in DisplayModesCard(f: f, d: d, expanded: Binding(get: { expanded.contains(d.id) }, set: { if $0 { expanded.insert(d.id) } else { expanded.remove(d.id) } })).rowTransition() }
             if f.isRunning {
-                SettingsGroup("List", footer: "Changes the lists above.") {
+                SettingsGroup("Safety", footer: "Without confirmation a change sticks at once. Only turn this off if every mode works on your displays.") {
+                    ToggleRow("Ask to keep each change", isOn: $f.confirmChanges)
+                    if f.confirmChanges { DetailSlider("Go back after", value: .double($f.trialSeconds), in: 5...60, step: 1) { "\(Int($0)) s" }.rowTransition() }
+                }
+                .springAnimation(value: f.confirmChanges)
+                SettingsGroup("Lists", footer: "Filters the sizes shown above.") {
                     ToggleRow("Show only HiDPI modes", isOn: $f.hiDPIOnly)
                     ToggleRow("Smallest sizes first", isOn: $f.smallestFirst)
                     DetailSlider("Hide sizes narrower than", value: .double($f.minWidth), in: 320...1920, step: 64) { "\(Int($0)) px" }
-                    SliderRow("Hide refresh rates below", value: $f.minHz, in: 0...120) { $0 < 1 ? "Off" : "\(Int($0)) Hz" }
+                    DetailSlider("Hide refresh rates below", value: $f.minHz, in: 0...120) { $0 < 1 ? "Off" : "\(Int($0)) Hz" }
                 }
                 .onChange(of: f.hiDPIOnly) { f.reload() }.onChange(of: f.smallestFirst) { f.reload() }
                 .onChange(of: f.minWidth) { f.reload() }.onChange(of: f.minHz) { f.reload() }
-                SettingsGroup("Safety", footer: "Without confirmation a change sticks at once. Only turn this off if you are sure every mode works on your displays.") {
-                    ToggleRow("Ask to keep each change", isOn: $f.confirmChanges)
-                    if f.confirmChanges { DetailSlider("Go back after", value: .double($f.trialSeconds), in: 5...60, step: 1) { "\(Int($0)) s" } }
-                }
             }
-        }.disabled(f.trial != nil)
+        }
+        .disabled(f.trial != nil)
+        .springAnimation(value: f.displays.map(\.id))
+        .springAnimation(value: f.trial != nil)
     }
-    @ViewBuilder private func card(_ d: DisplayModesInfo) -> some View {
-        SettingsGroup(d.name) {
-            SettingsRow("Now") { Text(d.current.map { "\($0.resolution)\($0.isHiDPI ? " HiDPI" : "")  \($0.rate)" } ?? "Unknown").foregroundStyle(.secondary) }
-            let fav = f.favourites[d.uuid] ?? []
-            let favs = d.groups.filter { $0.modes.contains { fav.contains($0.key) } }
-            ForEach(favs) { row($0, d) }
-            DisclosureGroup("All \(d.groups.count) sizes", isExpanded: Binding(get: { expanded.contains(d.id) }, set: { if $0 { expanded.insert(d.id) } else { expanded.remove(d.id) } })) {
-                VStack(spacing: 6) { ForEach(d.groups) { row($0, d) } }.padding(.top, 6)
-            }
-            Divider()
-            HStack {
-                Button("Make Main") { f.makeMain(d.id) }.disabled(d.isMain || d.mirrorOf != kCGNullDirectDisplay)
-                if d.mirrorOf != kCGNullDirectDisplay, f.virtualFor != d.id { Button("Stop Mirroring") { f.mirror(d.id, of: nil) } }
-                else if f.displays.count > 1, f.virtualFor != d.id {
-                    Menu("Mirror…") { ForEach(f.displays.filter { $0.id != d.id }) { o in Button("Show \(o.name) here") { f.mirror(d.id, of: o.id) } } }.fixedSize()
+}
+
+/// One display: what it shows now, favourite sizes, every size on request, and arrangement actions.
+struct DisplayModesCard: View {
+    @ObservedObject var f: DisplayModesFeature
+    let d: DisplayModesInfo
+    @Binding var expanded: Bool
+    @Namespace private var ns
+    private var mirrored: Bool { d.mirrorOf != kCGNullDirectDisplay }
+    var body: some View {
+        let fav = f.favourites[d.uuid] ?? []
+        let favs = d.groups.filter { $0.modes.contains { fav.contains($0.key) } }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                IconTile(CGDisplayIsBuiltin(d.id) != 0 ? "laptopcomputer" : "display", color: .blue, size: 36)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(d.name).font(.headline).lineLimit(1)
+                        if d.isMain { GlassBadge("Main", color: .accentColor, icon: "menubar.rectangle") }
+                        if mirrored { GlassBadge("Mirrored", color: .purple, icon: "rectangle.on.rectangle") }
+                        if f.virtualFor == d.id { GlassBadge("Virtual HiDPI", color: .orange, icon: "sparkles") }
+                    }
+                    Text(d.current.map { "\($0.resolution)\($0.isHiDPI ? " HiDPI" : "")  ·  \($0.rate)" } ?? "Unknown mode")
+                        .font(.callout).foregroundStyle(.secondary).monospacedDigit().contentTransition(.numericText())
                 }
-                Menu("Rotate") { ForEach([0, 90, 180, 270], id: \.self) { a in Button("\(a)°") { f.rotate(a, d.id) }.disabled(a == d.rotation) } }.fixedSize().disabled(!d.canRotate)
+                Spacer()
+            }
+            if !favs.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Favourites").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(favs) { row($0, ns: "fav").rowTransition() }
+                }
+            }
+            Button { Motion.animate { expanded.toggle() } } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).rotationEffect(.degrees(expanded ? 90 : 0))
+                    Text(expanded ? "Hide sizes" : "All \(d.groups.count) sizes")
+                    Spacer()
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.pressable).foregroundStyle(.secondary)
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            if expanded {
+                VStack(spacing: 4) { ForEach(d.groups) { row($0, ns: "all") } }
+                    .motionTransition(.opacity.combined(with: .move(edge: .top)))
+            }
+            HStack(spacing: 8) {
+                Button("Make Main", systemImage: "menubar.rectangle") { f.makeMain(d.id) }.disabled(d.isMain || mirrored)
+                if mirrored, f.virtualFor != d.id { Button("Stop Mirroring", systemImage: "rectangle.on.rectangle.slash") { f.mirror(d.id, of: nil) } }
+                else if f.displays.count > 1, f.virtualFor != d.id {
+                    Menu { ForEach(f.displays.filter { $0.id != d.id }) { o in Button("Show \(o.name) here") { f.mirror(d.id, of: o.id) } } } label: { Label("Mirror", systemImage: "rectangle.on.rectangle") }.fixedSize()
+                }
+                Menu { ForEach([0, 90, 180, 270], id: \.self) { a in Button("\(a)°") { f.rotate(a, d.id) }.disabled(a == d.rotation) } } label: { Label("Rotate", systemImage: "rotate.right") }
+                    .fixedSize().disabled(!d.canRotate)
                     .help(d.canRotate ? "" : "macOS does not offer rotation for this display")
-                if f.virtualFor == d.id { Button("Stop Virtual HiDPI") { f.removeVirtual() } }
-                else if let n = d.native, f.virtualFor == nil, d.mirrorOf == kCGNullDirectDisplay, !d.groups.contains(where: { $0.hiDPI && $0.width >= n.pixelWidth * 2 / 3 }) {
-                    Menu("HiDPI for This Display…") {
+                if f.virtualFor == d.id { Button("Stop Virtual HiDPI", systemImage: "xmark.circle") { f.removeVirtual() } }
+                else if let n = d.native, f.virtualFor == nil, !mirrored, !d.groups.contains(where: { $0.hiDPI && $0.width >= n.pixelWidth * 2 / 3 }) {
+                    Menu {
                         ForEach([1.0, 0.75, 0.5], id: \.self) { k in
                             let w = Int(Double(n.pixelWidth) * k) & ~1, h = Int(Double(n.pixelHeight) * k) & ~1
                             Button(String("Like \(w) × \(h)")) { f.startVirtual(d, width: w, height: h) }
                         }
-                    }.fixedSize()
+                    } label: { Label("HiDPI for This Display", systemImage: "sparkles") }.fixedSize()
                 }
             }
+            .labelStyle(.titleAndIcon).controlSize(.small)
         }
+        .padding(16)
+        .glassCard()
+        .springAnimation(value: favs.map(\.id))
+        .springAnimation(value: d.current?.key)
     }
-    private func row(_ g: ModeGroup, _ d: DisplayModesInfo) -> some View {
+    private func row(_ g: ModeGroup, ns id: String) -> some View {
         let active = d.current.map { $0.width == g.width && $0.height == g.height && $0.isHiDPI == g.hiDPI } ?? false
         let best = g.best(near: d.current?.hz ?? 60)
         return HStack {
             Image(systemName: active ? "checkmark.circle.fill" : "circle").symbolRenderingMode(.hierarchical).foregroundStyle(active ? Color.accentColor : Color.secondary.opacity(0.4))
+                .contentTransition(.symbolEffect(.replace))
                 .frame(width: 16).accessibilityHidden(!active)
-            Text(verbatim: "\(g.width) × \(g.height)").monospacedDigit()
-            if g.hiDPI { Text("HiDPI").font(.caption2.weight(.semibold)).padding(.horizontal, 6).padding(.vertical, 1).deskSurface(Capsule(), tint: .accentColor) }
+            Text(verbatim: "\(g.width) × \(g.height)").monospacedDigit().fontWeight(active ? .semibold : .regular)
+            if g.hiDPI { GlassBadge("HiDPI", color: .accentColor) }
             Spacer()
             if g.modes.count > 1 {
                 Menu(active ? d.current?.rate ?? "Rate" : best?.rate ?? "Rate") { ForEach(g.modes) { m in Button(m.rate) { f.apply(m, on: d.id) } } }.fixedSize().controlSize(.small)
@@ -248,7 +297,10 @@ struct DisplayModesSettings: View {
                 GlassIconButton(on ? "star.fill" : "star", on ? "Remove from favourites" : "Add to favourites", tint: on ? .yellow : nil, size: .mini) {
                     if on { g.modes.filter { f.favourites[d.uuid]?.contains($0.key) == true }.forEach { f.toggleFavourite($0, d.uuid) } } else { f.toggleFavourite(best, d.uuid) }
                 }
+                .contentTransition(.symbolEffect(.replace)).bounce(on: on)
             }
         }
+        .padding(.vertical, 3).padding(.horizontal, 8)
+        .selectionGlass(active, tint: .accentColor, radius: GlassStyle.control, stroke: false, in: ns, id: id)
     }
 }

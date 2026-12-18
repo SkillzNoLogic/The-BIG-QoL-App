@@ -130,18 +130,20 @@ private struct CleaningModeView: View {
     @ObservedObject var f: CleaningMode
     var body: some View {
         SettingsGroup(footer: f.unlockHint + ". It always unlocks by itself after the time is up.") {
+            Button { f.begin() } label: { Label("Start Cleaning", systemImage: "sparkles") }.glassButtonStyle(prominent: true).controlSize(.large).disabled(!f.isRunning)
             SliderRow("Lock for", value: $f.seconds, in: 15...CleaningLock.maxSeconds) { "\(Int($0)) s" }
-            Button { f.begin() } label: { Label("Start Cleaning", systemImage: "sparkles") }.glassButtonStyle(prominent: true).disabled(!f.isRunning)
         }
         SettingsGroup("Unlocking") {
             SliderRow("Hold to unlock for", value: $f.holdTime, in: 0.5...5) { String(format: "%.1f s", $0) }
             ToggleRow(title: "Esc also unlocks", detail: "Off: only both ⌘ keys, so wiping over Esc cannot end it.", isOn: $f.escapeUnlocks)
-            ToggleRow(title: "Tell me when it unlocks", isOn: $f.toast)
-            SoundRow(title: "Sound when it unlocks", sound: $f.sound)
         }
         SettingsGroup("Appearance") {
             SliderRow("Darken the screen", value: $f.dim, in: 0.3...1) { "\(Int(($0 * 100).rounded()))%" }
             ToggleRow(title: "Show the countdown", isOn: $f.showCountdown)
+        }
+        SettingsGroup("Feedback") {
+            ToggleRow(title: "Tell me when it unlocks", isOn: $f.toast)
+            SoundRow(title: "Sound when it unlocks", sound: $f.sound)
         }
     }
 }

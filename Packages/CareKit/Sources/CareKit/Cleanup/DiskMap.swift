@@ -143,15 +143,15 @@ struct DiskMapView: View {
             HStack {
                 Button("Scan \((f.folder as NSString).lastPathComponent)", systemImage: "square.grid.3x3.square") { f.scan(URL(fileURLWithPath: f.folder)) }.primaryAction()
                 Button("Choose Folder…", systemImage: "folder") { if let u = pickFolder() { f.scan(u) } }
-                if f.busy { ProgressView().controlSize(.small); Button("Cancel") { f.cancel() } }
                 Spacer()
-            }.disabled(!f.isRunning)
+            }.disabled(!f.isRunning || f.busy)
+            if f.busy { StatusStrip("Measuring folders…", busy: true) { Button("Cancel") { f.cancel() }.glassButtonStyle() } }
             HStack(spacing: 10) {
                 if let d = DiskScan.freeSpace() {
-                    SummaryTile(symbol: "internaldrive.fill", color: .gray, title: "Free on this disk", value: d.free.fileSize, detail: "of \(d.total.fileSize)")
+                    SummaryTile("Free on this disk of \(d.total.fileSize)", value: d.free.fileSize, symbol: "internaldrive.fill", color: .gray)
                 }
                 if let n = f.trail.last {
-                    SummaryTile(symbol: "folder.fill", color: .blue, title: n.name.isEmpty ? "/" : n.name, value: n.bytes.fileSize, detail: "\(n.children.count) items shown")
+                    SummaryTile("\(n.name.isEmpty ? "/" : n.name) · \(n.children.count) items shown", value: n.bytes.fileSize, symbol: "folder.fill", color: .blue)
                 }
             }.glassGroup(spacing: 10)
             if let n = f.trail.last {
@@ -159,15 +159,18 @@ struct DiskMapView: View {
                     HStack(spacing: 4) {
                         ForEach(Array(f.trail.enumerated()), id: \.offset) { i, t in
                             if i > 0 { Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary) }
-                            Button(t.name.isEmpty ? "/" : t.name) { f.trail = Array(f.trail.prefix(i + 1)) }.controlSize(.small).disabled(i == f.trail.count - 1).lineLimit(1)
+                            Button(t.name.isEmpty ? "/" : t.name) { Motion.animate { f.trail = Array(f.trail.prefix(i + 1)) } }.controlSize(.small).disabled(i == f.trail.count - 1).lineLimit(1)
                         }
                     }.glassGroup(spacing: 4)
                 }
                 map(n).frame(height: f.height).clipShape(.rect(cornerRadius: GlassStyle.control, style: .continuous))
-            } else if !f.busy { Text("Choose a folder to see what takes up space.").foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 80) }
-            if let n = f.note { Text(n).font(.caption).foregroundStyle(.secondary) }
-            if let w = f.scannedWith, w != f.scanOptions, !f.trail.isEmpty { Text("Scan again to apply the changed options.").font(.caption).foregroundStyle(.orange) }
+                    .id(n.id).transition(.opacity.combined(with: .scale(scale: 0.97)))
+            } else if !f.busy { EmptyStateView("No map yet", message: "Scan a folder to see what takes up space. Click a block to go inside.", symbol: "square.grid.3x3.square").streamIn() }
+            if let n = f.note { HelpText(n) }
+            if let w = f.scannedWith, w != f.scanOptions, !f.trail.isEmpty { Label("Scan again to apply the changed options.", systemImage: "arrow.clockwise").font(.caption).foregroundStyle(.orange).streamIn() }
         }
+        .springAnimation(value: f.trail.map(\.id))
+        .springAnimation(value: f.busy)
         SettingsGroup("What to count", footer: "These apply to the next scan.") {
             SliderRow("Items per folder", value: $f.detail, in: 20...200) { "\(Int($0))" }
             SettingsRow("Show files one by one", detail: "Off: each folder's own files appear as one “Files” block.") { Toggle("Show files one by one", isOn: $f.showFiles).toggleStyle(.switch) }
@@ -196,13 +199,13 @@ struct DiskMapView: View {
             ZStack(alignment: .topLeading) {
                 ForEach(Array(n.children.enumerated()), id: \.element.id) { i, c in
                     if r[i].width > 2, r[i].height > 2 {
-                        Button { if c.isFolder, !c.children.isEmpty { f.trail.append(c) } } label: {
+                        Button { if c.isFolder, !c.children.isEmpty { Motion.animate { f.trail.append(c) } } } label: {
                             VStack(alignment: .leading, spacing: 0) {
                                 if f.labels, r[i].width > 60, r[i].height > 32 { Text(c.name).font(.caption.bold()).lineLimit(1); Text(c.bytes.fileSize).font(.caption2).lineLimit(1) }
                             }.padding(5).frame(width: r[i].width - 2, height: r[i].height - 2, alignment: .topLeading).foregroundStyle(.white)
                                 .shadow(color: .black.opacity(0.25), radius: 1, y: 0.5)
                                 .background { block(color(i, c), small: min(r[i].width, r[i].height) < 24) }
-                        }.buttonStyle(.plain).help("\(c.name)\n\(c.bytes.fileSize)").accessibilityLabel("\(c.name), \(c.bytes.fileSize)")
+                        }.buttonStyle(.pressable).hoverLift(1).help("\(c.name)\n\(c.bytes.fileSize)").accessibilityLabel("\(c.name), \(c.bytes.fileSize)")
                             .contextMenu { if let p = c.path { Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p)]) } } }
                             .offset(x: r[i].minX, y: r[i].minY)
                     }

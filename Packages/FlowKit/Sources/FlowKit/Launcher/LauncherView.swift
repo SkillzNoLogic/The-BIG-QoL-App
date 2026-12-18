@@ -7,7 +7,6 @@ struct LauncherView: View {
     @ObservedObject var f: LauncherFeature
     @ObservedObject var m: LauncherModel
     @FocusState private var focused: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var selectionSpace
     private var accent: Color { f.accent.color }
 
@@ -16,15 +15,17 @@ struct LauncherView: View {
             HStack(spacing: 12) {
                 Image(systemName: "magnifyingglass").font(.system(size: f.searchFontSize * 0.95, weight: .medium)).symbolRenderingMode(.hierarchical).foregroundStyle(.secondary)
                 TextField("Search apps, files and commands", text: $m.query).textFieldStyle(.plain).font(.system(size: f.searchFontSize, weight: .regular)).focused($focused)
-                if m.searchingFiles { ProgressView().controlSize(.small).transition(.opacity) }
+                if m.searchingFiles { ProgressView().controlSize(.small).transition(.scale.combined(with: .opacity)) }
             }.padding(.horizontal, 22).frame(height: max(52, f.searchFontSize + 40))
+            .springAnimation(value: m.searchingFiles, Motion.snappy)
             Divider().opacity(0.6).padding(.horizontal, 14)
-            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+            content.frame(maxWidth: .infinity, maxHeight: .infinity).springAnimation(value: m.results.isEmpty)
             if f.showFooter { footer }
         }
         .clipShape(.rect(cornerRadius: GlassStyle.panel, style: .continuous))
         .glassCard(radius: GlassStyle.panel)
-        .springIn(trigger: f.openCount)
+        // Each open springs up from slightly smaller and transparent, anchored under the search field.
+        .springIn(trigger: f.openCount, scale: 0.94, anchor: .top)
         .preferredColorScheme(f.theme.scheme)
         .onAppear { focused = true }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in focused = true }
@@ -35,7 +36,7 @@ struct LauncherView: View {
         case .output(let title): ScriptOutput(title: title, text: m.output, busy: m.outputBusy)
         case .arguments(let s): ScriptArguments(script: s, m: m)
         default:
-            if m.results.isEmpty { EmptyState(m.query.isEmpty ? "Type to search. “:” finds emoji, “define” looks up a word." : m.searchingFiles ? "Searching…" : "Nothing found", "magnifyingglass") }
+            if m.results.isEmpty { LauncherEmptyState(m: m).transition(.opacity) }
             else {
                 HStack(spacing: 0) {
                     list
@@ -44,11 +45,11 @@ struct LauncherView: View {
                             .frame(width: 300).padding([.vertical, .trailing], 10).transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
-                .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.85), value: m.showPreview)
+                .springAnimation(value: m.showPreview)
                 .overlay(alignment: .bottomTrailing) {
                     if m.mode == .actions { ActionList(m: m, accent: accent).padding(12).transition(.scale(scale: 0.94, anchor: .bottomTrailing).combined(with: .opacity)) }
                 }
-                .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.82), value: m.mode == .actions)
+                .springAnimation(value: m.mode == .actions)
             }
         }
     }
@@ -61,9 +62,12 @@ struct LauncherView: View {
                         LauncherRow(item: r, index: i, selected: i == m.selection, compact: f.compact, accent: accent, showSubtitle: f.showSubtitles, showShortcut: f.showShortcuts, showKind: f.showKinds, selectionSpace: selectionSpace)
                             .contentShape(.rect).onTapGesture { m.activate(i) }.id(r.id)
                             .accessibilityElement(children: .combine).accessibilityAddTraits(i == m.selection ? [.isButton, .isSelected] : .isButton)
+                            .rowTransition()
                     }
                 }.padding(.horizontal, 10).padding(.vertical, 8)
-                .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.86), value: m.selection)
+                // Rows arrive, leave and reorder with a spring as you type; the highlight slides between rows.
+                .springAnimation(value: m.results.map(\.id), Motion.snappy)
+                .springAnimation(value: m.selection, Motion.snappy)
             }
             .scrollIndicators(.automatic)
             .onChange(of: m.selection) { if let id = m.current?.id { proxy.scrollTo(id) } }
@@ -80,6 +84,42 @@ struct LauncherView: View {
         .glassGroup(spacing: 8)
         .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 18).frame(height: 36)
         .background(alignment: .top) { Divider().opacity(0.6).padding(.horizontal, 14) }
+        .springAnimation(value: m.current?.id)
+    }
+}
+
+/// What the launcher shows when there is nothing to list: tappable examples before typing, a short hint when nothing matched.
+struct LauncherEmptyState: View {
+    @ObservedObject var m: LauncherModel
+    static let examples: [(text: String, symbol: String)] = [("18% of 240", "equal.circle"), ("5 km in mi", "ruler"), ("today + 3 weeks", "calendar"), ("define harbour", "character.book.closed"), (":smile", "face.smiling")]
+    var body: some View {
+        VStack(spacing: 0) {
+            if m.query.isEmpty {
+                EmptyStateView("Search apps, files and commands", message: "Or try an answer:", symbol: "sparkle.magnifyingglass")
+                examplesRow
+            } else if m.searchingFiles {
+                EmptyStateView("Searching…", symbol: "magnifyingglass")
+            } else {
+                EmptyStateView("No results for “\(m.query)”", message: "Check the spelling, or turn on more sources in Launcher settings.", symbol: "questionmark.circle")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .springAnimation(value: m.query.isEmpty)
+    }
+    private var examplesRow: some View {
+        HStack(spacing: 6) {
+            ForEach(Self.examples, id: \.text) { e in
+                Button { m.query = e.text } label: {
+                    Label(e.text, systemImage: e.symbol).font(.callout).lineLimit(1)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .glassSurface(Capsule(), interactive: true)
+                }
+                .buttonStyle(.pressable).hoverLift(1.04)
+                .help("Search “\(e.text)”")
+            }
+        }
+        .glassGroup(spacing: 6)
+        .padding(.horizontal, 16)
     }
 }
 
@@ -131,6 +171,7 @@ struct LauncherRow: View {
             } else {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(item.title).font(isAnswer ? .title2.weight(.semibold) : .body).lineLimit(1)
+                        .contentTransition(isAnswer ? .numericText() : .identity)
                     if subtitleShown { Text(item.subtitle).font(.caption).foregroundStyle(selected ? .white.opacity(0.8) : .secondary).lineLimit(item.kind == .dictionary ? 4 : 1).truncationMode(item.kind == .file ? .middle : .tail) }
                 }
             }
@@ -140,6 +181,8 @@ struct LauncherRow: View {
         }
         .padding(.horizontal, 10).padding(.vertical, compact ? 4 : 7)
         .glassSelection(selected, tint: accent, in: selectionSpace)
+        // Answers count to their new value as you type.
+        .springAnimation(value: isAnswer ? item.title : "")
     }
 }
 
@@ -158,7 +201,7 @@ struct ActionList: View {
                             .glassSelection(i == m.actionSelection, tint: accent, radius: 8, in: selectionSpace).contentShape(.rect)
                             .onTapGesture { if let c = m.current { m.perform(a, for: c) } }.accessibilityAddTraits(.isButton)
                     }
-                }.animation(Motion.spring, value: m.actionSelection)
+                }.springAnimation(value: m.actionSelection, Motion.snappy)
             }.frame(height: min(CGFloat(actions.count) * 28, 250))
         }.padding(6).frame(width: 290).glassCard(radius: GlassStyle.card).shadow(color: .black.opacity(0.18), radius: 16, y: 6)
     }
@@ -182,9 +225,9 @@ struct ScriptOutput: View {
     let title: String, text: String, busy: Bool
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack { Text(title).font(.headline); if busy { ProgressView().controlSize(.small) } }
+            HStack { Text(title).font(.headline); if busy { ProgressView().controlSize(.small).transition(.opacity) } }.springAnimation(value: busy)
             ScrollView { Text(text).font(.system(size: 12, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10) }.glassWell()
-        }.padding(14)
+        }.padding(14).transition(.opacity)
     }
 }
 struct ScriptArguments: View {

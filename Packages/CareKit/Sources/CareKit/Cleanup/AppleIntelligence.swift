@@ -100,41 +100,48 @@ enum RestrictionProfile {
 }
 struct AppleIntelligenceView: View {
     @ObservedObject var f: AppleIntelligence
+    @Environment(\.accessibilityReduceMotion) private var reduce
     var body: some View {
         let t = ModelAssets.total(f.folders)
         SettingsGroup("Space used", footer: "Part of macOS, protected by the system. Dictation, translation and keyboard data are separate and not counted.") {
-            HStack {
-                if f.folders.isEmpty { Text("Not measured yet.").foregroundStyle(.secondary) } else {
-                    VStack(alignment: .leading) {
-                        Text("\(t.hidden > 0 ? "At least " : "")\(t.known.fileSize)").font(.title2.bold()).monospacedDigit()
-                        if t.hidden > 0 { Text("\(t.hidden) model folders are closed to other apps. Apple shows the total in Storage settings.").font(.caption).foregroundStyle(.secondary) }
+            HStack(spacing: 12) {
+                IconTile("sparkles", color: .indigo, size: 36).symbolEffect(.pulse, isActive: f.busy && !reduce).bounce(on: t.known)
+                if f.folders.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) { Text(f.busy ? "Measuring…" : "Not measured yet").font(.headline); HelpText("Measuring only reads folder sizes. Nothing is changed.") }
+                } else {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(t.hidden > 0 ? "At least " : "")\(t.known.fileSize)").font(.title2.bold()).monospacedDigit().numericTransition()
+                        if t.hidden > 0 { HelpText("\(t.hidden) model folders are closed to other apps. Apple shows the total in Storage settings.") }
                     }
                 }
-                Spacer(); if f.busy { ProgressView().controlSize(.small) }
-                Button("Storage Settings") { openSettings(Pane.storage) }; Button("Measure") { f.measure() }.disabled(f.busy || !f.isRunning)
+                Spacer()
+                Button("Storage Settings") { openSettings(Pane.storage) }
+                Button("Measure", systemImage: "ruler") { f.measure() }.primaryAction().disabled(f.busy || !f.isRunning)
             }
             ForEach(ModelAssets.shown(f.folders, minBytes: Int64(f.minMB * 1_000_000), others: f.showOthers, byName: f.sort == .name)) { m in
-                HStack { Text(m.purpose + (m.isSiriOrAI ? "" : " (not counted)")).help(m.name); Spacer(); Text(m.bytes?.fileSize ?? "Not readable").monospacedDigit().foregroundStyle(.secondary) }.font(.callout)
+                HStack { Text(m.purpose + (m.isSiriOrAI ? "" : " (not counted)")).help(m.name); Spacer(); Text(m.bytes?.fileSize ?? "Not readable").monospacedDigit().numericTransition().foregroundStyle(.secondary) }.font(.callout).streamIn()
             }
             if let b = f.before, !f.folders.isEmpty {
                 let d = b.bytes - t.known
-                Text(d > 1_000_000 ? "\(d.fileSize) less than on \(b.date.formatted(date: .abbreviated, time: .shortened))." : "No space freed since \(b.date.formatted(date: .abbreviated, time: .shortened)). macOS may remove files later, or keep them.").font(.callout)
+                Label(d > 1_000_000 ? "\(d.fileSize) less than on \(b.date.formatted(date: .abbreviated, time: .shortened))." : "No space freed since \(b.date.formatted(date: .abbreviated, time: .shortened)). macOS may remove files later, or keep them.",
+                      systemImage: d > 1_000_000 ? "checkmark.circle.fill" : "clock").font(.callout).symbolRenderingMode(.hierarchical).foregroundStyle(d > 1_000_000 ? Color.green : .secondary).streamIn()
             }
         }
+        .springAnimation(value: f.folders.count).springAnimation(value: t.known).springAnimation(value: f.showOthers).springAnimation(value: f.sort)
         SettingsGroup("Turn the features off", footer: "Expect less activity in the background. Do not expect all of the space back.") {
             step(1, "Turn off Siri", f.siriOn == false ? "Siri is off already." : "In Siri settings choose Turn Off Siri.") { Button("Siri Settings") { f.recordBefore(); openSettings(Pane.siri) } }
             step(2, "Restrict the rest", "Uses Apple's restriction keys in a profile that you install, and can remove, in System Settings. Not tested on every macOS version.") { Button("Create Profile…") { f.makeProfile() }.disabled(!f.isRunning) }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), alignment: .leading)], alignment: .leading) {
                 ForEach(RestrictionProfile.keys, id: \.key) { k in Toggle(k.title, isOn: Binding(get: { f.off.contains(k.key) }, set: { if $0 { f.off.insert(k.key) } else { f.off.remove(k.key) } })) }
             }.padding(.leading, 28)
-            step(3, "Check again", "Restart, wait a day, then measure. macOS also clears models when the disk runs low.") { Button("Measure") { f.measure() }.disabled(f.busy || !f.isRunning) }
-            if let m = f.message { Label(m, systemImage: "info.circle") }
-        }
+            step(3, "Check again", "Restart, wait a day, then measure. macOS also clears models when the disk runs low.") { Button("Measure Again") { f.measure() }.disabled(f.busy || !f.isRunning) }
+            if let m = f.message { StatusStrip(m, symbol: "info.circle.fill", color: .blue).streamIn() }
+        }.springAnimation(value: f.message)
         SettingsGroup("Display") {
             SettingsRow("Measure when this page opens", detail: "Reads the model folders in the background. Takes a few seconds.") { Toggle("Measure when this page opens", isOn: $f.autoMeasure).toggleStyle(.switch) }
             SliderRow("Hide folders smaller than", value: $f.minMB, in: 0...1000) { $0 < 1 ? "show all" : "\(Int($0)) MB" }
             SettingsRow("Also list dictation, translation and keyboard data", detail: "Shown for comparison; they are not part of the total.") { Toggle("Also list other language data", isOn: $f.showOthers).toggleStyle(.switch) }
-            SettingsRow("Sort by") { Picker("Sort by", selection: $f.sort) { ForEach(AppleIntelligence.Sort.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).fixedSize() }
+            SettingsRow("Sort by") { GlassTabs(selection: $f.sort, items: AppleIntelligence.Sort.allCases.map { ($0, $0.rawValue, nil) }) }
         }
         .onAppear { if f.autoMeasure, f.isRunning, f.folders.isEmpty, !f.busy { f.measure() } }
     }

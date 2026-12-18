@@ -129,14 +129,16 @@ struct BluetoothSleepSettings: View {
     @ObservedObject var f: BluetoothSleepFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SettingsGroup(footer: "Bluetooth is only turned back on if this feature turned it off. Bluetooth keyboards and mice cannot wake the Mac while it sleeps.") {
-                SettingsRow("Bluetooth now") { Text(f.bluetoothOn.map { $0 ? "On" : "Off" } ?? "Unknown").foregroundStyle(.secondary) }
-                SettingsRow("Last sleep or wake") { Text(f.lastEvent ?? "Nothing yet").foregroundStyle(.secondary) }
+            HStack(spacing: 10) {
+                SummaryTile("Bluetooth now", value: f.bluetoothOn.map { $0 ? "On" : "Off" } ?? "Unknown", symbol: "dot.radiowaves.left.and.right",
+                            color: f.bluetoothOn == true ? .blue : .gray)
+                SummaryTile("Last sleep or wake", value: f.lastEvent ?? "Nothing yet", symbol: "moon.zzz.fill", color: .indigo)
             }
-            SettingsGroup("Behaviour", footer: "The display option takes effect the next time the feature starts.") {
+            .glassGroup(spacing: 10)
+            SettingsGroup("Behaviour", footer: "Bluetooth is only turned back on if this feature turned it off. Bluetooth keyboards and mice cannot wake the Mac while it sleeps.") {
                 ToggleRow("Only on battery", detail: "On the power adapter Bluetooth stays on during sleep.", isOn: $f.onlyOnBattery)
-                ToggleRow("Also when only the displays sleep", isOn: $f.displaySleep)
-                SliderRow("Wait after waking", value: $f.wakeDelay, in: 0...10) { String(format: "%.1f s", $0) }
+                ToggleRow("Also when only the displays sleep", detail: "Takes effect the next time the feature starts.", isOn: $f.displaySleep)
+                DetailSlider("Wait after waking", value: $f.wakeDelay, in: 0...10) { String(format: "%.1f s", $0) }
                 ToggleRow("Tell me each time", detail: "Failures are always shown.", isOn: $f.toasts)
             }
         }.onAppear { f.refresh() }

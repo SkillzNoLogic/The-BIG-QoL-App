@@ -71,9 +71,9 @@ struct XcodeSettings: View { @ObservedObject var f: XcodeBuildsFeature
                 SettingsRow("Sound when a build fails") { Picker("", selection: $f.failureSound) { Text("None").tag(""); ForEach(["Basso", "Funk", "Sosumi", "Bottle"], id: \.self) { Text($0).tag($0) } }.frame(width: 120).onChange(of: f.failureSound) { if !f.failureSound.isEmpty { NSSound(named: f.failureSound)?.play() } } }
             }
             SettingsGroup("Logs") {
-                SettingsRow("Derived data", detail: f.root.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { HStack { Button("Choose…") { if let u = pickFiles(folders: true, multiple: false).first { f.folder = u.path } }; if !f.folder.isEmpty { Button("Reset") { f.folder = "" } } } }
+                SettingsRow("Derived data", detail: f.root.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { HStack { Button("Choose…", systemImage: "folder") { if let u = pickFiles(folders: true, multiple: false).first { f.folder = u.path } }.glassButtonStyle(); if !f.folder.isEmpty { Button("Reset") { f.folder = "" }.glassButtonStyle() } }.glassGroup() }
                 SettingsRow("Check every", detail: "Applies the next time the feature starts.") { Picker("", selection: $f.interval) { ForEach([5.0, 10, 30, 60], id: \.self) { Text("\(Int($0)) s") } }.frame(width: 90) }
-                SettingsRow("Builds in the notch") { Stepper("\(f.widgetCount)", value: $f.widgetCount, in: 1...4) }
+                SettingsRow("Builds in the notch") { CountStepper("\(f.widgetCount)", value: $f.widgetCount, in: 1...4) }
             }
         }
     }
@@ -81,15 +81,15 @@ struct XcodeSettings: View { @ObservedObject var f: XcodeBuildsFeature
 struct BuildsView: View {
     @ObservedObject var f: XcodeBuildsFeature; let limit: Int
     var body: some View {
-        if f.builds.isEmpty { EmptyState(f.isRunning ? "No builds found" : "Turn on to see builds", "hammer") }
+        if f.builds.isEmpty { EmptyStateView(f.isRunning ? "No builds found" : "Turn on to see builds", symbol: "hammer").frame(maxHeight: .infinity) }
         else { VStack(spacing: 4) { ForEach(f.builds.prefix(limit)) { b in
             HStack(spacing: 6) {
                 Image(systemName: b.status == .failed ? "xmark.circle.fill" : b.status == .warnings ? "exclamationmark.triangle.fill" : b.status == .succeeded ? "checkmark.circle.fill" : "stop.circle").symbolRenderingMode(.hierarchical).foregroundStyle(b.status == .failed ? .red : b.status == .warnings ? .yellow : b.status == .succeeded ? .green : .secondary).accessibilityLabel(b.status.rawValue)
                 Text(b.scheme).lineLimit(1); Spacer(minLength: 4)
                 if b.errors > 0 { Text("\(b.errors) errors").foregroundStyle(.red) }
                 Text("\(Dates.duration(b.duration)) · \(Dates.ago(b.end))").foregroundStyle(.secondary).lineLimit(1)
-            }.font(.caption)
-        }; Spacer(minLength: 0) }.padding(6) }
+            }.font(.caption).rowTransition()
+        }; Spacer(minLength: 0) }.padding(6).springAnimation(value: f.builds.prefix(limit).map(\.id)) }
     }
 }
 
@@ -208,8 +208,8 @@ struct GitHubSettings: View {
                 Toggle("Show a message for each new review request", isOn: $f.notifyReviews)
             }
             SettingsGroup("Workflow runs", footer: "Repositories as owner/name.") {
-                SettingsRow("Runs per repository") { Stepper("\(f.runsPerRepo)", value: $f.runsPerRepo, in: 1...20) }
-                ForEach(f.repos, id: \.self) { r in SettingsRow(r) { Button("Remove") { f.repos.removeAll { $0 == r } } } }
+                SettingsRow("Runs per repository") { CountStepper("\(f.runsPerRepo)", value: $f.runsPerRepo, in: 1...20) }
+                ForEach(f.repos, id: \.self) { r in SettingsRow(r) { Button { f.repos.removeAll { $0 == r } } label: { RemoveIcon() }.buttonStyle(.plain).accessibilityLabel("Remove \(r)") } }
                 HStack { TextField("owner/name", text: $repo).textFieldStyle(.roundedBorder); Button("Add", systemImage: "plus") { f.repos.append(repo); repo = ""; Task { await f.refresh() } }.disabled(!GitHubAPI.validRepo(repo) || f.repos.contains(repo)) }
             }
         }
@@ -280,7 +280,7 @@ struct LinearSettings: View { @ObservedObject var f: LinearFeature
                 if let e = f.error { ErrorLine(e) } }
             SettingsGroup("Issues", footer: "Type !high or similar in a new issue to choose its priority yourself.") {
                 SettingsRow("Priority of new issues") { Picker("", selection: $f.defaultPriority) { Text("None").tag(""); ForEach(["low", "medium", "high", "urgent"], id: \.self) { Text($0.capitalized).tag($0) } }.frame(width: 120) }
-                SettingsRow("Assigned issues listed") { Stepper("\(f.maxIssues)", value: $f.maxIssues, in: 10...250, step: 10) }
+                SettingsRow("Assigned issues listed") { CountStepper("\(f.maxIssues)", value: $f.maxIssues, in: 10...250, step: 10) }
                 Toggle("Show unread notifications", isOn: $f.showNotifications)
                 SettingsRow("Check every", detail: "Applies the next time the feature starts.") { Picker("", selection: $f.interval) { Text("1 minute").tag(60.0); Text("5 minutes").tag(300.0); Text("15 minutes").tag(900.0); Text("1 hour").tag(3600.0) }.frame(width: 120) }
             }

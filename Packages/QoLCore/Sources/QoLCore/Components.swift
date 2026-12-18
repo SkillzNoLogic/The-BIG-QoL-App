@@ -17,7 +17,7 @@ public enum Motion {
 private struct SpringValue<V: Equatable>: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduce
     let value: V, animation: Animation
-    func body(content: Content) -> some View { content.animation(reduce ? .easeOut(duration: 0.15) : animation, value: value) }
+    func body(content: Content) -> some View { content.animation(reduce ? nil : animation, value: value) }
 }
 
 private struct HoverLift: ViewModifier {
@@ -63,23 +63,31 @@ public struct PlainPressStyle: ButtonStyle {
 /// A rounded search field on glass.
 public struct GlassSearchField: View {
     @Binding var text: String
-    let prompt: String
-    @FocusState private var focused: Bool
-    public init(_ prompt: String = "Search", text: Binding<String>) { self.prompt = prompt; _text = text }
+    let prompt: String, large: Bool
+    var focus: FocusState<Bool>.Binding?
+    @FocusState private var ownFocus: Bool
+    private var focused: Bool { focus?.wrappedValue ?? ownFocus }
+    /// `large` gives the launcher-sized field. Pass `focus` to focus it from outside (e.g. when a window opens).
+    public init(_ prompt: String = "Search", text: Binding<String>, large: Bool = false, focus: FocusState<Bool>.Binding? = nil) {
+        self.prompt = prompt; _text = text; self.large = large; self.focus = focus
+    }
     public var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField(prompt, text: $text).textFieldStyle(.plain).focused($focused)
+        HStack(spacing: large ? 10 : 7) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).font(large ? .title2 : .body)
+            field.textFieldStyle(.plain).font(large ? .title2 : .body)
             if !text.isEmpty {
                 Button { text = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }
                     .buttonStyle(.plain).transition(.scale.combined(with: .opacity)).accessibilityLabel("Clear search")
             }
         }
-        .padding(.horizontal, 11).padding(.vertical, 7)
+        .padding(.horizontal, large ? 16 : 11).padding(.vertical, large ? 11 : 7)
         .glassSurface(Capsule())
-        .overlay(Capsule().strokeBorder(Color.accentColor.opacity(focused ? 0.6 : 0), lineWidth: 1.5))
+        .overlay(Capsule().strokeBorder(Color.accentColor.opacity(focused && !large ? 0.6 : 0), lineWidth: 1.5))
         .springAnimation(value: text.isEmpty)
         .springAnimation(value: focused)
+    }
+    @ViewBuilder private var field: some View {
+        if let focus { TextField(prompt, text: $text).focused(focus) } else { TextField(prompt, text: $text).focused($ownFocus) }
     }
 }
 
@@ -102,14 +110,15 @@ public struct GlassBadge: View {
 
 /// An icon tile with a big value and a caption, on a glass card. Values animate as they change.
 public struct SummaryTile: View {
-    let title: String, value: String, symbol: String, color: Color
-    public init(_ title: String, value: String, symbol: String, color: Color) { self.title = title; self.value = value; self.symbol = symbol; self.color = color }
+    let title: String, value: String, symbol: String, color: Color, detail: String?
+    public init(_ title: String, value: String, symbol: String, color: Color, detail: String? = nil) { self.title = title; self.value = value; self.symbol = symbol; self.color = color; self.detail = detail }
     public var body: some View {
         HStack(spacing: 12) {
             IconTile(symbol, color: color, size: 34)
             VStack(alignment: .leading, spacing: 1) {
                 Text(value).font(.title3.weight(.semibold)).monospacedDigit().numericTransition()
                 Text(title).font(.caption).foregroundStyle(.secondary)
+                if let detail { Text(detail).font(.caption2).foregroundStyle(.tertiary) }
             }
             Spacer(minLength: 0)
         }
@@ -134,7 +143,7 @@ public struct StatusStrip<Trailing: View>: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
         .glassCard(radius: 14, tint: busy ? nil : color.opacity(color == .secondary ? 0 : 0.2))
-        .transition(.move(edge: .top).combined(with: .opacity))
+        .streamIn()
     }
 }
 
@@ -142,24 +151,31 @@ public struct StatusStrip<Trailing: View>: View {
 public struct GlassTabs<Value: Hashable>: View {
     @Binding var selection: Value
     let items: [(value: Value, title: String, symbol: String?)]
+    let fill: Bool, tint: Color?
     @Namespace private var ns
-    public init(selection: Binding<Value>, items: [(Value, String, String?)]) {
-        _selection = selection; self.items = items.map { (value: $0.0, title: $0.1, symbol: $0.2) }
+    /// `fill` gives every tab the same width across the available space; `tint` colours the selected tab.
+    public init(selection: Binding<Value>, items: [(Value, String, String?)], fill: Bool = false, tint: Color? = nil) {
+        _selection = selection; self.items = items.map { (value: $0.0, title: $0.1, symbol: $0.2) }; self.fill = fill; self.tint = tint
     }
     public var body: some View {
         HStack(spacing: 2) {
             ForEach(items, id: \.value) { item in
+                // (accessibility: each tab is a button with its title, and the chosen one is marked selected)
                 let on = item.value == selection
                 Button { Motion.animate { selection = item.value } } label: {
                     HStack(spacing: 5) {
                         if let s = item.symbol { Image(systemName: s).imageScale(.small) }
-                        Text(item.title).lineLimit(1)
+                        Text(item.title).lineLimit(1).minimumScaleFactor(0.8)
                     }
                     .font(.callout.weight(on ? .semibold : .regular))
-                    .foregroundStyle(on ? .primary : .secondary)
+                    .foregroundStyle(on ? (tint == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.white)) : AnyShapeStyle(.secondary))
                     .padding(.horizontal, 12).padding(.vertical, 6)
+                    .frame(maxWidth: fill ? .infinity : nil)
                     .background {
-                        if on { Capsule().fill(.background.opacity(0.75)).shadow(color: .black.opacity(0.12), radius: 3, y: 1).matchedGeometryEffect(id: "tab", in: ns) }
+                        if on {
+                            Capsule().fill(tint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(Color.primary.opacity(0.13)))
+                                .shadow(color: .black.opacity(0.12), radius: 3, y: 1).matchedGeometryEffect(id: "tab", in: ns)
+                        }
                     }
                     .contentShape(Capsule())
                 }
@@ -215,6 +231,65 @@ public struct EmptyStateView: View {
             if let message { Text(message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center) }
             if let action { Button(action.title, action: action.run).glassButtonStyle(prominent: true).padding(.top, 4) }
         }
-        .frame(maxWidth: .infinity).padding(28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity).padding(28)
     }
+}
+
+/// A number with a stepper beside it. Use instead of a bare `Stepper` inside `SettingsRow`, which hides control labels.
+public struct ValueStepper<V: Strideable>: View {
+    let text: String; @Binding var value: V; let range: ClosedRange<V>; let step: V.Stride
+    public init(_ text: String, value: Binding<V>, in range: ClosedRange<V>, step: V.Stride = 1) { self.text = text; _value = value; self.range = range; self.step = step }
+    public var body: some View {
+        HStack(spacing: 6) {
+            Text(text).monospacedDigit().numericTransition().foregroundStyle(.secondary)
+            Stepper(text, value: $value, in: range, step: step).labelsHidden()
+        }
+        .springAnimation(value: text, Motion.snappy)
+    }
+}
+
+/// The red minus that removes an entry from a list.
+public struct RemoveButton: View {
+    let help: String, action: () -> Void
+    public init(_ help: String = "Remove", action: @escaping () -> Void) { self.help = help; self.action = action }
+    public var body: some View {
+        Button(action: action) { Image(systemName: "minus.circle.fill").symbolRenderingMode(.hierarchical).foregroundStyle(.red).imageScale(.large) }
+            .buttonStyle(.pressable).help(help).accessibilityLabel(help)
+    }
+}
+
+/// A keyboard shortcut hint like "⌘K Actions", on glass.
+public struct KeyHint: View {
+    let keys: String, label: String?
+    public init(_ keys: String, _ label: String? = nil) { self.keys = keys; self.label = label }
+    public var body: some View {
+        HStack(spacing: 5) {
+            Text(keys).font(.caption.monospaced().weight(.semibold)).padding(.horizontal, 6).padding(.vertical, 2).glassSurface(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            if let label { Text(label).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+}
+
+private struct StreamInTransition: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    func body(content: Content) -> some View {
+        content.transition(reduce ? .opacity : .asymmetric(insertion: .opacity.combined(with: .move(edge: .top)).combined(with: .scale(scale: 0.98, anchor: .top)),
+                                                           removal: .opacity.combined(with: .scale(scale: 0.96))))
+    }
+}
+
+private struct BounceOnce: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @State private var trigger = 0
+    func body(content: Content) -> some View {
+        content.symbolEffect(.bounce, options: reduce ? .nonRepeating.speed(100) : .nonRepeating, value: trigger)
+            .onAppear { if !reduce { trigger += 1 } }
+    }
+}
+
+public extension View {
+    /// Rows slide in and fade; just fade with Reduce Motion.
+    func streamIn() -> some View { modifier(StreamInTransition()) }
+    /// An SF Symbol bounces once when it appears (not with Reduce Motion).
+    func bounceOnAppear() -> some View { modifier(BounceOnce()) }
 }

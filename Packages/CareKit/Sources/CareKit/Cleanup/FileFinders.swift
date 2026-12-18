@@ -64,10 +64,10 @@ struct FolderPicker: View {
     @Binding var paths: [String]
     var body: some View {
         ForEach(paths, id: \.self) { p in
-            HStack { IconTile("folder.fill", color: .blue, size: 20); Text((p as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle); Spacer()
-                Button { paths.removeAll { $0 == p } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).accessibilityLabel("Remove \(p)") }
+            HStack { RemoveButton(p) { Motion.animate { paths.removeAll { $0 == p } } }; IconTile("folder.fill", color: .blue, size: 20); Text((p as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle).help(p); Spacer() }.streamIn()
         }
-        Button("Add Folder…") { if let u = pickFolder() { if !paths.contains(u.path) { paths.append(u.path) } } }
+        if paths.isEmpty { HelpText("Add at least one folder to search.") }
+        Button("Add Folder…", systemImage: "folder.badge.plus") { if let u = pickFolder() { if !paths.contains(u.path) { Motion.animate { paths.append(u.path) } } } }
     }
 }
 @MainActor func pickFolder(start: URL? = nil) -> URL? {
@@ -106,12 +106,17 @@ struct LargeFilesView: View {
     @ObservedObject private var review: ReviewModel
     init(f: LargeFiles) { self.f = f; review = f.review }
     var body: some View {
+        MainActionCard(review.scanned ? "Search again" : "Find big and forgotten files",
+                       detail: "Files of at least \(Int(f.megabytes)) MB\(f.days < 1 ? "" : " not used for \(Int(f.days)) days"). Nothing is ticked for you.",
+                       symbol: "doc.badge.ellipsis", color: .orange, busy: review.isScanning) {
+            Button("Search", systemImage: "magnifyingglass") { f.scan() }.primaryAction().disabled(review.busy != nil || f.folders.isEmpty || f.kinds.isEmpty || !f.isRunning)
+        }
+        SettingsGroup("Files") { ReviewList(model: f.review, empty: "No files match.", confirmTitle: "Move these files to the Trash?", maxHeight: 420) }
         SettingsGroup("Search") {
             FolderPicker(paths: $f.folders)
             SliderRow("At least", value: $f.megabytes, in: 10...2000) { "\(Int($0)) MB" }
             SliderRow("Not used for", value: $f.days, in: 0...730) { $0 < 1 ? "any" : "\(Int($0)) d" }
             SettingsRow("Judge age by", detail: "macOS does not always record when a file was opened; “last opened or changed” is the safest.") { Picker("Judge age by", selection: $f.basis) { ForEach(UserFiles.DateBasis.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }
-            HStack { Spacer(); Button("Search", systemImage: "magnifyingglass") { f.scan() }.primaryAction().disabled(review.busy != nil || f.folders.isEmpty || f.kinds.isEmpty || !f.isRunning) }
         }
         SettingsGroup("Kinds of files") {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), alignment: .leading)], alignment: .leading) {
@@ -123,10 +128,9 @@ struct LargeFilesView: View {
             SettingsRow("Include hidden files", detail: "Files and folders whose names start with a dot. The Trash is never included.") { Toggle("Include hidden files", isOn: $f.hidden).toggleStyle(.switch) }
         }
         SettingsGroup("Display") {
-            SettingsRow("Group results by") { Picker("Group results by", selection: $f.grouping) { ForEach(UserFiles.Grouping.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).fixedSize() }
+            SettingsRow("Group results by") { GlassTabs(selection: $f.grouping, items: UserFiles.Grouping.allCases.map { ($0, $0.rawValue, nil) }) }
             SliderRow("Show at most", value: $f.limit, in: 50...2000) { "\(Int($0)) files" }
         }
-        SettingsGroup("Files") { ReviewList(model: f.review, empty: "No files match.", confirmTitle: "Move these files to the Trash?", maxHeight: 420) }
     }
 }
 
@@ -268,11 +272,25 @@ struct DuplicatesView: View {
     @ObservedObject private var review: ReviewModel
     init(f: DuplicateFinder) { self.f = f; review = f.review }
     var body: some View {
+        MainActionCard(review.scanned ? "Search again" : "Find identical files",
+                       detail: "Compares whole files. At least one copy of every group is always kept.",
+                       symbol: "doc.on.doc", color: .teal, busy: review.isScanning) {
+            Button("Search", systemImage: "magnifyingglass") { f.scan() }.primaryAction().disabled(review.busy != nil || f.folders.isEmpty || f.kinds.isEmpty || !f.isRunning)
+        }
+        SettingsGroup("Duplicates") {
+            if !review.items.isEmpty {
+                HStack { HelpText(f.autoTick ? "Every copy but the kept one is ticked." : "Nothing is ticked until you choose."); Spacer(); Button("Tick All but the \(f.keep == .shortestPath ? "Shortest Path" : f.keep.rawValue)", systemImage: "checklist") { Motion.animate { f.selectExtras() } } }.streamIn()
+            }
+            ReviewList(model: review, empty: "No duplicates found.", confirmTitle: "Move these duplicates to the Trash?", maxHeight: 420)
+        }
         SettingsGroup("Search") {
             FolderPicker(paths: $f.folders)
             SliderRow("Ignore files under", value: $f.megabytes, in: 0.1...100) { String(format: "%.1f MB", $0) }
             SliderRow("Ignore files over", value: $f.maxMegabytes, in: 0...10_000) { $0 < 1 ? "no limit" : "\(Int($0)) MB" }
-            HStack { Spacer(); Button("Search", systemImage: "magnifyingglass") { f.scan() }.primaryAction().disabled(review.busy != nil || f.folders.isEmpty || f.kinds.isEmpty || !f.isRunning) }
+        }
+        SettingsGroup("Which copy to keep", footer: "At least one copy of every group is always kept, and checked again right before anything moves.") {
+            SettingsRow("Keep", detail: "Listed first in each group and left unticked by “Tick All but…”.") { GlassTabs(selection: $f.keep, items: Duplicates.Keep.allCases.map { ($0, $0.rawValue, nil) }) }
+            SettingsRow("Tick the other copies after a search", detail: "You still review the list and confirm before anything moves.") { Toggle("Tick the other copies after a search", isOn: $f.autoTick).toggleStyle(.switch) }
         }
         SettingsGroup("Kinds of files") {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), alignment: .leading)], alignment: .leading) {
@@ -282,14 +300,6 @@ struct DuplicatesView: View {
         SettingsGroup("Leave out", footer: "A path such as ~/Music/Masters skips that folder; a pattern such as *.sketch or Backups is matched against names.") {
             ListEditor(items: $f.excluded, placeholder: "Path or pattern", folders: true)
             SettingsRow("Include hidden files", detail: "Files and folders whose names start with a dot. The Trash is never included.") { Toggle("Include hidden files", isOn: $f.hidden).toggleStyle(.switch) }
-        }
-        SettingsGroup("Which copy to keep", footer: "At least one copy of every group is always kept, and checked again right before anything moves.") {
-            SettingsRow("Keep", detail: "Listed first in each group and left unticked by “Tick All but…”.") { Picker("Keep", selection: $f.keep) { ForEach(Duplicates.Keep.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }
-            SettingsRow("Tick the other copies after a search", detail: "You still review the list and confirm before anything moves.") { Toggle("Tick the other copies after a search", isOn: $f.autoTick).toggleStyle(.switch) }
-        }
-        SettingsGroup("Duplicates") {
-            if !review.items.isEmpty { HStack { Text(f.autoTick ? "Every copy but the kept one is ticked." : "Nothing is ticked until you choose.").foregroundStyle(.secondary); Spacer(); Button("Tick All but the \(f.keep == .shortestPath ? "Shortest Path" : f.keep.rawValue)") { f.selectExtras() } } }
-            ReviewList(model: review, empty: "No duplicates found.", confirmTitle: "Move these duplicates to the Trash?", maxHeight: 420)
         }
     }
 }

@@ -117,35 +117,38 @@ final class ClickFilter: Feature {
 
 private struct ClickFilterView: View {
     @ObservedObject var f: ClickFilter
+    private func on(_ i: Int) -> Bool { f.windows.indices.contains(i) && f.windows[i] > 0 }
     var body: some View {
+        if f.isRunning { SummaryTile("Extra clicks ignored since this was turned on", value: "\(f.dropped)", symbol: "cursorarrow.click.badge.clock", color: .teal) }
         SettingsGroup("Buttons", footer: "A press that comes this soon after the button was released is ignored. Around 40 ms catches most worn switches; a real double-click takes well over 80 ms.") {
             ForEach(ClickFilter.buttonNames.indices, id: \.self) { i in
                 SettingsRow(ClickFilter.buttonNames[i]) {
                     HStack {
-                        if f.windows.indices.contains(i), f.windows[i] > 0 {
-                            Slider(value: Binding(get: { Double(f.windows[i]) }, set: { f.windows[i] = Int($0.rounded()) }), in: 10...120, step: 5)
-                                .frame(width: 140).accessibilityLabel("\(ClickFilter.buttonNames[i]) button time")
-                            Text("\(f.windows[i]) ms").monospacedDigit().frame(width: 52, alignment: .trailing)
+                        if on(i) {
+                            HStack {
+                                Slider(value: Binding(get: { Double(f.windows[i]) }, set: { f.windows[i] = Int($0.rounded()) }), in: 10...120, step: 5)
+                                    .frame(width: 140).accessibilityLabel("\(ClickFilter.buttonNames[i]) button time")
+                                Text("\(f.windows[i]) ms").monospacedDigit().numericTransition().frame(width: 52, alignment: .trailing)
+                            }
+                            .transition(.opacity.combined(with: .move(edge: .trailing)))
                         }
-                        Toggle(ClickFilter.buttonNames[i], isOn: Binding(get: { f.windows.indices.contains(i) && f.windows[i] > 0 }, set: { on in
+                        Toggle(ClickFilter.buttonNames[i], isOn: Binding(get: { on(i) }, set: { v in
                             while f.windows.count <= i { f.windows.append(0) }
-                            f.windows[i] = on ? 40 : 0
+                            f.windows[i] = v ? 40 : 0
                         })).toggleStyle(.switch).labelsHidden()
                     }
                 }
             }
-            if f.isRunning { Text("Extra clicks ignored since this was turned on: \(f.dropped)").font(.caption).foregroundStyle(.secondary) }
         }
-        SettingsGroup("Advanced", footer: "From the release suits switches that chatter when pressed. From the press also catches a release that bounces, but a very fast double-click may be taken for chatter.") {
-            SettingsRow("Measure the time from") {
-                Picker("Measure the time from", selection: $f.reference) { Text("Release").tag(BounceFilter.Reference.release); Text("Press").tag(BounceFilter.Reference.press) }.pickerStyle(.segmented).frame(width: 150)
-            }
-        }
+        .springAnimation(value: f.windows)
         SettingsGroup("Feedback") {
             ToggleRow(title: "Tell me when a click is ignored", isOn: $f.notify)
             SoundRow(title: "Sound", sound: $f.sound)
         }
         LeaveAloneSection()
+        SettingsGroup("Advanced", footer: "From the release suits switches that chatter when pressed. From the press also catches a release that bounces, but a very fast double-click may be taken for chatter.") {
+            TabsRow(title: "Measure the time from", selection: $f.reference, items: [(BounceFilter.Reference.release, "Release", nil), (.press, "Press", nil)])
+        }
     }
 }
 
@@ -211,19 +214,27 @@ private struct KeyDebounceView: View {
     var body: some View {
         SettingsGroup(footer: "A press of the same key this soon after the previous one is ignored. Fast double letters take around 80 ms or more.") {
             SliderRow("Ignore repeats within", value: $f.windowMs, in: 10...120) { "\(Int($0.rounded())) ms" }
-            if f.isRunning { Text("Presses ignored since this was turned on: \(f.dropped)").font(.caption).foregroundStyle(.secondary) }
         }
+        if f.isRunning { SummaryTile("Presses ignored since this was turned on", value: "\(f.dropped)", symbol: "keyboard.badge.ellipsis", color: .teal) }
         SettingsGroup("Keys", footer: f.mode == .onlyListed ? "Only the keys listed are filtered, for example the one key that chatters." : "Every key is filtered except those listed.") {
-            SettingsRow("Filter") {
-                Picker("Filter", selection: $f.mode) { Text("Every key except these").tag(KeyDebounce.Mode.allExcept); Text("Only these keys").tag(KeyDebounce.Mode.onlyListed) }.frame(width: 200)
+            TabsRow(title: "Filter", selection: $f.mode, items: [(KeyDebounce.Mode.allExcept, "Every key except these", nil), (.onlyListed, "Only these", nil)])
+            if f.exceptions.isEmpty {
+                Label(f.mode == .onlyListed ? "No keys: nothing is filtered." : "No keys listed", systemImage: f.mode == .onlyListed ? "exclamationmark.triangle.fill" : "keyboard")
+                    .font(.caption).foregroundStyle(f.mode == .onlyListed ? .orange : .secondary).listRowTransition()
             }
-            if f.exceptions.isEmpty { Text(f.mode == .onlyListed ? "No keys: nothing is filtered." : "No keys").font(.caption).foregroundStyle(f.mode == .onlyListed ? .orange : .secondary) }
             ForEach(f.exceptions, id: \.self) { k in
-                HStack { Text(Hotkey.name(k)); Spacer(); RemoveButton("Remove \(Hotkey.name(k))") { f.exceptions.removeAll { $0 == k } } }
+                HStack { Text(Hotkey.name(k)).font(.body.monospaced()); Spacer(); RemoveButton("Remove \(Hotkey.name(k))") { f.exceptions.removeAll { $0 == k } } }
+                    .insetRow().listRowTransition()
             }
-            Button(f.learning ? "Press a key… (click to cancel)" : "Add Key") { f.learning.toggle() }.disabled(!f.isRunning)
-            if !f.isRunning { Text("Turn the feature on to add a key.").font(.caption).foregroundStyle(.secondary) }
+            HStack {
+                Button { f.learning.toggle() } label: {
+                    Label(f.learning ? "Press a key… (click to cancel)" : "Add Key", systemImage: f.learning ? "keyboard.badge.ellipsis" : "plus").pulsing(f.learning)
+                }
+                .glassButtonStyle(prominent: f.learning).disabled(!f.isRunning)
+                if !f.isRunning { Text("Turn the feature on to add a key.").font(.caption).foregroundStyle(.secondary) }
+            }
         }
+        .springAnimation(value: f.exceptions).springAnimation(value: f.learning)
         SettingsGroup("Feedback") {
             ToggleRow(title: "Tell me when a press is ignored", isOn: $f.notify)
             SoundRow(title: "Sound", sound: $f.sound)

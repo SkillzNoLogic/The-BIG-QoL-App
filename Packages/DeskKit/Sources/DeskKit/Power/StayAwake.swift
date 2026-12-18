@@ -377,13 +377,33 @@ struct AwakeWidget: View {
                 Image(systemName: on ? "cup.and.saucer.fill" : "cup.and.saucer").font(.title).symbolRenderingMode(.hierarchical)
                     .foregroundStyle(on ? Color.orange : Color.primary)
                     .contentTransition(.symbolEffect(.replace))
+                    .bounce(on: on)
                 Text(f.session.map { f.paused ?? $0.title } ?? "Stay awake").font(.caption.weight(.medium)).multilineTextAlignment(.center).lineLimit(2)
+                    .contentTransition(.numericText())
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .deskCard(radius: GlassStyle.card, tint: on ? .orange : nil, interactive: true)
+            .glassCard(radius: GlassStyle.card, tint: on ? .orange : nil, interactive: true)
             .contentShape(.rect)
-        }.buttonStyle(.plain).padding(8).accessibilityLabel(on ? "Stop staying awake" : "Stay awake")
-        .deskAnimation(on)
+        }
+        .buttonStyle(.pressable).hoverLift().padding(8).accessibilityLabel(on ? "Stop staying awake" : "Stay awake")
+        .springAnimation(value: on)
+    }
+}
+
+/// A square glass tile that runs something once: icon above a short title.
+struct ActionTile: View {
+    let title: String, symbol: String, color: Color, action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                IconTile(symbol, color: color, size: 30)
+                Text(title).font(.caption.weight(.medium)).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 12)
+            .glassCard(radius: GlassStyle.control + 2, interactive: true)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.pressable).hoverLift()
     }
 }
 
@@ -391,17 +411,24 @@ struct StayAwakeSettings: View {
     @ObservedObject var f: StayAwakeFeature
     private func go(_ minutes: Int) { f.begin(.at(Date() + Double(minutes) * 60)) }
     var body: some View {
+        let on = f.session != nil
         VStack(alignment: .leading, spacing: 16) {
             if f.leftover {
-                SettingsGroup {
-                    Label("Sleep is still turned off from last time.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                StatusStrip("Sleep is still turned off from last time.", symbol: "exclamationmark.triangle.fill", color: .orange) {
                     Button("Restore Normal Sleep…") { f.repairLeftover() }
                 }
             }
-            SettingsGroup("Stay awake") {
-                SettingsRow(f.session?.title ?? "Off", detail: f.paused.map { "Paused: \($0)" }) {
+            SettingsGroup {
+                HStack(spacing: 12) {
+                    IconTile(on ? "cup.and.saucer.fill" : "cup.and.saucer", color: on ? .orange : .gray, size: 36)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(f.session?.title ?? "Sleeping normally").font(.headline).contentTransition(.numericText())
+                        Text(f.paused.map { "Paused: \($0)" } ?? (on ? "This Mac stays awake." : "Start a session to keep this Mac awake."))
+                            .font(.caption).foregroundStyle(f.paused == nil ? Color.secondary : Color.orange)
+                    }
+                    Spacer()
                     if f.session == nil {
-                        Menu("Start") {
+                        Menu {
                             Button("Until I turn it off") { f.begin(.never) }
                             ForEach(f.presets, id: \.self) { m in Button(AwakeLogic.presetTitle(m)) { go(m) } }
                             Divider()
@@ -411,15 +438,41 @@ struct StayAwakeSettings: View {
                                     Button(a.localizedName ?? "App") { f.begin(.appQuits(a.processIdentifier, a.localizedName ?? "the app")) }
                                 }
                             }
-                        }.fixedSize()
-                    } else { Button("Stop") { f.end(nil, byUser: true) } }
+                        } label: { Label("Start", systemImage: "play.fill") }
+                        .fixedSize()
+                    } else {
+                        Button("Stop", systemImage: "stop.fill") { f.end(nil, byUser: true) }.glassButtonStyle(prominent: true).tint(.orange)
+                    }
                 }
+                .labelStyle(.titleAndIcon)
                 SettingsRow("Let the display turn off", detail: "The Mac keeps working behind a dark screen.") {
                     Toggle("Let the display turn off", isOn: $f.displayMaySleep).toggleStyle(.switch).onChange(of: f.displayMaySleep) { if let s = f.session { f.begin(s.end) } }
                 }
                 SettingsRow("Only on the power adapter") { Toggle("Only on the power adapter", isOn: $f.acOnly).toggleStyle(.switch) }
-                SliderRow("Stop at battery", value: .double($f.minBattery), in: 0...80) { "\(Int($0))%" }
+                DetailSlider("Stop at battery", value: .double($f.minBattery), in: 0...80) { "\(Int($0))%" }
+            }
+            .disabled(!f.isRunning)
+            .springAnimation(value: on)
+            .springAnimation(value: f.paused)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Now").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.leading, 6)
+                HStack(spacing: 10) {
+                    ActionTile(title: "Displays Off", symbol: "display", color: .indigo) { PowerActions.displayOff() }
+                    ActionTile(title: "Lock Screen", symbol: "lock.fill", color: .blue) { PowerActions.lock() }
+                    ActionTile(title: "Screen Saver", symbol: "sparkles.tv", color: .teal) { PowerActions.screenSaver() }
+                }
+                .glassGroup(spacing: 10)
+            }
+            SettingsGroup("Automatically", footer: "Starts by itself while any of these is true and stops when none is. A session you start yourself always takes priority.") {
+                SettingsRow("While on the power adapter") {
+                    Toggle("While on the power adapter", isOn: $f.whileAC).toggleStyle(.switch).onChange(of: f.whileAC) { f.updateTriggers() }
+                }
+                SettingsRow("While an external display is connected") {
+                    Toggle("While an external display is connected", isOn: $f.whileExternalDisplay).toggleStyle(.switch).onChange(of: f.whileExternalDisplay) { f.updateTriggers() }
+                }
             }.disabled(!f.isRunning)
+            AppListEditor("While any of these apps is open", apps: $f.whileApps, empty: "No apps chosen")
+                .onChange(of: f.whileApps) { f.updateTriggers() }.disabled(!f.isRunning)
             SettingsGroup("Quick start", footer: "Durations offered in the Start menu, in minutes, separated by commas.") {
                 SettingsRow("Durations") {
                     TextField("Durations", text: Binding(get: { f.presets.map(String.init).joined(separator: ", ") },
@@ -432,22 +485,13 @@ struct StayAwakeSettings: View {
                     }.fixedSize()
                 }
             }
-            SettingsGroup("Feedback") {
-                ToggleRow("Show messages", detail: "When it starts and stops. Warnings always show.", isOn: $f.toasts)
-                SoundRow("Sound when it ends", value: $f.endSound)
-            }
-            SettingsGroup("Automatically", footer: "Starts by itself while any of these is true and stops when none is. Stopping it by hand keeps it off until the condition goes away once. A session you start yourself always takes priority.") {
-                SettingsRow("While on the power adapter") {
-                    Toggle("While on the power adapter", isOn: $f.whileAC).toggleStyle(.switch).onChange(of: f.whileAC) { f.updateTriggers() }
-                }
-                SettingsRow("While an external display is connected") {
-                    Toggle("While an external display is connected", isOn: $f.whileExternalDisplay).toggleStyle(.switch).onChange(of: f.whileExternalDisplay) { f.updateTriggers() }
-                }
-            }.disabled(!f.isRunning)
-            AppListEditor("While any of these apps is open", apps: $f.whileApps, empty: "No apps chosen")
-                .onChange(of: f.whileApps) { f.updateTriggers() }.disabled(!f.isRunning)
-            SettingsGroup("Lid-closed mode", footer: "For running with the lid shut on battery or without an external display (with a display and the power adapter macOS already allows it). Turns off sleep with pmset, asks for your password each time, and always turns sleep back on when you stop it, when this app quits or if it crashes.") {
-                SettingsRow(f.lidMode ? (f.lidUntil.map { "On until \($0.formatted(date: .omitted, time: .shortened)): you can close the lid" } ?? "On: you can close the lid") : "Keep running with the lid closed") {
+            SettingsGroup("Lid-closed mode", footer: "For running with the lid shut on battery or without an external display. Turns off sleep with pmset, asks for your password each time, and always turns sleep back on when you stop it, when this app quits or if it crashes.") {
+                HStack(spacing: 12) {
+                    Image(systemName: f.lidMode ? "laptopcomputer.slash" : "laptopcomputer").font(.title2).symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(f.lidMode ? Color.orange : Color.secondary).frame(width: 30)
+                        .contentTransition(.symbolEffect(.replace)).accessibilityHidden(true)
+                    Text(f.lidMode ? (f.lidUntil.map { "On until \($0.formatted(date: .omitted, time: .shortened)): you can close the lid" } ?? "On: you can close the lid") : "Keep running with the lid closed")
+                    Spacer()
                     if f.lidBusy { ProgressView().controlSize(.small) }
                     else if f.lidMode { Button("Turn Off") { f.stopLid(nil) } }
                     else {
@@ -458,15 +502,19 @@ struct StayAwakeSettings: View {
                     }
                 }
                 if f.lidMode, PowerInfo.current().onBattery {
-                    Label("On battery with sleep off: it drains and gets warm with the lid shut. Keep it out of bags and on a hard surface.", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange).font(.callout)
+                    StatusStrip("On battery with sleep off: it drains and gets warm with the lid shut. Keep it out of bags and on a hard surface.", symbol: "exclamationmark.triangle.fill", color: .orange)
                 }
-                SliderRow("Stop at battery", value: .double($f.lidMinBattery), in: 10...90) { "\(Int($0))%" }
+                DetailSlider("Stop at battery", value: .double($f.lidMinBattery), in: 10...90) { "\(Int($0))%" }
                 ToggleRow("Turn the built-in display off when the lid closes", detail: "macOS otherwise leaves it lit behind the closed lid.", isOn: $f.lidDisplayOff)
-            }.disabled(!f.isRunning)
-            SettingsGroup("Now") {
-                HStack { Button("Displays Off") { PowerActions.displayOff() }; Button("Lock Screen") { PowerActions.lock() }; Button("Screen Saver") { PowerActions.screenSaver() } }
+            }
+            .disabled(!f.isRunning)
+            .springAnimation(value: f.lidMode)
+            .springAnimation(value: f.lidBusy)
+            SettingsGroup("Feedback") {
+                ToggleRow("Show messages", detail: "When it starts and stops. Warnings always show.", isOn: $f.toasts)
+                SoundRow("Sound when it ends", value: $f.endSound)
             }
         }
+        .springAnimation(value: f.leftover)
     }
 }

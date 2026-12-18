@@ -115,18 +115,18 @@ struct SalesSummary: Equatable {
     override var settingsView: AnyView? { AnyView(SalesSettings(f: self)) }
 }
 struct Bars: View { let values: [Double]; var color = Color.accentColor
-    var body: some View { let m = max(values.max() ?? 0, 0.0001); HStack(alignment: .bottom, spacing: 2) { ForEach(Array(values.enumerated()), id: \.offset) { _, v in GeometryReader { g in VStack { Spacer(minLength: 0); UnevenRoundedRectangle(topLeadingRadius: 2.5, topTrailingRadius: 2.5, style: .continuous).fill(v > 0 ? AnyShapeStyle(color.gradient) : AnyShapeStyle(.quaternary)).frame(height: max(2, g.size.height * max(0, v) / m)) } } } }.accessibilityHidden(true) } }
+    var body: some View { let m = max(values.max() ?? 0, 0.0001); HStack(alignment: .bottom, spacing: 2) { ForEach(Array(values.enumerated()), id: \.offset) { _, v in GeometryReader { g in VStack { Spacer(minLength: 0); UnevenRoundedRectangle(topLeadingRadius: 2.5, topTrailingRadius: 2.5, style: .continuous).fill(v > 0 ? AnyShapeStyle(color.gradient) : AnyShapeStyle(.quaternary)).frame(height: max(2, g.size.height * max(0, v) / m)) } } } }.springAnimation(value: values).accessibilityHidden(true) } }
 struct SalesWidget: View {
     @ObservedObject var f: SalesFeature
     var body: some View {
-        if !f.connected, f.errors.isEmpty { EmptyState(f.updated == nil ? "Loading…" : "Add a key in the Sales settings", "chart.bar") }
+        if !f.connected, f.errors.isEmpty { EmptyStateView(f.updated == nil ? "Loading…" : "No account", message: f.updated == nil ? nil : "Add a key in the Sales settings.", symbol: "chart.bar").frame(maxHeight: .infinity) }
         else {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline) { Text(f.amount(SalesSummary.text(f.summary.today))).font(.title3.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.6); Text("today, \(f.summary.orders) orders").font(.caption).foregroundStyle(.secondary) }
+                HStack(alignment: .firstTextBaseline) { Text(f.amount(SalesSummary.text(f.summary.today))).font(.title3.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.6).numericTransition(); Text("today, \(f.summary.orders) orders").font(.caption).foregroundStyle(.secondary) }
                 Bars(values: f.summary.days).frame(height: 30)
                 HStack { Text("7 days \(f.amount(SalesSummary.text(f.summary.week)))"); Spacer(); Text("30 days \(f.amount(SalesSummary.text(f.summary.month)))") }.font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
                 if let e = f.errors.first { ErrorLine(e) }
-            }.padding(8)
+            }.padding(8).springAnimation(value: f.summary.today)
         }
     }
 }

@@ -104,19 +104,20 @@ struct ProcessView: View {
     @ObservedObject var f: ProcessManager
     var body: some View {
         SettingsGroup("Running now", footer: "Processor use is per core: 100% is one core fully busy.") {
-            HStack { GlassSearchField(prompt: "Search name or number", text: $f.search); Picker("Sort by", selection: $f.sort) { ForEach(["CPU", "Memory", "Name"], id: \.self) { Text($0) } }.pickerStyle(.segmented).fixedSize() }
-            if let m = f.message { Label(m, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+            HStack { GlassSearchField("Search name or number", text: $f.search); GlassTabs(selection: $f.sort, items: [("CPU", "CPU", "cpu"), ("Memory", "Memory", "memorychip"), ("Name", "Name", "textformat")]).fixedSize() }
+            if let m = f.message { StatusStrip(m, symbol: "exclamationmark.triangle.fill", color: .orange).streamIn() }
+            if f.shown.isEmpty, !f.search.isEmpty { EmptyStateView("No matches", message: "No process matches “\(f.search)”.", symbol: "magnifyingglass").streamIn() }
             ScrollView { LazyVStack(spacing: 3) { ForEach(f.shown) { p in
                 HStack {
                     Text(p.name).lineLimit(1).help(p.path)
                     if f.showPID { Text("\(p.pid)").font(.caption).foregroundStyle(.secondary).monospacedDigit() }
                     if f.showUser { Text(p.user).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                     Spacer()
-                    Text(String(format: "%.1f%%", p.cpu)).monospacedDigit().frame(width: 64, alignment: .trailing); Text(p.memory.fileSize).monospacedDigit().frame(width: 80, alignment: .trailing)
+                    Text(String(format: "%.1f%%", p.cpu)).monospacedDigit().numericTransition().frame(width: 64, alignment: .trailing); Text(p.memory.fileSize).monospacedDigit().numericTransition().frame(width: 80, alignment: .trailing)
                     Menu { Button("Quit…") { f.end(p, force: false) }; Button("Force Quit…", role: .destructive) { f.end(p, force: true) } } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(Procs.refusal(p) != nil).accessibilityLabel("Actions for \(p.name)")
-                }.padding(.vertical, 1).padding(.trailing, 8)
-            } } }.frame(height: 400)
-        }.onAppear { f.appear() }.onDisappear { f.disappear() }
+                }.padding(.vertical, 1).padding(.trailing, 8).streamIn()
+            } }.springAnimation(value: f.shown.map(\.id)) }.frame(height: 400)
+        }.springAnimation(value: f.message).onAppear { f.appear() }.onDisappear { f.disappear() }
         SettingsGroup("What to show") {
             SettingsRow("Only my processes", detail: "Hides those of the system and other users. Only your own can be stopped anyway.") { Toggle("Only my processes", isOn: $f.mineOnly).toggleStyle(.switch) }
             SliderRow("Show at most", value: Binding(get: { f.limit }, set: { f.limit = ($0 / 10).rounded() * 10 }), in: 20...1000) { "\(Int($0)) rows" }
@@ -212,18 +213,18 @@ struct PortView: View {
     var body: some View {
         let shown = f.shown
         SettingsGroup("Waiting for connections", footer: "127.0.0.1 and [::1] can be reached from this Mac only. * can be reached from your network, unless the firewall blocks it.") {
-            HStack { Text(shown.count == f.rows.count ? "\(f.rows.count) ports" : "\(shown.count) of \(f.rows.count) ports").foregroundStyle(.secondary); Spacer(); Picker("Sort by", selection: $f.sort) { ForEach(Ports.Sort.allCases) { Text($0.rawValue).tag($0) } }.fixedSize(); Button("Refresh", systemImage: "arrow.clockwise") { f.refresh() }.disabled(!f.isRunning) }
-            if let m = f.message { Label(m, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
-            if f.loaded, shown.isEmpty { Text("No open ports.").foregroundStyle(.secondary) }
+            HStack { Text(shown.count == f.rows.count ? "\(f.rows.count) ports" : "\(shown.count) of \(f.rows.count) ports").monospacedDigit().numericTransition().foregroundStyle(.secondary); Spacer(); GlassTabs(selection: $f.sort, items: Ports.Sort.allCases.map { ($0, $0.rawValue, nil) }).fixedSize(); Button("Refresh", systemImage: "arrow.clockwise") { f.refresh() }.disabled(!f.isRunning) }
+            if let m = f.message { StatusStrip(m, symbol: "exclamationmark.triangle.fill", color: .orange).streamIn() }
+            if f.loaded, shown.isEmpty { EmptyStateView("No open ports", message: "No program is waiting for connections right now.", symbol: "checkmark.shield").streamIn() }
             ForEach(shown) { r in
                 HStack { Text(String(r.port)).font(.body.weight(.semibold)).monospacedDigit().frame(width: 60, alignment: .leading); if f.udp { GlassBadge(r.proto, color: r.proto == "UDP" ? .purple : .blue) }; Text(r.command).lineLimit(1); if r.isLocal { GlassBadge("this Mac") } else { GlassBadge("network", color: .orange) }; Text(r.address).font(.caption).foregroundStyle(.secondary); Spacer(); Text("\(r.pid)").monospacedDigit().foregroundStyle(.secondary)
-                    Menu("Stop") { Button("Quit…") { f.end(r, force: false) }; Button("Force Quit…", role: .destructive) { f.end(r, force: true) } }.fixedSize() }
+                    Menu("Stop") { Button("Quit…") { f.end(r, force: false) }; Button("Force Quit…", role: .destructive) { f.end(r, force: true) } }.fixedSize() }.streamIn()
             }
-        }.onAppear { f.appear() }.onDisappear { f.disappear() }
+        }.springAnimation(value: shown.map(\.id)).springAnimation(value: f.message).onAppear { f.appear() }.onDisappear { f.disappear() }
         SettingsGroup("What to show", footer: "Hidden programs are only left out of this list; nothing is stopped.") {
             SettingsRow("Hide ports only this Mac can reach", detail: "Leaves out 127.0.0.1, localhost and [::1].") { Toggle("Hide ports only this Mac can reach", isOn: $f.hideLocal).toggleStyle(.switch) }
             SettingsRow("Include UDP", detail: "Programs receiving UDP, such as DNS or AirPlay helpers. UDP has no listening state, so every open UDP socket without a fixed peer is listed.") { Toggle("Include UDP", isOn: Binding(get: { f.udp }, set: { f.udp = $0; if f.isRunning { f.refresh() } })).toggleStyle(.switch) }
-            Text("Programs to hide").font(.caption).foregroundStyle(.secondary)
+            HelpText("Programs to hide")
             ListEditor(items: $f.ignored, placeholder: "Program name, e.g. rapportd", label: { $0 })
         }
         SettingsGroup("Refresh") {

@@ -138,29 +138,50 @@ struct MenuBarSettings: View {
     @ObservedObject var f: MenuBarManagerFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if let p = f.problem { StatusStrip(p, symbol: "exclamationmark.triangle.fill", color: .orange) }
             SettingsGroup("Hidden icons", footer: "Hold ⌘ and drag icons to the left of the line | in the menu bar. Click the arrow to hide or show them.") {
-                if let p = f.problem { Label(p, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                HStack(spacing: 12) {
+                    Image(systemName: f.arrowStyle.symbol(collapsed: f.collapsed)).font(.title2).symbolRenderingMode(.hierarchical).frame(width: 30)
+                        .contentTransition(.symbolEffect(.replace)).accessibilityHidden(true)
+                    Text(f.collapsed ? "Icons are hidden" : "Icons are showing")
+                    Spacer()
+                    Button(f.collapsed ? "Show Icons" : "Hide Icons") { f.toggle() }.disabled(!f.isRunning).glassButtonStyle(prominent: true)
+                }
                 SettingsRow("Show while pointing at the menu bar") { Toggle("Show while pointing at the menu bar", isOn: $f.showOnHover).toggleStyle(.switch) }
                 if f.showOnHover {
-                    ChoiceRow("Where", value: $f.hoverZone, options: MenuBarHoverZone.allCases, label: \.title)
-                    SliderRow("After resting", value: $f.hoverDelay, in: 0...2) { $0 < 0.05 ? "At once" : String(format: "%.1f s", $0) }
+                    Group {
+                        TabsRow("Where", value: $f.hoverZone, options: MenuBarHoverZone.allCases, label: { $0 == .rightHalf ? "Right half" : "Anywhere" })
+                        DetailSlider("After resting", value: $f.hoverDelay, in: 0...2) { $0 < 0.05 ? "At once" : String(format: "%.1f s", $0) }
+                    }
+                    .rowTransition()
                 }
                 SettingsRow("Hide again by itself") { Toggle("Hide again by itself", isOn: $f.autoCollapse).toggleStyle(.switch) }
-                if f.autoCollapse { SliderRow("After", value: $f.delay, in: 2...60) { "\(Int($0)) s" } }
-                Button(f.collapsed ? "Show Icons" : "Hide Icons") { f.toggle() }.disabled(!f.isRunning)
+                if f.autoCollapse { DetailSlider("After", value: $f.delay, in: 2...60) { "\(Int($0)) s" }.rowTransition() }
             }
+            .springAnimation(value: f.showOnHover)
+            .springAnimation(value: f.autoCollapse)
+            .springAnimation(value: f.collapsed)
             SettingsGroup("Appearance") {
-                ChoiceRow("Arrow", value: $f.arrowStyle, options: MenuBarArrow.allCases, label: \.title).onChange(of: f.arrowStyle) { f.draw() }
+                TabsRow("Arrow", value: $f.arrowStyle, options: MenuBarArrow.allCases, label: \.title, symbol: { $0.symbol(collapsed: true) })
+                    .onChange(of: f.arrowStyle) { f.draw() }
                 ToggleRow("Show the divider line", detail: "Off makes the divider nearly invisible; it still marks where hidden icons start.", isOn: $f.showDivider)
                     .onChange(of: f.showDivider) { f.draw() }
-                ToggleRow("Show messages", isOn: $f.toasts)
             }
             SettingsGroup("Spacing", footer: "Log out and in again to see it everywhere.") {
                 SettingsRow("Change the space between icons") { Toggle("Change the space between icons", isOn: $f.spacingOn).toggleStyle(.switch).onChange(of: f.spacingOn) { if f.isRunning { f.applySpacing() } } }
                 if f.spacingOn {
-                    Stepper("Space: \(f.spacing) pt (macOS uses about 16)", value: $f.spacing, in: 0...24).onChange(of: f.spacing) { if f.isRunning { f.applySpacing() } }
+                    SettingsRow("Space", detail: "macOS uses about 16 pt.") {
+                        Stepper(value: $f.spacing, in: 0...24) { HStack(spacing: 3) { Text("\(f.spacing)").monospacedDigit().numericTransition(); Text("pt") } }
+                            .onChange(of: f.spacing) { if f.isRunning { f.applySpacing() } }
+                            .accessibilityLabel("Space: \(f.spacing) pt")
+                    }
+                    .springAnimation(value: f.spacing, Motion.snappy)
+                    .rowTransition()
                 }
             }
+            .springAnimation(value: f.spacingOn)
+            SettingsGroup("Feedback") { ToggleRow("Show messages", isOn: $f.toasts) }
         }
+        .springAnimation(value: f.problem)
     }
 }

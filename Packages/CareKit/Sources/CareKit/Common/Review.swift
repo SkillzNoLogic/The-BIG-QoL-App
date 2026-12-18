@@ -131,66 +131,68 @@ struct ReviewList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let b = model.busy {
-                StatusStrip(text: b, busy: true) { if model.isScanning { Button("Cancel") { model.cancel() }.glassButtonStyle() } }
+                StatusStrip(b, busy: true) { if model.isScanning { Button("Cancel") { model.cancel() }.glassButtonStyle() } }
             }
             if let r = model.report {
-                StatusStrip(text: r, symbol: "checkmark.circle.fill", color: .green) {
+                StatusStrip(r, symbol: "checkmark.circle.fill", color: .green) {
                     if showsEmptyTrash { Button("Empty Trash…") { TrashControl.emptyWithConfirmation() }.glassButtonStyle() }
-                }
+                }.bounceOnAppear()
             }
             ForEach(model.problems.prefix(8), id: \.self) { p in
-                Label(p, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.secondary).symbolRenderingMode(.multicolor).fixedSize(horizontal: false, vertical: true)
+                Label(p, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.secondary).symbolRenderingMode(.multicolor).fixedSize(horizontal: false, vertical: true).streamIn()
             }
             if model.problems.count > 8 { Text("…and \(model.problems.count - 8) more notes").font(.caption).foregroundStyle(.secondary) }
             if model.items.isEmpty {
-                if !model.scanned, model.busy == nil { emptyState("Nothing searched yet.", symbol: "magnifyingglass") }
-                if model.scanned, model.busy == nil { emptyState(empty, symbol: "checkmark.seal") }
+                if !model.scanned, model.busy == nil { EmptyStateView("Nothing searched yet", message: "Start a scan to see what could go. Nothing moves without asking.", symbol: "magnifyingglass").streamIn() }
+                if model.scanned, model.busy == nil { EmptyStateView(empty, symbol: "checkmark.seal").bounceOnAppear().streamIn() }
             } else {
                 HStack(spacing: 10) {
-                    SummaryTile(symbol: "tray.full.fill", color: .blue, title: "Found", value: model.items.reduce(Int64(0)) { $0 + $1.size }.fileSize,
-                                detail: "\(model.items.count) item\(model.items.count == 1 ? "" : "s") in \(model.groups.count) group\(model.groups.count == 1 ? "" : "s")")
-                    SummaryTile(symbol: "checkmark.circle.fill", color: model.selected.isEmpty ? .gray : .red, title: "Selected", value: model.selectedSize.fileSize,
-                                detail: "\(model.selectedItems.count) of \(model.items.count)")
-                }.glassGroup(spacing: 10)
+                    SummaryTile("Found · \(model.items.count) in \(model.groups.count) group\(model.groups.count == 1 ? "" : "s")",
+                                value: model.items.reduce(Int64(0)) { $0 + $1.size }.fileSize, symbol: "tray.full.fill", color: .blue)
+                    SummaryTile("Selected · \(model.selectedItems.count) of \(model.items.count)", value: model.selectedSize.fileSize,
+                                symbol: "checkmark.circle.fill", color: model.selected.isEmpty ? .gray : .red)
+                }.glassGroup(spacing: 10).streamIn()
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(model.groups, id: \.name) { g in header(g); if !collapsed.contains(g.name) { ForEach(g.items) { row($0) } } }
+                        ForEach(model.groups, id: \.name) { g in
+                            header(g)
+                            if !collapsed.contains(g.name) { ForEach(g.items) { row($0).streamIn() } }
+                        }
                     }.padding(.trailing, 8)
                 }.frame(height: min(maxHeight, CGFloat(model.items.count) * 42 + CGFloat(model.groups.count) * 36))
                 HStack {
-                    Text("\(model.selectedItems.count) of \(model.items.count) selected · \(model.selectedSize.fileSize)").monospacedDigit().foregroundStyle(.secondary)
+                    Text("\(model.selectedItems.count) of \(model.items.count) selected · \(model.selectedSize.fileSize)").monospacedDigit().numericTransition().foregroundStyle(.secondary)
                     Spacer()
-                    Button("Select None") { model.selected = [] }.glassButtonStyle().disabled(model.selected.isEmpty)
+                    Button("Select None") { Motion.animate { model.selected = [] } }.glassButtonStyle().disabled(model.selected.isEmpty)
                     Button { model.trashSelected(confirmTitle) } label: { Label("Move to Trash…", systemImage: "trash") }
                         .destructiveAction().disabled(model.selectedItems.isEmpty || model.busy != nil)
                 }
             }
-        }.quickLookPreview($preview)
+        }
+        .springAnimation(value: model.items.count)
+        .springAnimation(value: model.selected)
+        .springAnimation(value: collapsed)
+        .springAnimation(value: model.busy)
+        .springAnimation(value: model.report)
+        .quickLookPreview($preview)
     }
     /// The icon of the file's type, from its extension only: no disk access on the main thread.
     static func kindIcon(_ u: URL) -> NSImage {
         let e = u.pathExtension, t = e.isEmpty ? nil : UTType(filenameExtension: e)
         return NSWorkspace.shared.icon(for: t ?? (u.hasDirectoryPath ? .folder : .data))
     }
-    private func emptyState(_ text: String, symbol: String) -> some View {
-        VStack(spacing: 6) {
-            Image(systemName: symbol).font(.title2).foregroundStyle(.tertiary).accessibilityHidden(true)
-            Text(text).foregroundStyle(.secondary).multilineTextAlignment(.center)
-        }.frame(maxWidth: .infinity).padding(.vertical, 14)
-    }
     private func header(_ g: (name: String, items: [CareItem])) -> some View {
         let ids = Set(g.items.map(\.id)), all = ids.isSubset(of: model.selected), icon = CareIcon.group(g.name)
         return HStack(spacing: 8) {
             Toggle("Select all in \(g.name)", isOn: Binding(get: { all }, set: { $0 ? model.selected.formUnion(ids) : model.selected.subtract(ids) })).labelsHidden()
-            Button { if !collapsed.insert(g.name).inserted { collapsed.remove(g.name) } } label: {
+            Button { Motion.animate { if !collapsed.insert(g.name).inserted { collapsed.remove(g.name) } } } label: {
                 HStack(spacing: 8) {
                     IconTile(icon.symbol, color: icon.color, size: 22)
                     Text(g.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Text("\(g.items.count)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(collapsed.contains(g.name) ? 0 : 90))
+                    Text("\(g.items.count)").font(.caption).foregroundStyle(.secondary).monospacedDigit().numericTransition()
+                    Chevron(expanded: !collapsed.contains(g.name))
                     Spacer()
-                    Text(g.items.reduce(Int64(0)) { $0 + $1.size }.fileSize).font(.subheadline.weight(.medium)).monospacedDigit()
+                    Text(g.items.reduce(Int64(0)) { $0 + $1.size }.fileSize).font(.subheadline.weight(.medium)).monospacedDigit().numericTransition()
                 }.contentShape(.rect)
             }.buttonStyle(.plain).accessibilityLabel("\(g.name), show or hide items")
         }.padding(.top, 8).padding(.bottom, 2)

@@ -220,7 +220,8 @@ struct LidAngleView: View {
                 c.stroke(base, with: .color(.secondary.opacity(0.6)), style: .init(lineWidth: 5, lineCap: .round))
                 c.stroke(lid, with: .color(.accentColor), style: .init(lineWidth: 5, lineCap: .round))
             }.frame(height: 60)
-            Text(f.angle.map { "\($0)°" } ?? "–").font(.title3.weight(.semibold)).monospacedDigit().contentTransition(.numericText())
+            Text(f.angle.map { "\($0)°" } ?? "–").font(.title3.weight(.semibold)).monospacedDigit().numericTransition()
+                .springAnimation(value: f.angle, Motion.snappy)
         }
         .onAppear { f.watch(true) }.onDisappear { f.watch(false) }
         .accessibilityElement(children: .ignore).accessibilityLabel("Lid angle \(f.angle.map { "\($0) degrees" } ?? "unknown")")
@@ -233,30 +234,31 @@ struct FoldSettings: View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsGroup("Animation") {
                 SettingsRow("Unfold when displays wake") { Toggle("Unfold when displays wake", isOn: $f.onWake).toggleStyle(.switch) }
-                SettingsRow("Follow the lid", detail: "Folds the built-in display's picture as you lower the lid.") {
+                SettingsRow("Follow the lid", detail: f.hasSensor ? "Folds the built-in display's picture as you lower the lid." : "This Mac has no readable lid sensor.") {
                     Toggle("Follow the lid", isOn: $f.followLid).toggleStyle(.switch).onChange(of: f.followLid) { f.updateTimer() }
                 }.disabled(!f.hasSensor)
-                SliderRow("Duration", value: $f.duration, in: 0.3...2) { String(format: "%.1f s", $0) }
-                ChoiceRow("Motion", value: $f.curve, options: FoldCurve.allCases, label: \.title)
+                DetailSlider("Duration", value: $f.duration, in: 0.3...2) { String(format: "%.1f s", $0) }
+                TabsRow("Motion", value: $f.curve, options: FoldCurve.allCases, label: \.title)
                 ChoiceRow("Displays", value: $f.displays, options: FoldDisplays.allCases, label: \.title)
                 ToggleRow("Skip when Reduce Motion is on", isOn: $f.respectReduceMotion)
-                Button("Play") { f.fold { f.unfold() } }.disabled(!f.isRunning)
+                Button("Play", systemImage: "play.fill") { f.fold { f.unfold() } }.disabled(!f.isRunning).labelStyle(.titleAndIcon).glassButtonStyle(prominent: true)
             }
             SettingsGroup("Appearance") {
                 ToggleRow("Show the wallpaper", detail: "Off folds a plain grey picture.", isOn: $f.useWallpaper)
                 ColorRow("Background", value: $f.baseColor, allowsAccent: false, supportsOpacity: false)
-                SliderRow("Shading", value: $f.shading, in: 0...1.3) { "\(Int($0 * 100))%" }
+                DetailSlider("Shading", value: $f.shading, in: 0...1.3) { "\(Int($0 * 100))%" }
             }
             if f.hasSensor {
                 SettingsGroup("Following the lid", footer: "The fold starts at the first angle and is complete at the second.") {
-                    SliderRow("Start folding at", value: $f.lidStart, in: 30...120) { "\(Int($0))°" }
-                    SliderRow("Fully folded at", value: $f.lidEnd, in: 0...60) { "\(Int($0))°" }
+                    LidAngleView(f: f).frame(maxWidth: .infinity)
+                    DetailSlider("Start folding at", value: $f.lidStart, in: 30...120) { "\(Int($0))°" }
+                    DetailSlider("Fully folded at", value: $f.lidEnd, in: 0...60) { "\(Int($0))°" }
                 }
-            }
-            SettingsGroup("Lid angle") {
-                if f.hasSensor { LidAngleView(f: f).frame(maxWidth: .infinity) }
-                else { Text(f.isRunning ? "This Mac has no readable lid sensor." : "Turn this on to read the lid angle.").foregroundStyle(.secondary) }
+                .transition(.opacity)
+            } else {
+                StatusStrip(f.isRunning ? "This Mac has no readable lid sensor." : "Turn this on to read the lid angle.", symbol: "laptopcomputer.trianglebadge.exclamationmark")
             }
         }
+        .springAnimation(value: f.hasSensor)
     }
 }

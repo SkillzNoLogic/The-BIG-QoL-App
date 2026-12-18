@@ -100,10 +100,21 @@ enum CaskIndex {
 struct AppUpdatesView: View {
     @ObservedObject var f: AppUpdates
     var body: some View {
+        MainActionCard("Check your apps for new versions", detail: f.lastCheck == .distantPast ? "Looks for newer versions of your apps. Nothing is downloaded or installed." : "Last checked \(f.lastCheck.formatted(.relative(presentation: .named))).",
+                       symbol: "arrow.triangle.2.circlepath", color: .blue, busy: f.busy) {
+            Button("Check for Updates", systemImage: "arrow.triangle.2.circlepath") { f.check() }.primaryAction().disabled(f.busy || !f.isRunning)
+        }
         SettingsGroup("New versions") {
-            ForEach(f.updates) { u in HStack { Image(nsImage: NSWorkspace.shared.icon(forFile: u.path)).resizable().frame(width: 32, height: 32).accessibilityHidden(true); VStack(alignment: .leading, spacing: 1) { HStack(spacing: 6) { Text(u.name).font(.body.weight(.medium)); GlassBadge(u.available, color: .blue) }; Text("\(u.installed) → \(u.available) · \(u.source)").font(.caption).foregroundStyle(.secondary) }; Spacer(); if let p = u.page, p.scheme == "https" { Button("Web Page") { NSWorkspace.shared.open(p) } }; Button("Open App") { NSWorkspace.shared.open(URL(fileURLWithPath: u.path)) }.primaryAction() } }
-            if let s = f.summary { Text(f.updates.isEmpty ? "No updates found. \(s)" : s).foregroundStyle(.secondary) }
-            HStack { if f.lastCheck != .distantPast { Text("Last checked \(f.lastCheck.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary) }; Spacer(); if f.busy { ProgressView().controlSize(.small) }; Button("Check for Updates", systemImage: "arrow.triangle.2.circlepath") { f.check() }.primaryAction().disabled(f.busy || !f.isRunning) }
+            if f.busy { StatusStrip("Checking…", busy: true) }
+            ForEach(f.updates) { u in HStack { Image(nsImage: NSWorkspace.shared.icon(forFile: u.path)).resizable().frame(width: 32, height: 32).accessibilityHidden(true); VStack(alignment: .leading, spacing: 1) { HStack(spacing: 6) { Text(u.name).font(.body.weight(.medium)); GlassBadge(u.available, color: .blue) }; Text("\(u.installed) → \(u.available) · \(u.source)").font(.caption).foregroundStyle(.secondary) }; Spacer(); if let p = u.page, p.scheme == "https" { Button("Web Page") { NSWorkspace.shared.open(p) } }; Button("Open App") { NSWorkspace.shared.open(URL(fileURLWithPath: u.path)) }.primaryAction() }.streamIn() }
+            if f.updates.isEmpty, !f.busy {
+                if let s = f.summary { EmptyStateView("No updates found", message: s, symbol: "checkmark.seal").bounceOnAppear() }
+                else { EmptyStateView("Not checked yet", message: "Check to see which apps have newer versions.", symbol: "arrow.triangle.2.circlepath") }
+            } else if let s = f.summary { HelpText(s) }
+        }.springAnimation(value: f.updates.map(\.id)).springAnimation(value: f.busy)
+        SettingsGroup("Schedule", footer: "Only tells you what it found. Nothing is downloaded or installed.") {
+            SettingsRow("Check automatically") { Picker("Check automatically", selection: Binding(get: { f.schedule }, set: f.setSchedule)) { ForEach(CareSchedule.allCases) { Text($0.title).tag($0) } }.fixedSize() }
+            if f.schedule != .off { SettingsRow("Tell me with") { Picker("Tell me with", selection: $f.notice) { ForEach(NoticeStyle.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() } }
         }
         SettingsGroup("Where to look", footer: "Each app's own update address is asked first; the Homebrew list (formulae.brew.sh) is used for apps without one.") {
             SettingsRow("Developers' update feeds", detail: "Contacts each developer's server.") { Toggle("Developers' update feeds", isOn: $f.useFeeds).toggleStyle(.switch) }
@@ -112,10 +123,6 @@ struct AppUpdatesView: View {
         }
         SettingsGroup("Skip these apps", footer: "Apps whose updates you do not want to hear about. Bundle id or app path.") {
             ListEditor(items: $f.ignored, placeholder: "com.example.app", apps: true, label: { $0 })
-        }
-        SettingsGroup("Schedule", footer: "Only tells you what it found. Nothing is downloaded or installed.") {
-            SettingsRow("Check automatically") { Picker("Check automatically", selection: Binding(get: { f.schedule }, set: f.setSchedule)) { ForEach(CareSchedule.allCases) { Text($0.title).tag($0) } }.fixedSize() }
-            if f.schedule != .off { SettingsRow("Tell me with") { Picker("Tell me with", selection: $f.notice) { ForEach(NoticeStyle.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() } }
         }
     }
 }

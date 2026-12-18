@@ -148,30 +148,31 @@ struct SwapView: View {
         let s = f.status
         SettingsGroup("Now", footer: "Pressure matters more than free memory. Used swap that stays level does no harm.") {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
-                SummaryTile(symbol: "gauge.with.dots.needle.67percent", color: s.pressure >= 4 ? .red : s.pressure >= 2 ? .orange : .green, title: "Pressure", value: s.pressureText)
-                SummaryTile(symbol: "memorychip.fill", color: .blue, title: "Memory in use", value: s.used.fileSize, detail: "of \(s.total.fileSize)")
-                SummaryTile(symbol: "rectangle.compress.vertical", color: .purple, title: "Compressed", value: s.compressed.fileSize)
-                SummaryTile(symbol: "arrow.left.arrow.right", color: .teal, title: "Swap", value: s.swapUsed.fileSize)
+                SummaryTile("Pressure", value: s.pressureText, symbol: "gauge.with.dots.needle.67percent", color: s.pressure >= 4 ? .red : s.pressure >= 2 ? .orange : .green)
+                SummaryTile("Memory in use of \(s.total.fileSize)", value: s.used.fileSize, symbol: "memorychip.fill", color: .blue)
+                SummaryTile("Compressed", value: s.compressed.fileSize, symbol: "rectangle.compress.vertical", color: .purple)
+                SummaryTile("Swap", value: s.swapUsed.fileSize, symbol: "arrow.left.arrow.right", color: .teal)
             }.glassGroup(spacing: 10)
             if f.busy { StatusStrip("Working…", busy: true) }
-            if let r = f.report { Label(r, systemImage: "info.circle").fixedSize(horizontal: false, vertical: true) }
-            HStack { Button("Refresh", systemImage: "arrow.clockwise") { f.refresh() }; Button("Purge File Cache…") { f.purge() }.primaryAction(); Spacer(); Button("Restart Mac…") { if confirm("Restart this Mac?", "Restarting is the one sure way to empty swap. Apps can ask you to save first.", button: "Restart", destructive: false) { Task { _ = await Shell.appleScript("tell application \"System Events\" to restart") } } } }.disabled(!f.isRunning || f.busy)
+            if let r = f.report { StatusStrip(r, symbol: "checkmark.circle.fill", color: .green).bounceOnAppear() }
+            HStack { Button("Purge File Cache…", systemImage: "wind") { f.purge() }.primaryAction(); Button("Refresh", systemImage: "arrow.clockwise") { f.refresh() }; Spacer(); Button("Restart Mac…") { if confirm("Restart this Mac?", "Restarting is the one sure way to empty swap. Apps can ask you to save first.", button: "Restart", destructive: false) { Task { _ = await Shell.appleScript("tell application \"System Events\" to restart") } } } }.disabled(!f.isRunning || f.busy)
         }
+        .springAnimation(value: f.report).springAnimation(value: f.busy)
         SettingsGroup("Biggest memory users") {
-            if f.top.isEmpty { Text("Press Refresh.").foregroundStyle(.secondary) }
+            if f.top.isEmpty { EmptyStateView("Not measured yet", message: "Refresh to see which apps use the most memory.", symbol: "memorychip", action: ("Refresh", { f.refresh() })) }
             ForEach(f.top) { u in
-                HStack { IconTile("app.fill", color: .gray, size: 20); Text(u.name).lineLimit(1); Spacer(); Text(u.memory.fileSize).monospacedDigit().foregroundStyle(.secondary)
-                    if f.bundle(u) != nil { Button("Reopen…") { f.ask(u, relaunch: true) }.help("Quit and open again"); Button("Quit…") { f.ask(u, relaunch: false) } } }
+                HStack { IconTile("app.fill", color: .gray, size: 20); Text(u.name).lineLimit(1); Spacer(); Text(u.memory.fileSize).monospacedDigit().numericTransition().foregroundStyle(.secondary)
+                    if f.bundle(u) != nil { Button("Reopen…") { f.ask(u, relaunch: true) }.help("Quit and open again"); Button("Quit…") { f.ask(u, relaunch: false) } } }.streamIn()
             }
-        }
+        }.springAnimation(value: f.top.map(\.id))
         SettingsGroup("Automatic", footer: SwapCleaner.ruleText(interval: f.interval, needed: Int(f.needed), cooldown: f.cooldown, pressure: f.onPressure) + " Apps are asked to quit, never forced, and the app in front is left alone. Choose only apps you can do without.") {
-            SettingsRow("When swap is high") { Picker("When swap is high", selection: Binding(get: { f.mode }, set: f.setMode)) { ForEach(SwapCleaner.Mode.allCases, id: \.self) { Text($0.rawValue) } }.fixedSize() }
+            SettingsRow("When swap is high") { GlassTabs(selection: Binding(get: { f.mode }, set: f.setMode), items: SwapCleaner.Mode.allCases.map { ($0, $0.rawValue, nil) }) }
             SliderRow("Limit", value: $f.gigabytes, in: 1...32) { "\(Int($0)) GB" }
             if f.mode == .quit {
-                ForEach($f.optIn, id: \.id) { $o in HStack { Text(o.name); Spacer(); Toggle("Open again", isOn: $o.relaunch); Button { f.optIn.removeAll { $0.id == o.id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).accessibilityLabel("Remove \(o.name)") } }
-                Button("Add App…") { if let u = pickApplication(), let a = AppInventory.basics(u), !f.optIn.contains(where: { $0.id == a.bundleID }) { f.optIn.append(.init(id: a.bundleID, name: a.name)) } }
+                ForEach($f.optIn, id: \.id) { $o in HStack { RemoveButton(o.name) { Motion.animate { f.optIn.removeAll { $0.id == o.id } } }; Text(o.name); Spacer(); Toggle("Open again", isOn: $o.relaunch) }.streamIn() }
+                Button("Add App…", systemImage: "plus.app") { if let u = pickApplication(), let a = AppInventory.basics(u), !f.optIn.contains(where: { $0.id == a.bundleID }) { Motion.animate { f.optIn.append(.init(id: a.bundleID, name: a.name)) } } }
             }
-        }
+        }.springAnimation(value: f.mode)
         SettingsGroup("Advanced", footer: "Checks cost almost nothing. A longer wait avoids reacting to short spikes.") {
             SliderRow("Check every", value: Binding(get: { f.interval }, set: f.setInterval), in: 15...600) { $0 < 60 ? "\(Int($0)) s" : String(format: "%.1f min", $0 / 60) }
             SliderRow("Over the limit for", value: Binding(get: { f.needed }, set: { f.needed = $0.rounded() }), in: 1...10) { "\(Int($0)) check\(Int($0) == 1 ? "" : "s")" }

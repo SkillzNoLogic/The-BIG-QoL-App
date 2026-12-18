@@ -103,7 +103,7 @@ final class HotCorners: Feature {
 private struct HotCornersView: View {
     @ObservedObject var f: HotCorners
     var body: some View {
-        SettingsGroup("Corners") {
+        SettingsGroup("Corners", footer: "Choose a key to hold if a corner should only work with it, so it never fires by accident.") {
             ForEach(Corner.allCases, id: \.self) { c in
                 SettingsRow(c.title) {
                     HStack {
@@ -113,18 +113,20 @@ private struct HotCornersView: View {
                 }
             }
         }
-        SettingsGroup("Behaviour", footer: "A corner works again once the pointer has moved this far away from it.") {
+        SettingsGroup("Behaviour") {
             SliderRow("Wait before running", value: $f.dwell, in: 0...1) { String(format: "%.2f s", $0) }
-            SliderRow("Corner size", value: $f.size, in: 1...40) { "\(Int($0)) pt" }
-            SliderRow("Leave the corner by", value: $f.rearm, in: 10...200) { "\(Int($0)) pt" }
-            SettingsRow("Only on the main display") { Toggle("Only on the main display", isOn: $f.mainOnly).toggleStyle(.switch) }
+            ToggleRow(title: "Only on the main display", isOn: $f.mainOnly)
             ToggleRow(title: "Also while dragging", detail: "Off: dragging something into a corner does nothing.", isOn: $f.allowDrag)
         }
         SettingsGroup("Feedback") {
+            ToggleRow(title: "Show what ran", isOn: $f.toast)
             ToggleRow(title: "Haptic tap", detail: "Force Touch trackpads only.", isOn: $f.haptic)
             SoundRow(title: "Sound", sound: $f.sound)
-            ToggleRow(title: "Show what ran", isOn: $f.toast)
         }
         AppFilterSection(footer: "For example, keep corners from firing in games or full-screen video. The frontmost app counts.", filter: $f.apps)
+        SettingsGroup("Advanced", footer: "A corner works again once the pointer has moved this far away from it.") {
+            SliderRow("Corner size", value: $f.size, in: 1...40) { "\(Int($0)) pt" }
+            SliderRow("Leave the corner by", value: $f.rearm, in: 10...200) { "\(Int($0)) pt" }
+        }
     }
 }

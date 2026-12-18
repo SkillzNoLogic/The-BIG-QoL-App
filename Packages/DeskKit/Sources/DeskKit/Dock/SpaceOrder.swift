@@ -66,15 +66,15 @@ struct FixedSpaceOrderSettings: View {
     @ObservedObject var f: FixedSpaceOrderFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SettingsGroup(footer: "Turning this on or off restarts the Dock once. Your previous setting is remembered and restored when you turn it off.") {
-                SettingsRow("Rearrange Spaces by recent use") { Text(f.current).foregroundStyle(.secondary) }
-            }
-            SettingsGroup("Behaviour", footer: "Changes here take effect the next time the feature starts.") {
+            StatusStrip("Rearrange Spaces by recent use: \(f.current)", symbol: "square.3.layers.3d")
+            SettingsGroup("Behaviour", footer: "Turning this on or off restarts the Dock once. Your previous setting is restored when you turn it off. Changes here take effect the next time the feature starts.") {
                 ToggleRow("Restart the Dock right away", detail: "Off: the change waits until the Dock restarts or you log in.", isOn: $f.restartNow)
                 ToggleRow("Keep it off", detail: "Checks once a minute and turns rearranging off again if something switched it back on.", isOn: $f.watch)
                 ToggleRow("Put back when this app quits", detail: "Otherwise the setting stays while the app is closed.", isOn: $f.revertOnQuit)
-                ToggleRow("Show messages", isOn: $f.toasts)
             }
-        }.onAppear { f.refresh() }
+            SettingsGroup("Feedback") { ToggleRow("Show messages", isOn: $f.toasts) }
+        }
+        .springAnimation(value: f.current)
+        .onAppear { f.refresh() }
     }
 }

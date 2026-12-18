@@ -158,41 +158,60 @@ final class MouseGestures: Feature {
 private struct MouseGesturesView: View {
     @ObservedObject var f: MouseGestures
     var body: some View {
-        SettingsGroup("Drawing", footer: "Holding the button still hands it to the app, so press-and-hold and right-dragging keep working.") {
-            SettingsRow("Button to hold") { Picker("Button", selection: $f.button) { Text("Right").tag(1); Text("Middle").tag(2) }.pickerStyle(.segmented).frame(width: 150) }
-            SliderRow("Shortest stroke", value: $f.minSegment, in: 10...120) { "\(Int($0)) pt" }
-            SliderRow("Hand over after holding still", value: $f.holdDelay, in: 0.2...1.5) { String(format: "%.2f s", $0) }
-        }
-        SettingsGroup("Appearance") {
-            SettingsRow("Show the trail") { Toggle("Show the trail", isOn: $f.showTrail).toggleStyle(.switch) }
-            if f.showTrail {
-                OptionalColorRow(title: "Trail colour", color: $f.trailColor, fallback: .controlAccentColor)
-                SliderRow("Trail width", value: $f.trailWidth, in: 1...12) { "\(Int($0)) pt" }
-                ToggleRow(title: "Show the directions and action", isOn: $f.showLabel)
-            }
-        }
-        SettingsGroup("Feedback") {
-            ToggleRow(title: "Show what ran", isOn: $f.toast)
-            SoundRow(title: "Sound for an unknown gesture", sound: $f.unknownSound)
-        }
         SettingsGroup("Gestures", footer: "Click the arrows to build a sequence, for example ↑→.") {
-            if f.rules.isEmpty { Text("No gestures yet.").foregroundStyle(.secondary) }
+            if f.rules.isEmpty {
+                EmptyStateView("No gestures yet", message: "Hold the button, draw a short line or two, let go.", symbol: "scribble.variable",
+                               action: ("Add Gesture", { Motion.animate { f.rules.append(.init(strokes: "", action: .none)) } }))
+                    .listRowTransition()
+            }
             ForEach($f.rules) { $r in
                 HStack(spacing: 4) {
                     Text(r.strokes.isEmpty ? "Choose" : r.strokes.compactMap { StrokeDirection(rawValue: String($0))?.arrow }.joined())
                         .frame(width: 74, alignment: .leading).font(.title3).foregroundStyle(r.strokes.isEmpty ? .secondary : .primary).lineLimit(1)
-                    ForEach(StrokeDirection.allCases, id: \.self) { d in
-                        Button(d.arrow) { r.strokes += d.rawValue }.disabled(r.strokes.last.map(String.init) == d.rawValue || r.strokes.count >= 5)
-                            .accessibilityLabel("Add \(d.rawValue)")
+                        .contentTransition(.interpolate).springAnimation(value: r.strokes)
+                    HStack(spacing: 2) {
+                        ForEach(StrokeDirection.allCases, id: \.self) { d in
+                            Button { r.strokes += d.rawValue } label: { Text(d.arrow).frame(width: 18) }
+                                .disabled(r.strokes.last.map(String.init) == d.rawValue || r.strokes.count >= 5)
+                                .accessibilityLabel("Add \(d.rawValue)")
+                        }
+                        Button { r.strokes = "" } label: { Image(systemName: "delete.left") }.disabled(r.strokes.isEmpty).accessibilityLabel("Clear sequence")
                     }
-                    Button { r.strokes = "" } label: { Image(systemName: "delete.left") }.accessibilityLabel("Clear sequence")
+                    .glassButtonStyle().controlSize(.small).glassGroup(spacing: 2)
                     Spacer(minLength: 4)
                     ActionPicker(action: $r.action)
                     RemoveButton("Remove gesture") { f.rules.removeAll { $0.id == r.id } }
                 }
+                .insetRow().listRowTransition()
             }
-            Button { f.rules.append(.init(strokes: "", action: .none)) } label: { Label("Add Gesture", systemImage: "plus") }.glassButtonStyle()
+            if !f.rules.isEmpty {
+                Button { Motion.animate { f.rules.append(.init(strokes: "", action: .none)) } } label: { Label("Add Gesture", systemImage: "plus") }.glassButtonStyle()
+            }
+        }
+        .springAnimation(value: f.rules.map(\.id))
+        SettingsGroup("Drawing", footer: "Holding the button still hands it to the app, so press-and-hold and right-dragging keep working.") {
+            TabsRow(title: "Button to hold", selection: $f.button, items: [(1, "Right", nil), (2, "Middle", nil)])
+        }
+        SettingsGroup("Trail") {
+            ToggleRow(title: "Show the trail", isOn: $f.showTrail)
+            if f.showTrail {
+                Group {
+                    OptionalColorRow(title: "Trail colour", color: $f.trailColor, fallback: .controlAccentColor)
+                    SliderRow("Trail width", value: $f.trailWidth, in: 1...12) { "\(Int($0)) pt" }
+                    ToggleRow(title: "Show the directions and action", isOn: $f.showLabel)
+                }
+                .listRowTransition()
+            }
+        }
+        .springAnimation(value: f.showTrail)
+        SettingsGroup("Feedback") {
+            ToggleRow(title: "Show what ran", isOn: $f.toast)
+            SoundRow(title: "Sound for an unknown gesture", sound: $f.unknownSound)
         }
         LeaveAloneSection()
+        SettingsGroup("Advanced") {
+            SliderRow("Shortest stroke", value: $f.minSegment, in: 10...120) { "\(Int($0)) pt" }
+            SliderRow("Hand over after holding still", value: $f.holdDelay, in: 0.2...1.5) { String(format: "%.2f s", $0) }
+        }
     }
 }

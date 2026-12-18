@@ -156,24 +156,24 @@ struct RedQuitsSettings: View {
     @ObservedObject var f: RedQuitsFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SettingsGroup("Behaviour", footer: "Nothing happens when the app still has a hidden or full-screen window, or while it asks about unsaved changes.") {
-                ChoiceRow("After the last window closes", value: $f.action, options: RedQuitAction.allCases, label: \.title)
-                SliderRow("Wait before quitting", value: $f.delay, in: 0.5...10) { String(format: "%.1f s", $0) }
+            SettingsGroup("Behaviour", footer: "Nothing happens while the app still has a hidden or full-screen window, or while it asks about unsaved changes.") {
+                TabsRow("After the last window closes", value: $f.action, options: RedQuitAction.allCases, label: { $0 == .quit ? "Quit" : "Hide" },
+                        symbol: { $0 == .quit ? "xmark.circle" : "eye.slash" })
+                DetailSlider("Wait before quitting", value: $f.delay, in: 0.5...10) { String(format: "%.1f s", $0) }
                 ToggleRow("Minimized windows keep the app open", detail: "Off: quit even if only minimized windows are left.", isOn: $f.countMinimized)
+            }
+            SettingsGroup("Apps") { ScopeRow(scope: $f.scope) }
+            if f.scope == .allExcept {
+                AppListEditor("Never quit", apps: $f.excluded).transition(.opacity)
+                Button("Restore Default List", systemImage: "arrow.counterclockwise") { f.excluded = RedQuitsFeature.defaultExclusions }.labelStyle(.titleAndIcon)
+            } else {
+                AppListEditor("Only these apps", apps: $f.included, empty: "No apps yet: nothing is quit").transition(.opacity)
             }
             SettingsGroup("Feedback") {
                 ToggleRow("Show a message", isOn: $f.toasts)
                 SoundRow(value: $f.sound)
             }
-            SettingsGroup("Apps") {
-                ChoiceRow("Applies to", value: $f.scope, options: AppScope.allCases, label: \.title)
-            }
-            if f.scope == .allExcept {
-                AppListEditor("Never quit", apps: $f.excluded)
-                Button("Restore default list") { f.excluded = RedQuitsFeature.defaultExclusions }
-            } else {
-                AppListEditor("Only these apps", apps: $f.included, empty: "No apps yet: nothing is quit")
-            }
         }
+        .springAnimation(value: f.scope)
     }
 }

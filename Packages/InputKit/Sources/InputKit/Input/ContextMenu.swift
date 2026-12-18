@@ -184,14 +184,11 @@ private struct ContextMenuView: View {
     @ObservedObject var f: ContextMenu
     var body: some View {
         SettingsGroup("Opening the menu") {
-            SettingsRow("Button") {
-                Picker("Button", selection: $f.button) { Text("Right").tag(ContextMenu.MenuButton.right); Text("Middle").tag(ContextMenu.MenuButton.middle) }.pickerStyle(.segmented).frame(width: 150)
-            }
-            SettingsRow("Hold while clicking") { Picker("Key", selection: $f.trigger) { ForEach(ContextMenu.Trigger.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 90) }
-            ToggleRow(title: "Show icons", isOn: $f.icons)
+            TabsRow(title: "Button", selection: $f.button, items: [(ContextMenu.MenuButton.right, "Right", nil), (.middle, "Middle", nil)])
+            TabsRow(title: "Hold while clicking", selection: $f.trigger, items: ContextMenu.Trigger.allCases.map { ($0, $0.title, nil) })
         }
         SettingsGroup("Items") {
-            if f.items.isEmpty { Text("The menu is empty.").foregroundStyle(.secondary) }
+            if f.items.isEmpty { EmptyStateView("The menu is empty", message: "Add Finder actions, apps, links, commands or separators.", symbol: "contextualmenu.and.cursorarrow").listRowTransition() }
             ForEach($f.items) { $i in
                 HStack {
                     switch i.kind {
@@ -200,18 +197,24 @@ private struct ContextMenuView: View {
                     case .action(let a): ActionPicker(action: Binding(get: { a }, set: { i.kind = .action($0) }))
                     }
                     Spacer()
-                    Button { move(i.id, -1) } label: { Image(systemName: "chevron.up") }.buttonStyle(.plain).disabled(f.items.first?.id == i.id).accessibilityLabel("Move up")
-                    Button { move(i.id, 1) } label: { Image(systemName: "chevron.down") }.buttonStyle(.plain).disabled(f.items.last?.id == i.id).accessibilityLabel("Move down")
+                    HStack(spacing: 2) {
+                        Button { move(i.id, -1) } label: { Image(systemName: "chevron.up").frame(width: 16, height: 16) }.disabled(f.items.first?.id == i.id).accessibilityLabel("Move up")
+                        Button { move(i.id, 1) } label: { Image(systemName: "chevron.down").frame(width: 16, height: 16) }.disabled(f.items.last?.id == i.id).accessibilityLabel("Move down")
+                    }
+                    .buttonStyle(.pressable).foregroundStyle(.secondary)
                     RemoveButton("Remove \(i.title)") { f.items.removeAll { $0.id == i.id } }
                 }
+                .insetRow().listRowTransition()
             }
-            Menu("Add Item") {
-                ForEach(FinderAction.allCases, id: \.self) { a in Button(a.title) { f.items.append(.init(kind: .finder(a))) } }
+            Menu {
+                ForEach(FinderAction.allCases, id: \.self) { a in Button(a.title) { add(.finder(a)) } }
                 Divider()
-                Button("App, Link or Command") { f.items.append(.init(kind: .action(.none))) }
-                Button("Separator") { f.items.append(.init(kind: .separator)) }
-            }.frame(width: 130)
+                Button("App, Link or Command") { add(.action(.none)) }
+                Button("Separator") { add(.separator) }
+            } label: { Label("Add Item", systemImage: "plus") }
+            .fixedSize()
         }
+        .springAnimation(value: f.items.map(\.id))
         SettingsGroup("Finder items") {
             SettingsRow("Open in Terminal uses") {
                 Menu(AppNames.name(f.terminal)) {
@@ -229,8 +232,9 @@ private struct ContextMenuView: View {
         }
         AppFilterSection(footer: "Elsewhere the click goes to the app as usual. The frontmost app counts.", filter: $f.apps)
     }
+    private func add(_ k: ContextMenu.Item.Kind) { Motion.animate { f.items.append(.init(kind: k)) } }
     private func move(_ id: UUID, _ d: Int) {
         guard let i = f.items.firstIndex(where: { $0.id == id }), f.items.indices.contains(i + d) else { return }
-        f.items.swapAt(i, i + d)
+        Motion.animate { f.items.swapAt(i, i + d) }
     }
 }

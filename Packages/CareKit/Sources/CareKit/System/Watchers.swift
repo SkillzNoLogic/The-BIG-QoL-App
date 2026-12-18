@@ -69,14 +69,25 @@ struct PermissionsView: View {
         return ("lock.shield.fill", .indigo)
     }
     var body: some View {
+        MainActionCard("Privacy check", detail: "See which apps may use your camera, microphone, screen and files. Change them in System Settings.", symbol: "hand.raised.fill", color: .blue) {
+            Button(f.grants.isEmpty ? "Check" : "Check Again", systemImage: "checkmark.shield") { f.load() }.primaryAction().disabled(!f.isRunning)
+        }
         SettingsGroup(f.includeDenied ? "Allowed and denied" : "Allowed") {
-            if let m = f.message { Label(m, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
-            if f.groups.isEmpty { Text(f.grants.isEmpty ? "Press Check to read the list." : "Nothing to show with these options.").foregroundStyle(.secondary) }
-            ForEach(f.groups, id: \.service) { g in HStack(spacing: 10) { let i = Self.icon(g.service); IconTile(i.0, color: i.1, size: 26); SettingsRow(g.service, detail: g.clients.joined(separator: ", ")) { Button("Settings") { openSettings("x-apple.systempreferences:com.apple.preference.security" + (g.pane.isEmpty ? "" : "?\(g.pane)")) } } } }
-            HStack { Spacer(); Button("Check", systemImage: "checkmark.shield") { f.load() }.primaryAction().disabled(!f.isRunning) }
-        }.onAppear { if f.isRunning, f.checkOnOpen, f.grants.isEmpty { f.load() } }
+            HStack {
+                GlassTabs(selection: $f.groupBy, items: GrantList.Grouping.allCases.map { ($0, $0.rawValue, nil) })
+                Spacer()
+                if !f.groups.isEmpty { GlassBadge("\(f.groups.count)", color: .blue).numericTransition() }
+            }
+            if let m = f.message { StatusStrip(m, symbol: "exclamationmark.triangle.fill", color: .orange) }
+            if f.groups.isEmpty {
+                EmptyStateView(f.grants.isEmpty ? "Not checked yet" : "Nothing to show", message: f.grants.isEmpty ? "Press Check to read the list." : "Nothing matches these options.",
+                               symbol: f.grants.isEmpty ? "hand.raised" : "line.3.horizontal.decrease.circle")
+            }
+            ForEach(f.groups, id: \.service) { g in HStack(spacing: 10) { let i = Self.icon(g.service); IconTile(i.0, color: i.1, size: 26); SettingsRow(g.service, detail: g.clients.joined(separator: ", ")) { Button("Settings") { openSettings("x-apple.systempreferences:com.apple.preference.security" + (g.pane.isEmpty ? "" : "?\(g.pane)")) } } }.streamIn() }
+        }
+        .springAnimation(value: f.groups.map(\.service))
+        .onAppear { if f.isRunning, f.checkOnOpen, f.grants.isEmpty { f.load() } }
         SettingsGroup("Display", footer: "Changes apply to the list right away; nothing is read again.") {
-            SettingsRow("Group by") { Picker("Group by", selection: $f.groupBy) { ForEach(GrantList.Grouping.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).fixedSize() }
             SettingsRow("Also show denied entries", detail: "Apps that asked and were refused, marked “denied”.") { Toggle("Also show denied entries", isOn: $f.includeDenied).toggleStyle(.switch) }
             SettingsRow("Hide Apple's own apps and tools", detail: "Leaves out com.apple ids and programs in /System and /usr.") { Toggle("Hide Apple's own apps and tools", isOn: $f.hideApple).toggleStyle(.switch) }
             SettingsRow("Check when this page opens") { Toggle("Check when this page opens", isOn: $f.checkOnOpen).toggleStyle(.switch) }
@@ -151,22 +162,27 @@ enum USBNotice {
 struct USBView: View {
     @ObservedObject var f: USBWatch
     var body: some View {
-        SettingsGroup("Connected") { if f.devices.isEmpty { Text("No USB devices.").foregroundStyle(.secondary) }; ForEach(Array(f.devices.enumerated()), id: \.offset) { Text($1) }
-            HStack { Spacer(); Button("Eject All Disks") { f.ejectAll() } } }.disabled(!f.isRunning)
+        MainActionCard("\(f.devices.count) USB device\(f.devices.count == 1 ? "" : "s") connected", detail: "Eject every external disk at once before you unplug. Disks in use stay connected.", symbol: "cable.connector", color: .teal) {
+            Button("Eject All Disks", systemImage: "eject.fill") { f.ejectAll() }.primaryAction()
+        }.disabled(!f.isRunning)
+        SettingsGroup("Connected") {
+            if f.devices.isEmpty { EmptyStateView("No USB devices", symbol: "cable.connector.slash") }
+            ForEach(Array(f.devices.enumerated()), id: \.offset) { Label($1, systemImage: "cable.connector").streamIn() }
+        }.springAnimation(value: f.devices)
         SettingsGroup("Notifications") {
             SettingsRow("Tell me about changes") { Toggle("Tell me about changes", isOn: $f.notify).toggleStyle(.switch) }
             SettingsRow("When a device connects") { Toggle("When a device connects", isOn: $f.notifyConnect).toggleStyle(.switch) }.disabled(!f.notify)
             SettingsRow("When a device disconnects") { Toggle("When a device disconnects", isOn: $f.notifyDisconnect).toggleStyle(.switch) }.disabled(!f.notify)
-            SettingsRow("Show as") { Picker("Show as", selection: $f.style) { ForEach(NoticeStyle.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }.disabled(!f.notify)
+            SettingsRow("Show as") { GlassTabs(selection: $f.style, items: NoticeStyle.allCases.map { ($0, $0.rawValue, nil) }) }.disabled(!f.notify)
         }
+        if !f.log.isEmpty { SettingsGroup("Recent") { ForEach(Array(f.log.enumerated()), id: \.offset) { Text($1).font(.callout).monospacedDigit() } }.streamIn() }
         SettingsGroup("Muted devices", footer: "Names as listed above; * and ? work as wildcards. Muted devices are still logged.") {
             ListEditor(items: $f.muted, placeholder: "Device name, e.g. USB Receiver") { $0 }
         }
-        SettingsGroup("Safety and log") {
+        SettingsGroup("Advanced") {
             SettingsRow("Ask before ejecting all disks", detail: "Lists the disks first. Applies to the button and the command.") { Toggle("Ask before ejecting all disks", isOn: $f.askEject).toggleStyle(.switch) }
             SliderRow("Keep in the log", value: Binding(get: { f.logSize }, set: { f.logSize = $0.rounded(); f.trimLog() }), in: 5...200) { "\(Int($0))" }
         }
-        if !f.log.isEmpty { SettingsGroup("Recent") { ForEach(Array(f.log.enumerated()), id: \.offset) { Text($1).font(.callout) } } }
     }
 }
 
@@ -208,22 +224,26 @@ struct USBView: View {
 struct UptimeView: View {
     @ObservedObject var f: UptimeNudge
     var body: some View {
+        let up = Uptime.seconds()
+        MainActionCard("Running for \(UptimeNudge.text(up))", detail: "A restart clears swap and stuck processes. You are reminded after \(Int(f.days)) days.",
+                       symbol: "clock.arrow.circlepath", color: up >= f.days * 86_400 ? .orange : .green) { EmptyView() }
         SettingsGroup("Schedule") {
-            SettingsRow("Running for") { Text(UptimeNudge.text(Uptime.seconds())).monospacedDigit() }
             SliderRow("Remind me after", value: $f.days, in: 1...60) { "\(Int($0)) d" }
             SliderRow("Remind again every", value: $f.repeatDays, in: 1...14) { "\(Int($0)) d" }
+        }
+        SettingsGroup("How to remind") {
+            SettingsRow("Offer to restart", detail: "Asks with a Restart button instead of a message. Apps can still ask you to save.") { Toggle("Offer to restart", isOn: $f.offerRestart).toggleStyle(.switch) }
+            SettingsRow("Show as") { GlassTabs(selection: $f.style, items: NoticeStyle.allCases.map { ($0, $0.rawValue, nil) }) }.disabled(f.offerRestart)
         }
         SettingsGroup("Quiet hours", footer: "A reminder that falls into quiet hours waits until they end.") {
             SettingsRow("No reminders at certain hours") { Toggle("No reminders at certain hours", isOn: $f.quietOn).toggleStyle(.switch) }
             if f.quietOn {
-                SettingsRow("From") { Picker("From", selection: $f.quietFrom) { ForEach(0..<24, id: \.self) { Text(String(format: "%02d:00", $0)).tag($0) } }.fixedSize() }
-                SettingsRow("Until") { Picker("Until", selection: $f.quietTo) { ForEach(0..<24, id: \.self) { Text(String(format: "%02d:00", $0)).tag($0) } }.fixedSize() }
+                Group {
+                    SettingsRow("From") { Picker("From", selection: $f.quietFrom) { ForEach(0..<24, id: \.self) { Text(String(format: "%02d:00", $0)).tag($0) } }.fixedSize() }
+                    SettingsRow("Until") { Picker("Until", selection: $f.quietTo) { ForEach(0..<24, id: \.self) { Text(String(format: "%02d:00", $0)).tag($0) } }.fixedSize() }
+                }.streamIn()
             }
-        }
-        SettingsGroup("How to remind") {
-            SettingsRow("Offer to restart", detail: "Asks with a Restart button instead of a message. Apps can still ask you to save.") { Toggle("Offer to restart", isOn: $f.offerRestart).toggleStyle(.switch) }
-            SettingsRow("Show as") { Picker("Show as", selection: $f.style) { ForEach(NoticeStyle.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }.disabled(f.offerRestart)
-        }
+        }.springAnimation(value: f.quietOn)
     }
 }
 
@@ -261,20 +281,23 @@ enum RecentLists {
 }
 struct PrivacyCleanView: View {
     @ObservedObject var f: PrivacyClean
+    @ObservedObject private var review: ReviewModel
+    init(f: PrivacyClean) { self.f = f; review = f.review }
     var body: some View {
-        SettingsGroup("What to look for") {
+        SettingsGroup("What to clear", footer: "Clearing always asks first, and the lists go to the Trash. The files themselves stay.") {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), alignment: .leading)], alignment: .leading) {
                 ForEach(RecentLists.kinds, id: \.self) { k in KindToggle(title: k, isOn: Binding(get: { f.kinds.contains(k) }, set: { on in f.kinds = RecentLists.kinds.filter { $0 == k ? on : f.kinds.contains($0) } })) }
             }
+            HStack { Spacer(); Button(review.scanned ? "Find Again" : "Find Lists", systemImage: "magnifyingglass") { f.scan() }.primaryAction().disabled(!f.isRunning || f.kinds.isEmpty || review.busy != nil) }
         }
+        SettingsGroup("Lists") { ReviewList(model: review, empty: "No lists found.", confirmTitle: "Clear these lists?") }
         SettingsGroup("Keep these apps' Open Recent menus", footer: "Their lists are never offered for clearing.") {
             ListEditor(items: $f.keepApps, placeholder: "App id, e.g. com.apple.TextEdit", apps: true) { id in NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.deletingPathExtension().lastPathComponent ?? id }
         }
-        SettingsGroup("Options", footer: "Clearing always asks first, and the lists go to the Trash.") {
+        SettingsGroup("Advanced") {
             SettingsRow("Tick the lists found", detail: "Otherwise nothing is ticked until you choose.") { Toggle("Tick the lists found", isOn: $f.preselect).toggleStyle(.switch) }
             SettingsRow("Refresh the menus after clearing", detail: "Restarts the macOS service that keeps the lists, so menus update at once.") { Toggle("Refresh the menus after clearing", isOn: $f.restartService).toggleStyle(.switch) }
         }
-        SettingsGroup("Lists") { HStack { Text("Choose which lists to clear."); Spacer(); Button("Find Lists") { f.scan() }.primaryAction().disabled(!f.isRunning || f.kinds.isEmpty) }; ReviewList(model: f.review, empty: "No lists found.", confirmTitle: "Clear these lists?") }
     }
 }
 
@@ -319,18 +342,32 @@ enum SpotlightStatus { struct Volume: Identifiable, Equatable, Sendable { let pa
 struct SpotlightView: View {
     @ObservedObject var f: SpotlightControls
     var body: some View {
-        SettingsGroup("Disks", footer: f.busy ? "Spotlight is busy now (\(Int(f.load))% of one core). It is probably indexing." : "Spotlight is not busy.") {
-            if let m = f.message { Text(m) }; if f.volumes.isEmpty { Text("Press Refresh.").foregroundStyle(.secondary) }
-            ForEach(f.volumes) { v in SettingsRow(v.path, detail: v.status) { HStack { Button("Rebuild…") { f.rebuild(v) }; Button(v.on ? "Turn Off…" : "Turn On…") { f.set(v, !v.on) } } } }
-            HStack { Button("Exclude Folders…") { openSettings(Pane.spotlight) }; Spacer(); Button("Refresh") { f.refresh() } }
+        Group {
+            MainActionCard(f.busy ? "Spotlight is busy" : "Spotlight is idle", detail: f.busy ? "\(Int(f.load))% of one core. It is probably indexing." : "If search misses files, rebuild the index of that disk below.",
+                           symbol: "magnifyingglass.circle.fill", color: f.busy ? .orange : .green, busy: f.busy) {
+                Button("Refresh", systemImage: "arrow.clockwise") { f.refresh() }.primaryAction()
+            }
+            SettingsGroup("Disks") {
+                if let m = f.message { StatusStrip(m, symbol: m == "Done." ? "checkmark.circle.fill" : "exclamationmark.triangle.fill", color: m == "Done." ? .green : .orange).bounceOnAppear() }
+                if f.volumes.isEmpty { EmptyStateView("No disks listed", message: "Press Refresh to read Spotlight's status.", symbol: "internaldrive") }
+                ForEach(f.volumes) { v in
+                    HStack(spacing: 10) {
+                        IconTile("internaldrive.fill", color: v.on ? .blue : .gray, size: 26)
+                        SettingsRow(v.path, detail: v.status) { HStack { Button("Rebuild…") { f.rebuild(v) }; Button(v.on ? "Turn Off…" : "Turn On…") { f.set(v, !v.on) } } }
+                    }.streamIn()
+                }
+                HStack { Button("Exclude Folders…", systemImage: "folder.badge.minus") { openSettings(Pane.spotlight) }; Spacer() }
+            }
+            .springAnimation(value: f.volumes)
+            .springAnimation(value: f.message)
         }.disabled(!f.isRunning).onAppear { f.appear() }.onDisappear { f.disappear() }
-        SettingsGroup("Display") {
+        SettingsGroup("After a rebuild", footer: "Checks once a minute while this feature is on, then stops.") {
+            SettingsRow("Tell me when indexing is done", detail: "When Spotlight has been below the busy level for two checks in a row.") { Toggle("Tell me when indexing is done", isOn: $f.notifyDone).toggleStyle(.switch) }
+        }
+        SettingsGroup("Display and advanced") {
             SettingsRow("Hide system volumes", detail: "Leaves out the parts of the startup disk under /System/Volumes.") { Toggle("Hide system volumes", isOn: $f.hideSystem).toggleStyle(.switch) }
             SettingsRow("Refresh while this page is open") { Picker("Refresh while this page is open", selection: Binding(get: { f.autoRefresh }, set: { f.autoRefresh = $0; f.syncViewTicker() })) { Text("Off").tag(0.0); Text("Every 5 s").tag(5.0); Text("Every 15 s").tag(15.0); Text("Every minute").tag(60.0) }.fixedSize() }
             SliderRow("Call Spotlight busy above", value: $f.threshold, in: 5...200) { "\(Int($0))%" }
-        }
-        SettingsGroup("After a rebuild", footer: "Checks once a minute while this feature is on, then stops.") {
-            SettingsRow("Tell me when indexing is done", detail: "When Spotlight has been below the busy level for two checks in a row.") { Toggle("Tell me when indexing is done", isOn: $f.notifyDone).toggleStyle(.switch) }
         }
     }
 }

@@ -180,32 +180,43 @@ enum QuitPlan {
 struct QuitAppsView: View {
     @ObservedObject var f: QuitApps
     var body: some View {
-        SettingsGroup("Open apps", footer: "Apps are asked to quit and may ask you to save. Finder and this app always stay open.") {
+        MainActionCard("\(f.apps.count) app\(f.apps.count == 1 ? "" : "s") open", detail: "Apps are asked to quit and may ask you to save. Finder, this app and your keep-open list stay open.",
+                       symbol: "xmark.app.fill", color: .red, busy: f.waiting > 0) {
+            Button("Quit All…", systemImage: "xmark.square") { f.quitMany(.all) }.destructiveAction().disabled(!f.isRunning)
+        }
+        SettingsGroup("Open apps") {
             HStack {
-                Text("\(f.apps.count) open").foregroundStyle(.secondary); if f.waiting > 0 { ProgressView().controlSize(.small); Text("Waiting for apps to quit…").foregroundStyle(.secondary) }
+                if f.waiting > 0 { ProgressView().controlSize(.small); Text("Waiting for apps to quit…").foregroundStyle(.secondary).streamIn() }
                 Spacer()
-                Button("Quit Hidden…") { f.quitMany(.hidden) }.disabled(!f.apps.contains(where: \.hidden)); Button("Quit Others…") { f.quitMany(.allButFrontmost) }; Button("Quit All…") { f.quitMany(.all) }.destructiveAction()
+                Button("Quit Hidden…") { f.quitMany(.hidden) }.disabled(!f.apps.contains(where: \.hidden)); Button("Quit Others…") { f.quitMany(.allButFrontmost) }
             }.disabled(!f.isRunning)
-            if let m = f.message { Label(m, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+            if let m = f.message { StatusStrip(m, symbol: "exclamationmark.triangle.fill", color: .orange) }
             if !f.stuck.isEmpty {
-                HStack { Text("Did not quit: " + f.stuck.map(\.name).joined(separator: ", ")).fixedSize(horizontal: false, vertical: true); Spacer(); Button("Force Quit…", role: .destructive) { f.forceQuitStuck() }.destructiveAction() }
+                StatusStrip("Did not quit: " + f.stuck.map(\.name).joined(separator: ", "), symbol: "hourglass", color: .orange) {
+                    Button("Force Quit…", role: .destructive) { f.forceQuitStuck() }.destructiveAction()
+                }
             }
-            ScrollView { LazyVStack(spacing: 4) { ForEach(f.apps) { a in row(a) } }.padding(.trailing, 8) }.frame(height: min(380, CGFloat(max(f.apps.count, 1)) * 36))
-        }.onAppear { if f.isRunning { f.refresh() } }
+            if f.apps.isEmpty { EmptyStateView("No apps open", message: "Everything is already closed.", symbol: "checkmark.seal").bounceOnAppear() }
+            else { ScrollView { LazyVStack(spacing: 4) { ForEach(f.apps) { a in row(a).streamIn() } }.padding(.trailing, 8) }.frame(height: min(380, CGFloat(max(f.apps.count, 1)) * 36)) }
+        }
+        .springAnimation(value: f.apps.count)
+        .springAnimation(value: f.stuck.count)
+        .springAnimation(value: f.message)
+        .onAppear { if f.isRunning { f.refresh() } }
         SettingsGroup("Keep open", footer: "Apps on this list are never quit by Quit All or Quit Others.") {
             ForEach(f.excluded, id: \.self) { k in
-                HStack { Text(f.apps.first { $0.key == k }?.name ?? k).lineLimit(1); Spacer(); Button { f.excluded.removeAll { $0 == k } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).accessibilityLabel("Remove \(k) from the keep-open list") }
+                HStack { RemoveButton(f.apps.first { $0.key == k }?.name ?? k) { Motion.animate { f.excluded.removeAll { $0 == k } } }; Text(f.apps.first { $0.key == k }?.name ?? k).lineLimit(1); Spacer() }.streamIn()
             }
-            HStack { Button("Add App…") { f.addExclusion() }; Spacer() }
+            HStack { Button("Add App…", systemImage: "plus") { f.addExclusion() }; Spacer() }
             SettingsRow("Also keep Apple's apps open", detail: "Mail, Music, Safari and other apps made by Apple stay open on Quit All, Quit Others and Quit Hidden.") { Toggle("Also keep Apple's apps open", isOn: $f.keepApple).toggleStyle(.switch) }
-        }
-        SettingsGroup("Behaviour", footer: "Force Quit always asks first and loses unsaved work in the apps it stops.") {
-            SliderRow("Wait before offering Force Quit", value: $f.timeout, in: 3...60) { "\(Int($0)) s" }
-            SettingsRow("Offer Force Quit", detail: "For apps still open after the wait. Off: they are only named.") { Toggle("Offer Force Quit", isOn: $f.offerForce).toggleStyle(.switch) }
-            SettingsRow("Show a message when apps quit") { Toggle("Show a message when apps quit", isOn: $f.notify).toggleStyle(.switch) }
-        }
+        }.springAnimation(value: f.excluded)
         SettingsGroup("Display") {
-            SettingsRow("Sort open apps") { Picker("Sort open apps", selection: Binding(get: { f.sort }, set: { f.sort = $0; f.refresh() })) { ForEach(QuitPlan.Sort.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }
+            SettingsRow("Sort open apps") { GlassTabs(selection: Binding(get: { f.sort }, set: { f.sort = $0; f.refresh() }), items: QuitPlan.Sort.allCases.map { ($0, $0.rawValue, nil) }) }
+        }
+        SettingsGroup("Advanced", footer: "Force Quit always asks first and loses unsaved work in the apps it stops.") {
+            SettingsRow("Offer Force Quit", detail: "For apps still open after the wait. Off: they are only named.") { Toggle("Offer Force Quit", isOn: $f.offerForce).toggleStyle(.switch) }
+            SliderRow("Wait before offering Force Quit", value: $f.timeout, in: 3...60) { "\(Int($0)) s" }
+            SettingsRow("Show a message when apps quit") { Toggle("Show a message when apps quit", isOn: $f.notify).toggleStyle(.switch) }
         }
     }
     private func row(_ a: QuitCandidate) -> some View {

@@ -217,25 +217,27 @@ struct DmgView: View {
         }
         SettingsGroup("After an app is installed") {
             SettingsRow("When the disk image is found", detail: "Automatic still asks when an image holds more than one app.") {
-                Picker("When the disk image is found", selection: $f.automatic) { Text("Ask me").tag(false); Text("Clean up automatically").tag(true) }.fixedSize()
+                GlassTabs(selection: $f.automatic, items: [(false, "Ask me", "questionmark.bubble"), (true, "Automatically", "wand.and.sparkles")])
             }
             SettingsRow("Also look for .zip and .pkg installers", detail: "Checks their contents for the app. Always asks.") { Toggle("Also look for .zip and .pkg installers", isOn: $f.archives).toggleStyle(.switch) }.disabled(!f.trashImages)
             SettingsRow("Move the disk image to the Trash", detail: "Off: images are only ejected and stay where they are.") { Toggle("Move the disk image to the Trash", isOn: $f.trashImages).toggleStyle(.switch) }
         }
         SettingsGroup("Folders to clean up", footer: "Only images and installers inside these folders are ever moved to the Trash. Images elsewhere are only ejected.") {
             ListEditor(items: $f.folders, placeholder: "Folder path", folders: true)
-            HStack { Spacer(); Button("Downloads and Desktop") { f.folders = DmgCleaner.defaultFolders }.disabled(f.folders == DmgCleaner.defaultFolders) }
+            HStack { Spacer(); Button("Reset to Downloads and Desktop", systemImage: "arrow.uturn.backward") { Motion.animate { f.folders = DmgCleaner.defaultFolders } }.disabled(f.folders == DmgCleaner.defaultFolders) }
         }
         SettingsGroup("Leave alone", footer: "Disk images and installers of these apps are never offered for install, ejected or moved.") {
             ListEditor(items: $f.ignored, placeholder: "Bundle id, e.g. com.vendor.app", apps: true)
         }
+        SettingsGroup("Recent") {
+            if f.log.isEmpty { EmptyStateView("Nothing cleaned up yet", message: "Open a disk image to install an app; clean-ups show up here.", symbol: "externaldrive.badge.checkmark") }
+            ForEach(Array(f.log.enumerated()), id: \.offset) { i, l in
+                Label(l, systemImage: i == 0 ? "checkmark.circle.fill" : "clock").font(.callout).foregroundStyle(i == 0 ? .primary : .secondary).symbolRenderingMode(.hierarchical).streamIn()
+            }
+        }.springAnimation(value: f.log).bounce(on: f.log.first)
         SettingsGroup("Display") {
             SettingsRow("Show a message for each clean-up") { Toggle("Show a message for each clean-up", isOn: $f.notify).toggleStyle(.switch) }
             SliderRow("Keep in Recent", value: $f.logLength, in: 5...100) { "\(Int($0))" }
-        }
-        SettingsGroup("Recent") {
-            if f.log.isEmpty { Text("Nothing cleaned up yet.").foregroundStyle(.secondary) }
-            ForEach(Array(f.log.enumerated()), id: \.offset) { Text($1).font(.callout) }
         }
     }
 }

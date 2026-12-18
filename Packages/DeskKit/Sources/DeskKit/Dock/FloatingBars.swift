@@ -164,18 +164,23 @@ struct DockWidgetBar: View {
     @ObservedObject var f: DockWidgetsFeature
     var body: some View {
         HStack(spacing: 12) {
-            ForEach(DockWidgetsFeature.arranged(f.order), id: \.self) { widget($0) }
+            ForEach(DockWidgetsFeature.arranged(f.order), id: \.self) { widget($0).transition(.opacity) }
         }
+        .contentTransition(.numericText())
+        .springAnimation(value: [f.clock, f.battery, f.cpu])
+        .springAnimation(value: f.power.level)
+        .springAnimation(value: f.load.map { Int($0.rounded()) })
         .font(.system(size: f.fontSize, weight: .medium)).monospacedDigit().lineLimit(1).fixedSize()
         .symbolRenderingMode(.hierarchical)
         .padding(.horizontal, 8).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .deskCard(radius: GlassStyle.control)
+        .glassCard(radius: GlassStyle.control)
     }
     @ViewBuilder private func widget(_ name: String) -> some View {
         switch name {
         case "clock" where f.clock:
             TimelineView(.periodic(from: .now, by: f.seconds ? 1 : 10)) { c in
                 Text(f.clockStyle.string(c.date, seconds: f.seconds, date: f.showDate)).fontWeight(.semibold)
+                    .contentTransition(.numericText()).springAnimation(value: c.date, Motion.snappy)
             }
         case "battery" where f.battery:
             if let l = f.power.level {
@@ -199,6 +204,7 @@ struct DockWidgetSettings: View {
                 let o = DockWidgetsFeature.arranged(f.order)
                 ForEach(Array(o.enumerated()), id: \.element) { i, n in
                     HStack {
+                        Image(systemName: ["clock": "clock", "battery": "battery.75percent", "cpu": "cpu"][n] ?? "square").foregroundStyle(.secondary).frame(width: 20).accessibilityHidden(true)
                         GlassIconButton("arrow.up", "Move \(title(n)) up", size: .mini) { f.move(n, by: -1) }.disabled(i == 0)
                         GlassIconButton("arrow.down", "Move \(title(n)) down", size: .mini) { f.move(n, by: 1) }.disabled(i == o.count - 1)
                         switch n {
@@ -209,24 +215,26 @@ struct DockWidgetSettings: View {
                     }
                 }
             }
+            .springAnimation(value: f.order)
             if f.clock {
                 SettingsGroup("Clock") {
-                    ChoiceRow("Format", value: $f.clockStyle, options: ClockStyle.allCases, label: \.title)
+                    TabsRow("Format", value: $f.clockStyle, options: ClockStyle.allCases, label: { $0 == .system ? "System" : $0.title })
                     ToggleRow("Seconds", isOn: $f.seconds)
                     ToggleRow("Day and date", isOn: $f.showDate)
                 }
             }
             SettingsGroup("Warnings", footer: "Turns the value red. 0 turns a warning off.") {
-                SliderRow("Processor above", value: $f.cpuWarn, in: 0...100) { $0 < 1 ? "Off" : "\(Int($0))%" }
-                SliderRow("Battery at or below", value: $f.batteryWarn, in: 0...50) { $0 < 1 ? "Off" : "\(Int($0))%" }
+                DetailSlider("Processor above", value: $f.cpuWarn, in: 0...100) { $0 < 1 ? "Off" : "\(Int($0))%" }
+                DetailSlider("Battery at or below", value: $f.batteryWarn, in: 0...50) { $0 < 1 ? "Off" : "\(Int($0))%" }
             }
             SettingsGroup("Appearance") {
                 ChoiceRow("Position", value: $f.placement, options: WidgetPlacement.allCases, label: \.title)
-                SliderRow("Text size", value: $f.fontSize, in: 9...20) { "\(Int($0)) pt" }
-                SliderRow("Opacity", value: $f.opacity, in: 0.3...1) { "\(Int($0 * 100))%" }
+                DetailSlider("Text size", value: $f.fontSize, in: 9...20) { "\(Int($0)) pt" }
+                DetailSlider("Opacity", value: $f.opacity, in: 0.3...1) { "\(Int($0 * 100))%" }
                 ToggleRow("Show over full-screen apps", isOn: $f.showInFullScreen)
             }
         }
+        .springAnimation(value: f.clock)
         .onChange(of: [f.clock, f.seconds, f.battery, f.cpu, f.showDate, f.showInFullScreen]) { f.place() }
         .onChange(of: f.placement) { f.place() }.onChange(of: f.fontSize) { f.place() }.onChange(of: f.clockStyle) { f.place() }
         .onChange(of: f.opacity) { f.place() }
@@ -323,12 +331,14 @@ struct QuickBarView: View {
                         if f.showLabels { Text(name).font(.caption2.weight(.medium)).lineLimit(1).truncationMode(.middle).frame(width: max(f.iconSize, 64)) }
                     }
                     .contentShape(.rect)
-                }.buttonStyle(.plain).onHover { hovered = $0 ? path : nil }.help(name).accessibilityLabel(name)
+                }.buttonStyle(.pressable).onHover { hovered = $0 ? path : nil }.help(name).accessibilityLabel(name)
+                .motionTransition(.scale(scale: 0.6).combined(with: .opacity))
             }
         }
-        .deskAnimation(hovered)
+        .springAnimation(value: f.items)
+        .springAnimation(value: hovered)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .deskCard(radius: f.cornerRadius)
+        .glassCard(radius: f.cornerRadius)
     }
 }
 
@@ -337,35 +347,44 @@ struct QuickBarSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsGroup("Items") {
-                if f.items.isEmpty { Text("Nothing added yet").foregroundStyle(.secondary) }
-                ForEach(f.items, id: \.self) { p in
-                    HStack {
-                        Image(nsImage: NSWorkspace.shared.icon(forFile: p)).resizable().frame(width: 18, height: 18).accessibilityHidden(true)
-                        Text(FileManager.default.displayName(atPath: p)).lineLimit(1); Spacer()
-                        if let i = f.items.firstIndex(of: p), i > 0 { GlassIconButton("arrow.up", "Move up", size: .mini) { f.items.swapAt(i, i - 1); f.refresh() } }
-                        GlassIconButton("minus", "Remove", tint: .red, size: .mini) { f.items.removeAll { $0 == p }; f.refresh() }
+                if f.items.isEmpty {
+                    EmptyStateView("Nothing added yet", message: "Add apps, files or folders to open them from the bar.", symbol: "square.grid.3x1.below.line.grid.1x2",
+                                   action: ("Add…", { f.add() }))
+                        .padding(-12).transition(.opacity)
+                } else {
+                    ForEach(f.items, id: \.self) { p in
+                        HStack {
+                            Image(nsImage: NSWorkspace.shared.icon(forFile: p)).resizable().frame(width: 18, height: 18).accessibilityHidden(true)
+                            Text(FileManager.default.displayName(atPath: p)).lineLimit(1); Spacer()
+                            if let i = f.items.firstIndex(of: p), i > 0 { GlassIconButton("arrow.up", "Move up", size: .mini) { f.items.swapAt(i, i - 1); f.refresh() } }
+                            RemoveButton("Remove \(FileManager.default.displayName(atPath: p))", size: .mini) { f.items.removeAll { $0 == p }; f.refresh() }
+                        }
+                        .rowTransition()
                     }
+                    Button { f.add() } label: { Label("Add…", systemImage: "plus").labelStyle(.titleAndIcon) }
                 }
-                Button { f.add() } label: { Label("Add…", systemImage: "plus").labelStyle(.titleAndIcon) }
             }
+            .springAnimation(value: f.items)
             SettingsGroup("Position") {
-                SettingsRow("Appears") { Picker("Appears", selection: $f.edge) { ForEach(QuickBarFeature.Edge.allCases, id: \.self) { Text($0.title).tag($0) } }.fixedSize() }
-                if f.edge != .cursor { SettingsRow("Always visible") { Toggle("Always visible", isOn: $f.alwaysVisible).toggleStyle(.switch) } }
+                TabsRow("Appears", value: $f.edge, options: QuickBarFeature.Edge.allCases, label: { $0 == .cursor ? "Pointer" : $0.title })
+                if f.edge != .cursor { SettingsRow("Always visible") { Toggle("Always visible", isOn: $f.alwaysVisible).toggleStyle(.switch) }.rowTransition() }
                 ChoiceRow("Display", value: $f.display, options: DisplayChoice.allCases, label: \.title)
-                if f.edge != .cursor { SliderRow("Distance from the edge", value: $f.edgeMargin, in: 0...60) { "\(Int($0)) pt" } }
-            }.onChange(of: f.edge) { f.refresh() }.onChange(of: f.alwaysVisible) { f.refresh() }
+                if f.edge != .cursor { DetailSlider("Distance from the edge", value: $f.edgeMargin, in: 0...60) { "\(Int($0)) pt" }.rowTransition() }
+            }
+            .springAnimation(value: f.edge == .cursor)
+            .onChange(of: f.edge) { f.refresh() }.onChange(of: f.alwaysVisible) { f.refresh() }
             SettingsGroup("Appearance") {
-                SliderRow("Icon size", value: $f.iconSize, in: 24...80) { "\(Int($0)) pt" }
-                SliderRow("Grow on hover", value: $f.magnify, in: 1...1.5) { $0 < 1.01 ? "Off" : "\(Int(($0 - 1) * 100 + 0.5))%" }
+                DetailSlider("Icon size", value: $f.iconSize, in: 24...80) { "\(Int($0)) pt" }
+                DetailSlider("Grow on hover", value: $f.magnify, in: 1...1.5) { $0 < 1.01 ? "Off" : "\(Int(($0 - 1) * 100 + 0.5))%" }
                 ToggleRow("Names under icons", isOn: $f.showLabels)
-                SliderRow("Corner radius", value: $f.cornerRadius, in: 0...30) { "\(Int($0)) pt" }
+                DetailSlider("Corner radius", value: $f.cornerRadius, in: 0...30) { "\(Int($0)) pt" }
             }.onChange(of: f.showLabels) { f.refresh() }.onChange(of: f.iconSize) { f.refresh() }
             SettingsGroup("Behaviour") {
-                SliderRow("Hide after leaving (pointer)", value: $f.leaveDelayCursor, in: 0.1...3) { String(format: "%.1f s", $0) }
-                SliderRow("Hide after leaving (edge)", value: $f.leaveDelayEdge, in: 0.2...10) { String(format: "%.1f s", $0) }
                 ToggleRow("Close after opening something", isOn: $f.closeOnOpen)
-                ToggleRow("Show messages", isOn: $f.toasts)
+                DetailSlider("Hide after leaving (pointer)", value: $f.leaveDelayCursor, in: 0.1...3) { String(format: "%.1f s", $0) }
+                DetailSlider("Hide after leaving (edge)", value: $f.leaveDelayEdge, in: 0.2...10) { String(format: "%.1f s", $0) }
             }
+            SettingsGroup("Feedback") { ToggleRow("Show messages", isOn: $f.toasts) }
         }
     }
 }

@@ -160,22 +160,17 @@ struct PanelChrome<C: View>: View {
 }
 
 // MARK: Glass building blocks shared by FlowKit's windows
-
-enum Motion {
-    /// The spring every FlowKit transition uses, or none when Reduce Motion is on.
-    @MainActor static var spring: Animation? { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82) }
-    /// Changes `body` with the FlowKit spring.
-    @MainActor static func animate(_ body: () -> Void) { withAnimation(spring, body) }
-}
+// Motion, GlassTabs, GlassSearchField and EmptyStateView come from QoLCore; only FlowKit-specific pieces live here.
 
 extension View {
-    /// Scales up softly from 97 % when shown; fades only when Reduce Motion is on.
-    func springIn(trigger: Int = 0) -> some View { modifier(SpringIn(trigger: trigger)) }
-    /// The selection highlight of a list row: tinted glass on macOS 26, an accent fill before. Text on it is white.
+    /// Springs up from `scale` and fades in when shown (or when `trigger` changes); fades only when Reduce Motion is on.
+    func springIn(trigger: Int = 0, scale: CGFloat = 0.97, anchor: UnitPoint = .center) -> some View { modifier(SpringIn(trigger: trigger, scale: scale, anchor: anchor)) }
+    /// The selection highlight of a list row: a solid accent fill with white text.
+    /// Solid rather than glass because these rows already sit on a glass window, and tinted glass on glass loses contrast in light mode.
     func glassSelection(_ on: Bool, tint: Color = .accentColor, radius: CGFloat = GlassStyle.control, in ns: Namespace.ID? = nil) -> some View {
         modifier(GlassSelection(on: on, tint: tint, radius: radius, ns: ns))
     }
-    /// A search or input field set in a glass capsule-like control.
+    /// An input field set in a glass control (for entry fields; searches use GlassSearchField).
     func glassField(radius: CGFloat = GlassStyle.control, height: CGFloat? = nil) -> some View {
         padding(.horizontal, 12).frame(minHeight: height ?? 34).glassCard(radius: radius)
     }
@@ -183,15 +178,26 @@ extension View {
     func glassWell(radius: CGFloat = GlassStyle.control) -> some View {
         background(.quaternary.opacity(0.45), in: .rect(cornerRadius: radius, style: .continuous))
     }
+    /// The way list rows arrive and leave: a short rise and fade in, a fade and shrink out.
+    func rowTransition() -> some View {
+        transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 6)), removal: .opacity.combined(with: .scale(scale: 0.96))))
+    }
+}
+
+extension GlassTabs {
+    /// QoLCore's sliding tabs built from a list of values, the way FlowKit's pages describe their choices.
+    init(items: [Value], selection: Binding<Value>, title: (Value) -> String, icon: ((Value) -> String)? = nil) {
+        self.init(selection: selection, items: items.map { ($0, title($0), icon?($0)) })
+    }
 }
 
 private struct SpringIn: ViewModifier {
-    let trigger: Int
+    let trigger: Int, scale: CGFloat, anchor: UnitPoint
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown = false
     func body(content: Content) -> some View {
         content
-            .scaleEffect(shown || reduceMotion ? 1 : 0.97)
+            .scaleEffect(shown || reduceMotion ? 1 : scale, anchor: anchor)
             .opacity(shown ? 1 : 0)
             .onAppear { pop() }
             .onChange(of: trigger) { shown = false; DispatchQueue.main.async { pop() } }
@@ -199,7 +205,7 @@ private struct SpringIn: ViewModifier {
     private func pop() {
         // Offscreen pictures and tests show the finished state.
         guard !Settings.isTesting else { shown = true; return }
-        withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.34, dampingFraction: 0.78)) { shown = true }
+        withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.34, dampingFraction: 0.76)) { shown = true }
     }
 }
 
@@ -211,48 +217,9 @@ private struct GlassSelection: ViewModifier {
             .background { if on { highlight } }
     }
     @ViewBuilder private var highlight: some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        let base = Group {
-            if #available(macOS 26, *) { Color.clear.glassSurface(shape, tint: tint) }
-            else { shape.fill(tint.gradient) }
-        }
+        let base = RoundedRectangle(cornerRadius: radius, style: .continuous).fill(tint.gradient)
+            .shadow(color: tint.opacity(0.28), radius: 4, y: 1)
         if let ns { base.matchedGeometryEffect(id: "selection", in: ns) } else { base }
-    }
-}
-
-/// A row of capsule tabs on glass; the chosen tab is a tinted glass pill that slides between tabs.
-struct GlassTabs<T: Hashable>: View {
-    let items: [T]
-    @Binding var selection: T
-    let title: (T) -> String
-    var icon: ((T) -> String)? = nil
-    var tint: Color = .accentColor
-    /// Share the full width equally instead of hugging the titles.
-    var fill = false
-    @Namespace private var ns
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(items, id: \.self) { t in
-                let on = t == selection
-                Button { Motion.animate { selection = t } } label: {
-                    Group {
-                        if let icon { Label(title(t), systemImage: icon(t)).symbolRenderingMode(.hierarchical) } else { Text(title(t)) }
-                    }
-                    .font(.callout.weight(on ? .semibold : .regular)).lineLimit(1).minimumScaleFactor(0.75)
-                    .padding(.horizontal, fill ? 6 : 12).padding(.vertical, 6).frame(maxWidth: fill ? .infinity : nil)
-                    .foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
-                    .background { if on { pill.matchedGeometryEffect(id: "tab", in: ns) } }
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(on ? [.isSelected] : [])
-            }
-        }
-        .padding(3)
-        .glassSurface(Capsule())
-    }
-    @ViewBuilder private var pill: some View {
-        if #available(macOS 26, *) { Color.clear.glassSurface(Capsule(), tint: tint) } else { Capsule().fill(tint.gradient) }
     }
 }
 
@@ -289,6 +256,19 @@ struct PanelHeader<Trailing: View>: View {
 }
 extension PanelHeader where Trailing == EmptyView {
     init(title: String, symbol: String, color: Color, subtitle: String? = nil) { self.init(title: title, symbol: symbol, color: color, subtitle: subtitle) { EmptyView() } }
+}
+
+/// A stepper that shows its value. SettingsRow hides control labels, so a plain Stepper("\(n)") would show only arrows.
+struct CountStepper<V: Strideable>: View {
+    let text: String; @Binding var value: V; let range: ClosedRange<V>; var step: V.Stride = 1
+    init(_ text: String, value: Binding<V>, in range: ClosedRange<V>, step: V.Stride = 1) { self.text = text; _value = value; self.range = range; self.step = step }
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(text).monospacedDigit().numericTransition().foregroundStyle(.secondary)
+            Stepper(text, value: $value, in: range, step: step).labelsHidden()
+        }
+        .springAnimation(value: text, Motion.snappy)
+    }
 }
 
 /// The red minus used to remove an entry from a list.
@@ -337,8 +317,8 @@ struct KeyField: View {
         SettingsRow(title, detail: detail) {
             HStack(spacing: 6) {
                 SecureField(title, text: $text, prompt: Text(stored ? "Saved in Keychain" : prompt)).textFieldStyle(.roundedBorder).frame(width: 190).onSubmit(save)
-                if !text.isEmpty { Button("Save", action: save) }
-                else if stored { Button("Remove") { Keychain.set(nil, key); stored = false; changed() } }
+                if !text.isEmpty { Button("Save", action: save).glassButtonStyle(prominent: true) }
+                else if stored { Button { Keychain.set(nil, key); stored = false; changed() } label: { RemoveIcon() }.buttonStyle(.plain).help("Remove the saved key").accessibilityLabel("Remove \(title)") }
             }
         }.onAppear { stored = Keychain.get(key) != nil }
     }
@@ -349,17 +329,6 @@ struct KeyField: View {
     }
 }
 
-struct EmptyState: View {
-    let text: String, icon: String
-    init(_ text: String, _ icon: String) { self.text = text; self.icon = icon }
-    var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: icon).font(.system(size: 30, weight: .regular)).symbolRenderingMode(.hierarchical).foregroundStyle(.secondary)
-            Text(text).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-        }
-        .padding().frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
 struct ErrorLine: View {
     let text: String
     init(_ t: String) { text = t }

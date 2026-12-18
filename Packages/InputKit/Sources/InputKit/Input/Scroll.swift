@@ -145,24 +145,24 @@ private struct ScrollReverserView: View {
         SettingsGroup("Mouse") {
             SettingsRow("Reverse vertical") { Toggle("Reverse mouse vertical", isOn: $f.mouseVertical).toggleStyle(.switch) }
             SettingsRow("Reverse horizontal") { Toggle("Reverse mouse horizontal", isOn: $f.mouseHorizontal).toggleStyle(.switch) }
-            SettingsRow("Linear scrolling", detail: "Every notch scrolls the same number of lines, however fast the wheel turns. Mouse wheels only, never the trackpad.") {
-                Picker("Linear scrolling", selection: $f.linesPerNotch) {
-                    Text("Off").tag(0); ForEach([1, 2, 3, 4, 5, 8, 10], id: \.self) { Text($0 == 1 ? "1 line" : "\($0) lines").tag($0) }
-                }.frame(width: 110)
-            }
-            SettingsRow("Scroll sideways while holding", detail: "The wheel scrolls horizontally while this key is held.") {
-                Picker("Scroll sideways while holding", selection: $f.sidewaysKey) { ForEach(SidewaysKey.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 130)
-            }
             SliderRow("Wheel speed", value: $f.mouseSpeed, in: 0.25...4) { String(format: "%.2f×", $0) }
-            SettingsRow("Treat Magic Mouse as a mouse") { Toggle("Treat Magic Mouse as a mouse", isOn: $f.magicMouseIsMouse).toggleStyle(.switch) }
         }
-        SettingsGroup("Trackpad") {
+        SettingsGroup("Trackpad", footer: "Speeds of 1.00× leave the distance as macOS sets it.") {
             SettingsRow("Reverse vertical") { Toggle("Reverse trackpad vertical", isOn: $f.trackpadVertical).toggleStyle(.switch) }
             SettingsRow("Reverse horizontal") { Toggle("Reverse trackpad horizontal", isOn: $f.trackpadHorizontal).toggleStyle(.switch) }
             SliderRow("Scroll speed", value: $f.trackpadSpeed, in: 0.25...4) { String(format: "%.2f×", $0) }
         }
-        SettingsGroup("Advanced", footer: "Speeds of 1.00× leave the distance as macOS sets it.") {
-            HoldKeyRow(title: "Leave scrolling alone while holding", detail: "For apps where the usual direction is easier, for a moment.", key: $f.pauseKey)
+        SettingsGroup("Mouse wheel", footer: "Mouse wheels only, never the trackpad.") {
+            SettingsRow("Linear scrolling", detail: "Every notch scrolls the same number of lines, however fast the wheel turns.") {
+                Picker("Linear scrolling", selection: $f.linesPerNotch) {
+                    Text("Off").tag(0); ForEach([1, 2, 3, 4, 5, 8, 10], id: \.self) { Text($0 == 1 ? "1 line" : "\($0) lines").tag($0) }
+                }.frame(width: 110)
+            }
+            HoldKeyRow(title: "Scroll sideways while holding", key: $f.sidewaysKey)
+        }
+        SettingsGroup("Advanced") {
+            ToggleRow(title: "Treat Magic Mouse as a mouse", detail: "Its surface then follows the mouse settings.", isOn: $f.magicMouseIsMouse)
+            HoldKeyRow(title: "Leave scrolling alone while holding", detail: "For a moment of the usual direction.", key: $f.pauseKey)
         }
         LeaveAloneSection()
     }
@@ -271,12 +271,12 @@ final class SmoothScroll: Feature {
 private struct SmoothScrollView: View {
     @ObservedObject var f: SmoothScroll
     var body: some View {
-        SettingsGroup("Feel") {
+        SettingsGroup("Feel", footer: "Acceleration makes a fast spin go further than slow notches.") {
             SliderRow("Distance per notch", value: $f.step, in: 10...150) { "\(Int($0)) px" }
             SliderRow("Glide time", value: $f.duration, in: 0.1...1.2) { String(format: "%.2f s", $0) }
             SliderRow("Acceleration", value: $f.acceleration, in: 0...1) { $0 < 0.01 ? "Off" : "\(Int(($0 * 100).rounded()))%" }
         }
-        SettingsGroup("Behaviour", footer: "Acceleration makes a fast spin go further than slow notches. ⌘ and ⌃ always scroll in plain notches, for zooming.") {
+        SettingsGroup("Behaviour", footer: "⌘ and ⌃ always scroll in plain notches, for zooming.") {
             ToggleRow(title: "Smooth sideways scrolling", detail: "Tilt wheels and horizontal wheels.", isOn: $f.horizontal)
             HoldKeyRow(title: "Plain notches while holding", key: $f.bypassKey)
         }

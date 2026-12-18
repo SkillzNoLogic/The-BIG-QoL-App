@@ -139,20 +139,20 @@ private struct KeyOverlayView: View {
     @ObservedObject var f: KeyOverlay
     var body: some View {
         SettingsGroup("What to show") {
-            SettingsRow("Only shortcuts", detail: "Skips ordinary typing.") { Toggle("Only shortcuts", isOn: $f.shortcutsOnly).toggleStyle(.switch) }
+            ToggleRow(title: "Only shortcuts", detail: "Skips ordinary typing.", isOn: $f.shortcutsOnly)
             ToggleRow(title: "Mouse clicks", detail: "Shows clicks with the keys held, such as ⌘ Click.", isOn: $f.showClicks)
-            SettingsRow("Keys at once") { Picker("Keys at once", selection: $f.maxKeys) { ForEach([1, 3, 5, 8, 12], id: \.self) { Text("\($0)").tag($0) } }.frame(width: 70) }
             SliderRow("Stays for", value: $f.duration, in: 0.5...5) { String(format: "%.1f s", $0) }
+            TabsRow(title: "Keys at once", selection: $f.maxKeys, items: [1, 3, 5, 8, 12].map { ($0, "\($0)", nil) })
+        }
+        SettingsGroup("Position") {
+            SpotRow(title: "Place", spot: $f.spot)
+            DisplayRow(title: "Display", display: $f.display)
         }
         SettingsGroup("Appearance") {
             SliderRow("Size", value: $f.size, in: 16...60) { "\(Int($0)) pt" }
             SettingsRow("Text colour") { ColorPicker("Text colour", selection: $f.textColor.asColor, supportsOpacity: false) }
             SettingsRow("Background") { ColorPicker("Background", selection: $f.background.asColor, supportsOpacity: false) }
             SliderRow("Background opacity", value: $f.opacity, in: 0.1...1) { "\(Int(($0 * 100).rounded()))%" }
-        }
-        SettingsGroup("Position") {
-            SpotRow(title: "Place", spot: $f.spot)
-            DisplayRow(title: "Display", display: $f.display)
         }
         AppFilterSection(footer: "For example, show keys only in the app you are presenting. The frontmost app counts.", filter: $f.apps)
     }

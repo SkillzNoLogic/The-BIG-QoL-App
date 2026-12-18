@@ -82,7 +82,7 @@ struct DisplayNameField: View {
     @State private var text = ""
     var body: some View {
         SettingsRow("Name", detail: "Shown everywhere instead of “\(systemName)”. Leave empty for the default.") {
-            TextField(systemName, text: $text).frame(width: 180).textFieldStyle(.roundedBorder)
+            TextField(systemName, text: $text).textFieldStyle(.plain).frame(width: 170).padding(.horizontal, 10).padding(.vertical, 5).glassSurface(Capsule())
                 .onSubmit(commit).accessibilityLabel("Name for \(systemName)")
                 .onAppear { text = current == systemName ? "" : current }
                 .onChange(of: current) { text = current == systemName ? "" : current }

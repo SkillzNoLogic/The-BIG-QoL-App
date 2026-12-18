@@ -36,13 +36,20 @@ struct ClipboardPanel: View {
                 Picker("Type", selection: $m.kind) { Text("All").tag(ClipEntry.Kind?.none); ForEach(ClipEntry.Kind.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) } }.labelsHidden().frame(width: 110)
             }.padding(.horizontal, 20).frame(height: 56)
             Divider().opacity(0.6).padding(.horizontal, 14)
-            if items.isEmpty { EmptyState(f.entries.isEmpty ? "Copy something and it appears here." : "Nothing found", "doc.on.clipboard") }
+            if items.isEmpty {
+                Group {
+                    if f.entries.isEmpty { EmptyStateView("Nothing copied yet", message: "Copy something and it appears here.", symbol: "doc.on.clipboard") }
+                    else { EmptyStateView("Nothing found", message: "No copied item matches this search or type.", symbol: "magnifyingglass") }
+                }.frame(maxHeight: .infinity).transition(.opacity)
+            }
             else {
                 HStack(spacing: 0) {
                     ScrollViewReader { proxy in
                         ScrollView {
-                            LazyVStack(spacing: 2) { ForEach(Array(items.enumerated()), id: \.element.id) { i, e in row(e, i).id(e.id) } }.padding(10)
-                                .animation(Motion.spring, value: m.index)
+                            LazyVStack(spacing: 2) { ForEach(Array(items.enumerated()), id: \.element.id) { i, e in row(e, i).id(e.id).rowTransition() } }.padding(10)
+                                // New copies slide in, deleted ones fade out, and the highlight slides to the chosen row.
+                                .springAnimation(value: items.map(\.id))
+                                .springAnimation(value: m.index, Motion.snappy)
                         }.onChange(of: m.index) { if let c = m.current { proxy.scrollTo(c.id) } }
                     }.frame(width: 400)
                     if let c = m.current { ClipDetail(e: c, f: f).glassWell(radius: GlassStyle.card).padding([.vertical, .trailing], 10).frame(maxWidth: .infinity, maxHeight: .infinity) }
@@ -50,12 +57,15 @@ struct ClipboardPanel: View {
             }
             HStack(spacing: 14) {
                 KeyHint("↩", m.marked.count > 1 ? "Paste \(m.marked.count) together" : f.returnAction == .copy ? "Copy" : "Paste"); KeyHint("⌥↩", "Plain"); KeyHint("⌘↩", "Copy"); KeyHint("⇧↓", "Select"); KeyHint("⌘P", "Pin"); KeyHint("⌘⌫", "Delete"); Spacer()
-                if f.stackMode { Label("\(f.stack.count) in stack", systemImage: "square.stack.3d.up.fill").symbolRenderingMode(.hierarchical).padding(.horizontal, 10).padding(.vertical, 4).glassSurface(Capsule(), tint: .accentColor) }
+                if f.stackMode { Label { Text("\(f.stack.count) in stack").numericTransition() } icon: { Image(systemName: "square.stack.3d.up.fill") }.symbolRenderingMode(.hierarchical).padding(.horizontal, 10).padding(.vertical, 4).glassSurface(Capsule(), tint: .accentColor).transition(.scale.combined(with: .opacity)) }
             }
             .glassGroup(spacing: 8)
             .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 18).frame(height: 36)
             .background(alignment: .top) { Divider().opacity(0.6).padding(.horizontal, 14) }
-        }.onAppear { focused = true }
+            .springAnimation(value: f.stackMode ? f.stack.count : -1)
+        }
+        .springAnimation(value: items.isEmpty)
+        .onAppear { focused = true }
     }
     private func row(_ e: ClipEntry, _ i: Int) -> some View {
         let on = i == m.index
@@ -66,8 +76,8 @@ struct ClipboardPanel: View {
                 if f.showSource { Text([e.app, Dates.ago(e.date)].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(on ? .white.opacity(0.8) : .secondary).lineLimit(1) }
             }
             Spacer(minLength: 4)
-            if m.marked.contains(e.id) { Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.hierarchical) }
-            if e.pinned { Image(systemName: "pin.fill").font(.caption) }
+            if m.marked.contains(e.id) { Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.hierarchical).transition(.scale.combined(with: .opacity)) }
+            if e.pinned { Image(systemName: "pin.fill").font(.caption).transition(.scale.combined(with: .opacity)) }
             if e.sensitive == true { Image(systemName: "lock.fill").font(.caption).accessibilityLabel("Sensitive") }
             if i < 9 { Text("⌘\(i + 1)").font(.caption2).foregroundStyle(on ? .white.opacity(0.8) : .secondary) }
         }
@@ -93,7 +103,7 @@ struct ClipDetail: View {
 struct ClipboardWidget: View {
     @ObservedObject var f: ClipboardFeature
     var body: some View {
-        if f.entries.isEmpty { EmptyState("Nothing copied yet", "doc.on.clipboard") }
+        if f.entries.isEmpty { EmptyStateView("Nothing copied yet", symbol: "doc.on.clipboard").frame(maxHeight: .infinity) }
         else {
             VStack(spacing: 2) {
                 ForEach(f.search("").prefix(max(1, f.widgetCount))) { e in
@@ -119,38 +129,38 @@ struct ClipboardSettings: View {
                 if f.saveImages { SliderRow("Largest image", value: $f.maxImageMB, in: 1...100) { "\(Int($0)) MB" } }
                 Toggle("Make text in images searchable", isOn: $f.ocr).disabled(!f.saveImages)
                 Toggle("Clear history when BigQoL quits or this is turned off", isOn: $f.clearOnQuit)
-                SettingsRow("\(f.entries.count) entries") { Button("Clear History…") { f.askClear() }.disabled(f.entries.isEmpty) }
+                SettingsRow("\(f.entries.count) entries") { Button("Clear History…", systemImage: "trash") { f.askClear() }.glassButtonStyle().disabled(f.entries.isEmpty) }
             }
-            SettingsGroup("Clear the clipboard", footer: "Empties the system clipboard, only if it still holds what was copied. History stays, except entries marked as sensitive (right-click an entry). Passwords from password managers are never saved in history.") {
-                SettingsRow("After copying") { Picker("After copying", selection: $f.autoClearAfter) { ForEach(ClipboardAutoClear.delays, id: \.0) { Text($0.1).tag($0.0) } }.frame(width: 140) }
-                Toggle("When the Mac goes to sleep", isOn: $f.autoClearOnSleep)
-                Toggle("When the screen locks", isOn: $f.autoClearOnLock)
-                SettingsRow("Applies to") { Picker("Applies to", selection: $f.autoClearScope) { ForEach(ClipboardAutoClear.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.frame(width: 220) }.disabled(f.autoClearAfter == 0 && !f.autoClearOnSleep && !f.autoClearOnLock)
-            }
-            SettingsGroup("Images", footer: "Saves the copied image as a PNG in the folder of the front Finder window, or on the Desktop. Existing files are never replaced. Also available as the command “Paste Image as File”.") {
-                Toggle("Press ⌘V in Finder to save a copied image as a file", isOn: Binding(get: { f.finderPasteImage }, set: { f.finderPasteImage = $0; f.syncFinderTap(active: f.isRunning) }))
-                if f.finderPasteImage, !Permissions.shared.isGranted(.accessibility) { SettingsRow("Needs Accessibility access") { Button("Allow…") { Permissions.shared.request(.accessibility) } } }
-            }
-            SettingsGroup("Save", footer: "Turned-off kinds are not saved. Short text such as single characters can be skipped.") {
-                ForEach(ClipEntry.Kind.allCases, id: \.self) { k in Toggle(k.rawValue, isOn: Binding(get: { !f.skipKinds.contains(k) }, set: { on in f.skipKinds.removeAll { $0 == k }; if !on { f.skipKinds.append(k) } })) }
-                SettingsRow("Shortest text saved") { Stepper("\(f.minLength) character\(f.minLength == 1 ? "" : "s")", value: $f.minLength, in: 1...50) }
-            }
+            SettingsGroup("Pasting") { Toggle("Always paste as plain text", isOn: $f.plainByDefault)
+                SettingsRow("Return key", detail: "⌘↩ always copies.") { GlassTabs(items: ClipReturnAction.allCases, selection: $f.returnAction, title: { $0 == .paste ? "Paste" : "Copy only" }).accessibilityLabel("Return key") }
+                SettingsRow("Join several entries with", detail: "Select with ⇧↓, then press ↩.") { Picker("", selection: $f.mergeSeparator) { Text("New line").tag("\n"); Text("Blank line").tag("\n\n"); Text("Space").tag(" "); Text("Comma").tag(", "); Text("Tab").tag("\t") }.frame(width: 140) }
+                SettingsRow("Paste stack", detail: "Copy several things, then paste them one after another.") { Button(f.stackMode ? "Stop" : "Start") { f.toggleStack() }.glassButtonStyle(prominent: f.stackMode).disabled(!f.isRunning) } }
             SettingsGroup("Window") {
                 SliderRow("Width", value: $f.panelWidth, in: 600...1400) { "\(Int($0)) pt" }
                 SliderRow("Height", value: $f.panelHeight, in: 320...1000) { "\(Int($0)) pt" }
                 Toggle("Show app and time under each entry", isOn: $f.showSource)
                 Toggle("Keep pinned entries at the top", isOn: $f.pinnedFirst)
-                SettingsRow("Entries in the notch") { Stepper("\(f.widgetCount)", value: $f.widgetCount, in: 1...4) }
+                SettingsRow("Entries in the notch") { CountStepper("\(f.widgetCount)", value: $f.widgetCount, in: 1...4) }
             }
-            SettingsGroup("Pasting") { Toggle("Always paste as plain text", isOn: $f.plainByDefault)
-                SettingsRow("Return key") { Picker("", selection: $f.returnAction) { ForEach(ClipReturnAction.allCases, id: \.self) { Text($0.rawValue) } }.frame(width: 170) }
-                SettingsRow("Join several entries with", detail: "Select with ⇧↓, then press ↩.") { Picker("", selection: $f.mergeSeparator) { Text("New line").tag("\n"); Text("Blank line").tag("\n\n"); Text("Space").tag(" "); Text("Comma").tag(", "); Text("Tab").tag("\t") }.frame(width: 140) }
-                SettingsRow("Paste stack", detail: "Copy several things, then paste them one after another.") { Button(f.stackMode ? "Stop" : "Start") { f.toggleStack() }.disabled(!f.isRunning) } }
             SettingsGroup("Never save from", footer: "Anything marked as a password is skipped in every app.") {
                 ForEach(f.denied, id: \.self) { id in
                     SettingsRow(NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.deletingPathExtension().lastPathComponent ?? Self.names[id] ?? id) { Button { f.denied.removeAll { $0 == id } } label: { RemoveIcon() }.buttonStyle(.plain).accessibilityLabel("Remove \(id)") }
                 }
                 Button("Add App…", systemImage: "plus") { if let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier, !f.denied.contains(id) { f.denied.append(id) } }
+            }
+            SettingsGroup("Clear the clipboard", footer: "Empties the system clipboard, only if it still holds what was copied. History stays, except entries marked as sensitive (right-click an entry). Passwords from password managers are never saved in history.") {
+                SettingsRow("After copying") { Picker("After copying", selection: $f.autoClearAfter) { ForEach(ClipboardAutoClear.delays, id: \.0) { Text($0.1).tag($0.0) } }.frame(width: 140) }
+                Toggle("When the Mac goes to sleep", isOn: $f.autoClearOnSleep)
+                Toggle("When the screen locks", isOn: $f.autoClearOnLock)
+                SettingsRow("Applies to") { GlassTabs(items: ClipboardAutoClear.Scope.allCases, selection: $f.autoClearScope, title: { $0 == .everything ? "Everything" : "Sensitive only" }).accessibilityLabel("Applies to") }.disabled(f.autoClearAfter == 0 && !f.autoClearOnSleep && !f.autoClearOnLock)
+            }
+            SettingsGroup("Images", footer: "Saves the copied image as a PNG in the folder of the front Finder window, or on the Desktop. Existing files are never replaced. Also available as the command “Paste Image as File”.") {
+                Toggle("Press ⌘V in Finder to save a copied image as a file", isOn: Binding(get: { f.finderPasteImage }, set: { f.finderPasteImage = $0; f.syncFinderTap(active: f.isRunning) }))
+                if f.finderPasteImage, !Permissions.shared.isGranted(.accessibility) { SettingsRow("Needs Accessibility access") { Button("Allow…") { Permissions.shared.request(.accessibility) }.glassButtonStyle(prominent: true) } }
+            }
+            SettingsGroup("Save (advanced)", footer: "Turned-off kinds are not saved. Short text such as single characters can be skipped.") {
+                ForEach(ClipEntry.Kind.allCases, id: \.self) { k in Toggle(k.rawValue, isOn: Binding(get: { !f.skipKinds.contains(k) }, set: { on in f.skipKinds.removeAll { $0 == k }; if !on { f.skipKinds.append(k) } })) }
+                SettingsRow("Shortest text saved") { CountStepper("\(f.minLength) character\(f.minLength == 1 ? "" : "s")", value: $f.minLength, in: 1...50) }
             }
         }
     }

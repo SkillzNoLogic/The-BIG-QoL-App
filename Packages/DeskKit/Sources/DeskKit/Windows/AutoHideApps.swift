@@ -85,35 +85,54 @@ final class AutoHideAppsFeature: Feature {
 
 struct AutoHideSettings: View {
     @ObservedObject var f: AutoHideAppsFeature
+    private func add(_ id: String) { if !f.rules.contains(where: { $0.bundleID == id }) { f.rules.append(IdleRule(bundleID: id)) } }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SettingsGroup("All apps") {
-                ToggleRow("Act on every idle app", detail: "Rules below take priority.", isOn: $f.allApps)
-                if f.allApps {
-                    SettingsRow("Action") {
-                        Picker("Action", selection: $f.allAction) { ForEach([IdleRule.Action.hide, .quit], id: \.self) { Text($0.title).tag($0) } }.fixedSize()
+            SettingsGroup("Rules", footer: "Each listed app is hidden or quit after it has been idle this long. Rules take priority over “All apps”.") {
+                if f.rules.isEmpty {
+                    EmptyStateView("No rules yet", message: "Hide or quit an app after it sits unused.", symbol: "moon.zzz",
+                                   action: ("Add App…", { if let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier { add(id) } }))
+                        .padding(-12).transition(.opacity)
+                } else {
+                    ForEach($f.rules) { $r in
+                        HStack {
+                            AppIcon(bundleID: r.bundleID); Text(AppNames.name(r.bundleID)).lineLimit(1); Spacer()
+                            Picker("Action", selection: $r.action) { ForEach(IdleRule.Action.allCases, id: \.self) { Text($0.title).tag($0) } }.labelsHidden().fixedSize()
+                            if r.action != .never {
+                                Stepper(value: $r.minutes, in: 1...240) {
+                                    HStack(spacing: 3) { Text("after"); Text("\(r.minutes)").monospacedDigit().numericTransition(); Text("min") }
+                                }
+                                .fixedSize().accessibilityLabel("After \(r.minutes) minutes")
+                                .transition(.opacity)
+                            }
+                            RemoveButton("Remove rule for \(AppNames.name(r.bundleID))") { f.rules.removeAll { $0.id == r.id } }
+                        }
+                        .springAnimation(value: r.minutes, Motion.snappy)
+                        .springAnimation(value: r.action)
+                        .rowTransition()
                     }
-                    SliderRow("After", value: .double($f.minutes), in: 1...120) { "\(Int($0)) min" }
+                    AddAppButton { add($0) }
                 }
             }
+            .springAnimation(value: f.rules.map(\.id))
+            SettingsGroup("All apps") {
+                ToggleRow("Act on every idle app", detail: "Rules above take priority.", isOn: $f.allApps)
+                if f.allApps {
+                    Group {
+                        TabsRow("Action", value: $f.allAction, options: [IdleRule.Action.hide, .quit], label: \.title,
+                                symbol: { $0 == .hide ? "eye.slash" : "xmark.circle" })
+                        DetailSlider("After", value: .double($f.minutes), in: 1...120) { "\(Int($0)) min" }
+                    }
+                    .rowTransition()
+                }
+            }
+            .springAnimation(value: f.allApps)
             SettingsGroup("Behaviour", footer: "Apps playing sound are never quit.") {
                 ToggleRow("Don't hide apps playing sound", isOn: $f.spareAudio)
                 ToggleRow("Include Finder", detail: "Finder can be hidden but is never quit.", isOn: $f.includeFinder)
-                SliderRow("Check every", value: $f.interval, in: 5...120) { "\(Int($0)) s" }
-                ToggleRow("Tell me when an app is hidden or quit", isOn: $f.toasts)
+                DetailSlider("Check every", value: $f.interval, in: 5...120) { "\(Int($0)) s" }
             }
-            SettingsGroup("Rules") {
-                if f.rules.isEmpty { Text("No rules yet").foregroundStyle(.secondary) }
-                ForEach($f.rules) { $r in
-                    HStack {
-                        AppIcon(bundleID: r.bundleID); Text(AppNames.name(r.bundleID)).lineLimit(1); Spacer()
-                        Picker("Action", selection: $r.action) { ForEach(IdleRule.Action.allCases, id: \.self) { Text($0.title).tag($0) } }.labelsHidden().fixedSize()
-                        if r.action != .never { Stepper("after \(r.minutes) min", value: $r.minutes, in: 1...240).fixedSize() }
-                        GlassIconButton("minus", "Remove rule", tint: .red) { f.rules.removeAll { $0.id == r.id } }
-                    }
-                }
-                AddAppButton { id in if !f.rules.contains(where: { $0.bundleID == id }) { f.rules.append(IdleRule(bundleID: id)) } }
-            }
+            SettingsGroup("Feedback") { ToggleRow("Tell me when an app is hidden or quit", isOn: $f.toasts) }
         }
     }
 }

@@ -178,27 +178,30 @@ struct WorkspacesSettings: View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsGroup("Save the current layout") {
                 HStack {
-                    TextField("Name", text: $name).textFieldStyle(.roundedBorder)
-                    Button("Save") { f.save(name: name); name = "" }
+                    TextField("Name", text: $name).textFieldStyle(.plain)
+                        .padding(.horizontal, 11).padding(.vertical, 7).glassSurface(Capsule())
+                        .onSubmit { if f.isRunning { save() } }
+                    Button("Save", systemImage: "square.and.arrow.down") { save() }.labelStyle(.titleAndIcon).glassButtonStyle(prominent: true)
                 }.disabled(!f.isRunning)
                 ToggleRow("Include hidden apps", detail: "Also save the windows of apps hidden with ⌘H.", isOn: $f.includeHidden)
             }
-            SettingsGroup("Restoring") {
-                ToggleRow("Restore when displays change", detail: "Uses the newest layout saved with the same set of displays.", isOn: $f.autoRestore)
-                if f.autoRestore { SliderRow("Wait for displays to settle", value: $f.settleDelay, in: 0.5...15) { String(format: "%.1f s", $0) } }
-                SliderRow("Wait for apps to open", value: $f.launchWait, in: 1...60) { "\(Int($0)) s" }
-                ToggleRow("Show messages", isOn: $f.toasts)
-            }
-            SettingsGroup("Layouts") {
-                if f.layouts.isEmpty { Text("No layouts saved yet").foregroundStyle(.secondary) }
+            VStack(alignment: .leading, spacing: 8) {
+                SectionHeader("Layouts", symbol: "rectangle.3.group") {
+                    Text("\(f.layouts.count)").font(.callout.weight(.semibold)).monospacedDigit().foregroundStyle(.secondary).numericTransition()
+                }
+                if f.layouts.isEmpty {
+                    EmptyStateView("No layouts saved yet", message: "Arrange your windows, then save them above.", symbol: "rectangle.3.group")
+                        .glassCard().transition(.opacity)
+                }
                 ForEach($f.layouts) { $l in
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            TextField("Name", text: $l.name).textFieldStyle(.plain).font(.body.weight(.medium))
-                            Button("Restore") { f.restore(l, launch: l.launch) }.disabled(!f.isRunning)
-                            Button("Update") { f.save(name: nil, replacing: l) }.disabled(!f.isRunning)
-                            Button { f.layouts.removeAll { $0.id == l.id } } label: { Image(systemName: "trash") }.accessibilityLabel("Delete layout \(l.name)")
+                            TextField("Name", text: $l.name).textFieldStyle(.plain).font(.body.weight(.semibold))
+                            Button("Restore", systemImage: "arrow.uturn.backward") { f.restore(l, launch: l.launch) }.disabled(!f.isRunning).glassButtonStyle(prominent: true)
+                            Button("Update", systemImage: "arrow.triangle.2.circlepath") { f.save(name: nil, replacing: l) }.disabled(!f.isRunning)
+                            RemoveButton("Delete layout \(l.name)") { f.layouts.removeAll { $0.id == l.id } }
                         }
+                        .labelStyle(.titleAndIcon)
                         HStack(spacing: 4) {
                             ForEach(l.bundleIDs.prefix(10), id: \.self) { AppIcon(bundleID: $0) }
                             Text("\(l.windows.count) windows, \(l.displays.count) display\(l.displays.count == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
@@ -206,9 +209,21 @@ struct WorkspacesSettings: View {
                             Toggle("Open apps", isOn: $l.launch); Toggle("Automatic", isOn: $l.automatic)
                         }.font(.caption)
                     }
+                    .padding(14)
+                    .glassCard()
+                    .rowTransition()
                 }
             }
+            .springAnimation(value: f.layouts.map(\.id))
+            SettingsGroup("Restoring") {
+                ToggleRow("Restore when displays change", detail: "Uses the newest layout saved with the same set of displays.", isOn: $f.autoRestore)
+                if f.autoRestore { DetailSlider("Wait for displays to settle", value: $f.settleDelay, in: 0.5...15) { String(format: "%.1f s", $0) }.rowTransition() }
+                DetailSlider("Wait for apps to open", value: $f.launchWait, in: 1...60) { "\(Int($0)) s" }
+                ToggleRow("Show messages", isOn: $f.toasts)
+            }
+            .springAnimation(value: f.autoRestore)
             AppListEditor("Never saved", apps: $f.ignored, footer: "Windows of these apps are left out of new layouts.")
         }
     }
+    private func save() { f.save(name: name); name = "" }
 }

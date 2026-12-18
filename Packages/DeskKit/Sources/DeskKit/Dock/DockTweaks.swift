@@ -82,14 +82,12 @@ struct DockTweaksSettings: View {
     @ObservedObject var f: DockTweaksFeature
     @State private var draft = DockOptions()
     private func choice(_ title: String, _ detail: String? = nil, _ k: WritableKeyPath<DockOptions, Bool?>) -> some View {
-        SettingsRow(title, detail: detail) {
-            Picker(title, selection: $draft[dynamicMember: k]) { Text("Don't change").tag(Bool?.none); Text("On").tag(Bool?.some(true)); Text("Off").tag(Bool?.some(false)) }.fixedSize()
-        }
+        TabsRow(title, detail: detail, value: $draft[dynamicMember: k], options: [nil, true, false], label: { $0.map { $0 ? "On" : "Off" } ?? "Don't change" })
     }
     @ViewBuilder private func number(_ title: String, _ k: WritableKeyPath<DockOptions, Double?>, _ range: ClosedRange<Double>, standard: Double,
                                      format: @escaping (Double) -> String = { String(format: "%.2f s", $0) }) -> some View {
         SettingsRow("Change \(title.lowercased())") { Toggle(title, isOn: Binding(get: { draft[keyPath: k] != nil }, set: { draft[keyPath: k] = $0 ? standard : nil })).toggleStyle(.switch) }
-        if draft[keyPath: k] != nil { SliderRow(title, value: Binding(get: { draft[keyPath: k] ?? standard }, set: { draft[keyPath: k] = $0 }), in: range, format: format) }
+        if draft[keyPath: k] != nil { DetailSlider(title, value: Binding(get: { draft[keyPath: k] ?? standard }, set: { draft[keyPath: k] = $0 }), in: range, format: format).rowTransition() }
     }
     private func pick<T: Hashable & Identifiable & CaseIterable>(_ title: String, _ k: WritableKeyPath<DockOptions, T?>, _ label: @escaping (T) -> String) -> some View
     where T.AllCases: RandomAccessCollection {
@@ -100,18 +98,27 @@ struct DockTweaksSettings: View {
             }.fixedSize()
         }
     }
+    private var pending: Bool { draft != f.options }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            StatusStrip(pending ? "Not applied yet. Applying restarts the Dock." : "“Don't change” leaves a setting as it is.",
+                        symbol: pending ? "pencil.circle.fill" : "dock.rectangle", color: pending ? .accentColor : .secondary) {
+                HStack {
+                    Button("Put All Back") { draft = DockOptions(); f.options = draft; f.apply() }.disabled(f.options == DockOptions() || !f.isRunning)
+                    Button("Apply") { f.options = draft; f.apply() }.disabled(!pending || !f.isRunning).glassButtonStyle(prominent: true)
+                }
+                .controlSize(.small)
+            }
             SettingsGroup("Hiding") {
                 choice("Hide the Dock", nil, \.autohide)
                 number("Delay before it appears", \.delay, 0...2, standard: 0)
                 number("Animation time", \.animation, 0...2, standard: 0.3)
             }
             SettingsGroup("Size and position") {
+                pick("Position on screen", \.position, \.title)
                 number("Icon size", \.tileSize, 16...128, standard: 48) { "\(Int($0)) pt" }
                 choice("Magnification", nil, \.magnification)
                 number("Magnified size", \.largeSize, 16...128, standard: 80) { "\(Int($0)) pt" }
-                pick("Position on screen", \.position, \.title)
             }
             SettingsGroup("Animation") {
                 pick("Minimize effect", \.minimizeEffect, \.title)
@@ -128,17 +135,22 @@ struct DockTweaksSettings: View {
                 choice("Minimize into the app icon", nil, \.minimizeToIcon)
                 choice("Dots under open apps", nil, \.showIndicators)
             }
-            HStack {
-                Button("Apply and Restart Dock") { f.options = draft; f.apply() }.disabled(draft == f.options || !f.isRunning)
-                Button("Put Everything Back") { draft = DockOptions(); f.options = draft; f.apply() }.disabled(f.options == DockOptions() || !f.isRunning)
-            }
             SettingsGroup("Spacers", footer: "Drag a spacer in the Dock to move it. Drag it out to remove it.") {
-                SettingsRow("\(f.spacers) in the Dock") {
-                    HStack { Button("Add") { f.addSpacer() }; Button("Remove All") { f.editSpacers(DockSpacers.removingAll) }.disabled(f.spacers == 0) }
+                HStack {
+                    Text("\(f.spacers)").monospacedDigit().numericTransition().fontWeight(.semibold)
+                    Text(f.spacers == 1 ? "spacer in the Dock" : "spacers in the Dock")
+                    Spacer()
+                    Button("Add", systemImage: "plus") { f.addSpacer() }
+                    Button("Remove All", systemImage: "trash", role: .destructive) { f.editSpacers(DockSpacers.removingAll) }.disabled(f.spacers == 0)
                 }
+                .labelStyle(.titleAndIcon)
+                .springAnimation(value: f.spacers)
                 ToggleRow("Full-width spacers", detail: "New spacers are as wide as an icon instead of half.", isOn: $f.wideSpacers)
             }.disabled(!f.isRunning)
             SettingsGroup("Feedback") { ToggleRow("Show messages", isOn: $f.toasts) }
-        }.onAppear { draft = f.options }
+        }
+        .springAnimation(value: draft)
+        .springAnimation(value: pending)
+        .onAppear { draft = f.options }
     }
 }

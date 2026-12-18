@@ -66,7 +66,8 @@ struct SoundRow: View {
         SettingsRow(title, detail: detail) {
             HStack {
                 Picker(title, selection: $value) { ForEach(SoundChoice.allCases) { Text($0.title).tag($0) } }.fixedSize()
-                GlassIconButton("speaker.wave.2.fill", "Play sound") { value.play() }.disabled(value == .none)
+                GlassIconButton(value == .none ? "speaker.slash.fill" : "speaker.wave.2.fill", "Play sound") { value.play() }.disabled(value == .none)
+                    .contentTransition(.symbolEffect(.replace))
             }
         }
     }
@@ -128,7 +129,7 @@ enum AppScope: String, CaseIterable, Codable, Identifiable {
     }
 }
 
-/// App list with a scope picker above it.
+/// App list with a scope choice above it.
 struct ScopedAppList: View {
     let title: String, footer: String?
     @Binding var scope: AppScope
@@ -138,13 +139,37 @@ struct ScopedAppList: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SettingsGroup(title) {
-                SettingsRow("Applies to") {
-                    Picker("Applies to", selection: $scope) { ForEach(AppScope.allCases) { Text($0.title).tag($0) } }.fixedSize()
-                }
-            }
+            SettingsGroup(title) { ScopeRow(scope: $scope) }
             AppListEditor(scope == .allExcept ? "Excluded apps" : "Included apps", apps: $apps,
                           empty: scope == .allExcept ? "No apps excluded" : "No apps yet: nothing is affected", footer: footer)
+        }
+    }
+}
+
+/// "Applies to" as two tabs.
+struct ScopeRow: View {
+    @Binding var scope: AppScope
+    var body: some View {
+        TabsRow("Applies to", value: $scope, options: AppScope.allCases, label: \.shortTitle, symbol: { $0 == .allExcept ? "square.stack.3d.up" : "checklist" })
+    }
+}
+
+extension AppScope {
+    /// For tabs, where the full title does not fit.
+    var shortTitle: String { self == .allExcept ? "All except these" : "Only these" }
+}
+
+/// A few choices as glass tabs whose highlight slides; replaces segmented and short menu pickers.
+struct TabsRow<T: Hashable>: View {
+    let title: String, detail: String?, options: [T], label: (T) -> String, symbol: ((T) -> String?)?
+    @Binding var value: T
+    init(_ title: String, detail: String? = nil, value: Binding<T>, options: [T], label: @escaping (T) -> String, symbol: ((T) -> String?)? = nil) {
+        self.title = title; self.detail = detail; _value = value; self.options = options; self.label = label; self.symbol = symbol
+    }
+    var body: some View {
+        SettingsRow(title, detail: detail) {
+            GlassTabs(selection: $value, items: options.map { ($0, label($0), symbol?($0)) }).fixedSize()
+                .accessibilityElement(children: .contain).accessibilityLabel(title)
         }
     }
 }
@@ -186,7 +211,8 @@ struct DetailSlider: View {
                     if let step { Slider(value: $value, in: range, step: step) { Text(title) } }
                     else { Slider(value: $value, in: range) { Text(title) } }
                 }.frame(width: 180)
-                Text(format(value)).monospacedDigit().frame(width: 60, alignment: .trailing)
+                Text(format(value)).monospacedDigit().numericTransition().frame(width: 60, alignment: .trailing)
+                    .springAnimation(value: format(value), Motion.snappy)
             }
         }
     }

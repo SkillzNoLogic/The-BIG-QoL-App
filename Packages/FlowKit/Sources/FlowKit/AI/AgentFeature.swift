@@ -123,12 +123,12 @@ struct AgentPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             PanelHeader(title: "AI Agent", symbol: "brain", color: .indigo) {
-                if f.running { ProgressView().controlSize(.small); Button("Stop", systemImage: "stop.fill") { f.cancel() }.glassButtonStyle() }
+                if f.running { ProgressView().controlSize(.small).transition(.opacity); Button("Stop", systemImage: "stop.fill") { f.cancel() }.glassButtonStyle().transition(.scale.combined(with: .opacity)) }
                 Button("New Task", systemImage: "plus") { f.reset() }.glassButtonStyle().disabled(f.entries.isEmpty)
                 CloseButton(action: close).keyboardShortcut(.cancelAction)
             }.padding(.horizontal, 16).padding(.vertical, 12)
-            if f.entries.isEmpty { EmptyState("Describe a task, for example “Find the newest invoice PDF in Downloads”.", "brain") }
-            else { ScrollView { LazyVStack(alignment: .leading, spacing: 10) { ForEach(f.entries) { row($0).transition(.opacity) } }.padding(16).glassGroup(spacing: 10).animation(Motion.spring, value: f.entries.count) }.defaultScrollAnchor(.bottom) }
+            if f.entries.isEmpty { EmptyStateView("Describe a task", message: "For example “Find the newest invoice PDF in Downloads”.", symbol: "brain").frame(maxHeight: .infinity).transition(.opacity) }
+            else { ScrollView { LazyVStack(alignment: .leading, spacing: 10) { ForEach(f.entries) { row($0).transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 10)), removal: .opacity)) } }.padding(16).glassGroup(spacing: 10).springAnimation(value: f.entries.count) }.defaultScrollAnchor(.bottom) }
             if let p = f.pending {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(p.title, systemImage: "exclamationmark.shield.fill").symbolRenderingMode(.hierarchical).foregroundStyle(.orange).font(.headline)
@@ -143,7 +143,7 @@ struct AgentPanel: View {
             }
             .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 5)
             .glassCard(radius: 20).padding([.horizontal, .bottom], 12)
-        }.animation(Motion.spring, value: f.pending != nil).onAppear { focus = true }
+        }.springAnimation(value: f.pending != nil).springAnimation(value: f.running).springAnimation(value: f.entries.isEmpty).onAppear { focus = true }
     }
     @ViewBuilder private func row(_ e: AgentFeature.Entry) -> some View {
         switch e.kind {
@@ -166,17 +166,17 @@ struct AgentSettings: View {
                 Toggle("May read the clipboard", isOn: $f.allowClipboard)
                 SliderRow("Most steps per task", value: $f.maxSteps, in: 3...50) { "\(Int($0))" }
                 SettingsRow("Stop a script after") { Picker("", selection: $f.timeout) { ForEach([15.0, 30, 60, 120, 300, 600], id: \.self) { Text(Dates.duration($0)) } }.frame(width: 100) }.disabled(!f.allowScripts)
-                Button("Open Agent") { f.show() }.disabled(!f.isRunning)
+                Button("Open Agent", systemImage: "brain") { f.show() }.glassButtonStyle(prominent: true).disabled(!f.isRunning)
             }
             SettingsGroup("Instructions", footer: "Sent at the start of every task.") {
                 TextEditor(text: $f.system).font(.callout).scrollContentBackground(.hidden).padding(6).frame(height: 80).glassWell()
-                if f.system != AgentFeature.defaultSystem { Button("Restore Default Instructions") { f.system = AgentFeature.defaultSystem } }
+                if f.system != AgentFeature.defaultSystem { Button("Restore Default Instructions", systemImage: "arrow.uturn.backward") { f.system = AgentFeature.defaultSystem }.glassButtonStyle() }
             }
-            AIRequestSettings(temperature: $f.temperature, maxTokens: $f.maxTokens, provider: AISettings.shared.provider)
             SettingsGroup("Window") {
                 SliderRow("Width", value: $f.width, in: 420...1400) { "\(Int($0)) pt" }
                 SliderRow("Height", value: $f.height, in: 320...1200) { "\(Int($0)) pt" }
             }
+            AIRequestSettings(temperature: $f.temperature, maxTokens: $f.maxTokens, provider: AISettings.shared.provider)
         }
     }
 }
@@ -292,7 +292,7 @@ struct CodingAgentsSettings: View {
 struct CodingAgentsView: View {
     @ObservedObject var f: CodingAgentsFeature
     var body: some View {
-        if f.agents.isEmpty && f.sessions.isEmpty { EmptyState("No coding agents running", "terminal") }
+        if f.agents.isEmpty && f.sessions.isEmpty { EmptyStateView("No coding agents running", symbol: "terminal").frame(maxHeight: .infinity) }
         else {
             VStack(spacing: 5) {
                 ForEach(f.agents) { a in let on = f.activity.busy.contains(a.pid); HStack { Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(on ? .green : .secondary).symbolEffect(.pulse, isActive: on).accessibilityHidden(true); Text(a.tool); Text(a.folder.map { ($0 as NSString).lastPathComponent } ?? "").foregroundStyle(.secondary).lineLimit(1); Spacer(); Text("\(on ? "Working" : "Quiet") · \(a.elapsed)").foregroundStyle(.secondary) }.font(.caption) }

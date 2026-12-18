@@ -65,7 +65,9 @@ struct LeaveAloneSection: View {
                 SettingsRow("Decided by") {
                     Picker("Decided by", selection: $list.scope) { ForEach(AppMatch.Scope.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 260)
                 }
+                .listRowTransition()
             }
         }
+        .springAnimation(value: list.apps.isEmpty)
     }
 }

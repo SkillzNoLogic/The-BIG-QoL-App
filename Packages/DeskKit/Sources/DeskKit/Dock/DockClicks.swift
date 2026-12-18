@@ -142,22 +142,30 @@ struct DockClickSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsGroup(footer: "Only when you click the icon of the app that is already in front. Clicking it again brings the app back as usual.") {
-                SettingsRow("When I click the front app's icon") {
-                    Picker("When I click the front app's icon", selection: $f.action) { ForEach(DockClickAction.allCases) { Text($0.title).tag($0) } }.fixedSize()
-                }
-                if f.action == .hide { ToggleRow("Hide even without open windows", isOn: $f.hideWithoutWindows) }
+                Text("When I click the front app's icon").font(.callout)
+                GlassTabs(selection: $f.action, items: DockClickAction.allCases.map { ($0, $0.shortTitle, $0.symbol) })
+                    .accessibilityElement(children: .contain).accessibilityLabel("When I click the front app's icon")
+                if f.action == .hide { ToggleRow("Hide even without open windows", isOn: $f.hideWithoutWindows).rowTransition() }
+            }
+            .springAnimation(value: f.action)
+            SettingsGroup("Apps") { ScopeRow(scope: $f.scope) }
+            if f.scope == .allExcept {
+                AppListEditor("Leave alone", apps: $f.excluded, footer: "Clicking these apps' icons does what the Dock normally does.").transition(.opacity)
+            } else {
+                AppListEditor("Only these apps", apps: $f.included, empty: "No apps yet: the Dock behaves as usual").transition(.opacity)
             }
             SettingsGroup("Trigger", footer: "Longer presses open the Dock menu and are never taken over.") {
                 ChoiceRow("Only while holding", value: $f.requireKey, options: HoldKey.allCases.filter { $0 != .fn }, label: \.title)
-                SliderRow("Longest click", value: $f.longestPress, in: 0.2...1.0) { String(format: "%.1f s", $0) }
-                SoundRow(value: $f.sound)
+                DetailSlider("Longest click", value: $f.longestPress, in: 0.2...1.0) { String(format: "%.1f s", $0) }
             }
-            SettingsGroup("Apps") { ChoiceRow("Applies to", value: $f.scope, options: AppScope.allCases, label: \.title) }
-            if f.scope == .allExcept {
-                AppListEditor("Leave alone", apps: $f.excluded, footer: "Clicking these apps' icons does what the Dock normally does.")
-            } else {
-                AppListEditor("Only these apps", apps: $f.included, empty: "No apps yet: the Dock behaves as usual")
-            }
+            SettingsGroup("Feedback") { SoundRow(value: $f.sound) }
         }
+        .springAnimation(value: f.scope)
     }
+}
+
+extension DockClickAction {
+    /// For tabs.
+    var shortTitle: String { switch self { case .minimize: "Minimize"; case .hide: "Hide"; case .cycle: "Next window" } }
+    var symbol: String { switch self { case .minimize: "minus.rectangle"; case .hide: "eye.slash"; case .cycle: "macwindow.on.rectangle" } }
 }

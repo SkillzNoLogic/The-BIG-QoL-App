@@ -139,38 +139,60 @@ struct MessageText: View {
 struct ChatThread: View {
     @ObservedObject var f: AIChatFeature; var compact = false
     @FocusState private var focus: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         VStack(spacing: 8) {
-            let msgs = f.current?.messages ?? []
-            if msgs.isEmpty, f.streaming == nil { EmptyState("Ask anything", "sparkles") }
+            if msgs.isEmpty, f.streaming == nil {
+                EmptyStateView("Ask anything", message: compact ? nil : "Answers appear here as they are written. Attach part of the screen with the camera button.", symbol: "sparkles")
+                    .frame(maxHeight: .infinity).transition(.opacity)
+            }
             else {
                 ScrollViewReader { p in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 12) {
-                            ForEach(msgs) { m in bubble(m) }
+                            ForEach(msgs) { m in bubble(m).transition(arrival(m.role == .user)) }
                             if let s = f.streaming {
-                                Group { if s.isEmpty { HStack { ProgressView().controlSize(.small); Text("Thinking…").foregroundStyle(.secondary) } } else { MessageText(text: s) } }
-                                    .padding(.horizontal, 13).padding(.vertical, 9).glassCard(radius: GlassStyle.card).transition(.opacity)
+                                Group { if s.isEmpty { typing } else { MessageText(text: s) } }
+                                    .padding(.horizontal, 13).padding(.vertical, 9).glassCard(radius: GlassStyle.card).transition(arrival(false))
                             }
-                            if let e = f.error { HStack { ErrorLine(e); Button("Try Again", systemImage: "arrow.clockwise") { f.retry() }.glassButtonStyle().controlSize(.small) } }
+                            if let e = f.error { HStack { ErrorLine(e); Button("Try Again", systemImage: "arrow.clockwise") { f.retry() }.glassButtonStyle().controlSize(.small) }.transition(.opacity.combined(with: .offset(y: 6))) }
                             Color.clear.frame(height: 1).id("end")
                         }.padding(.horizontal, compact ? 4 : 16).padding(.top, 10)
                         .glassGroup(spacing: 12)
-                        .animation(Motion.spring, value: msgs.count)
+                        .springAnimation(value: msgs.count)
+                        .springAnimation(value: f.streaming == nil)
+                        .springAnimation(value: f.error)
                     }.defaultScrollAnchor(.bottom).onChange(of: f.streaming) { p.scrollTo("end", anchor: .bottom) }.onChange(of: msgs.count) { p.scrollTo("end", anchor: .bottom) }
                 }
             }
-            if let a = f.attachment, let i = NSImage(data: a) { HStack { Image(nsImage: i).resizable().scaledToFit().frame(height: 46).clipShape(.rect(cornerRadius: 8, style: .continuous)); Text("Picture attached").font(.caption); Button { f.attachment = nil } label: { Image(systemName: "xmark.circle.fill").symbolRenderingMode(.hierarchical) }.buttonStyle(.plain).accessibilityLabel("Remove picture"); Spacer() }.padding(.horizontal, 14) }
+            if let a = f.attachment, let i = NSImage(data: a) { HStack { Image(nsImage: i).resizable().scaledToFit().frame(height: 46).clipShape(.rect(cornerRadius: 8, style: .continuous)); Text("Picture attached").font(.caption); Button { f.attachment = nil } label: { Image(systemName: "xmark.circle.fill").symbolRenderingMode(.hierarchical) }.buttonStyle(.plain).accessibilityLabel("Remove picture"); Spacer() }.padding(.horizontal, 14).transition(.move(edge: .bottom).combined(with: .opacity)) }
             HStack(alignment: .bottom, spacing: 8) {
                 TextField("Message", text: $f.draft, axis: .vertical).lineLimit(1...(compact ? 2 : 6)).textFieldStyle(.plain).focused($focus).onSubmit { f.send(f.draft) }
                     .padding(.vertical, compact ? 3 : 5)
-                if f.streaming != nil { Button { f.cancel() } label: { Image(systemName: "stop.fill").font(.system(size: 11, weight: .bold)).frame(width: 14, height: 14) }.glassButtonStyle().buttonBorderShape(.circle).accessibilityLabel("Stop") }
-                else { Button { f.send(f.draft) } label: { Image(systemName: "arrow.up").font(.system(size: 12, weight: .bold)).frame(width: 14, height: 14) }.glassButtonStyle(prominent: true).buttonBorderShape(.circle).disabled(f.draft.trimmed.isEmpty).accessibilityLabel("Send") }
+                if f.streaming != nil { Button { f.cancel() } label: { Image(systemName: "stop.fill").font(.system(size: 11, weight: .bold)).frame(width: 14, height: 14) }.glassButtonStyle().buttonBorderShape(.circle).accessibilityLabel("Stop").transition(.scale.combined(with: .opacity)) }
+                else { Button { f.send(f.draft) } label: { Image(systemName: "arrow.up").font(.system(size: 12, weight: .bold)).frame(width: 14, height: 14) }.glassButtonStyle(prominent: true).buttonBorderShape(.circle).disabled(f.draft.trimmed.isEmpty).accessibilityLabel("Send").transition(.scale.combined(with: .opacity)) }
             }
+            .springAnimation(value: f.streaming == nil, Motion.snappy)
             .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 5)
             .glassCard(radius: compact ? GlassStyle.control : 20)
             .padding([.horizontal, .bottom], compact ? 0 : 12)
         }.font(.system(size: compact ? 12 : f.fontSize)).onAppear { focus = !compact }
+        .springAnimation(value: f.attachment == nil)
+        .springAnimation(value: msgs.isEmpty && f.streaming == nil)
+    }
+    private var msgs: [ChatMessage] { f.current?.messages ?? [] }
+    /// Your messages rise from the input field on the right, answers from the left.
+    private func arrival(_ mine: Bool) -> AnyTransition {
+        .asymmetric(insertion: .scale(scale: 0.92, anchor: mine ? .bottomTrailing : .bottomLeading).combined(with: .opacity).combined(with: .offset(y: 10)), removal: .opacity)
+    }
+    /// Shown until the first words arrive.
+    private var typing: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "ellipsis").font(.title3.weight(.semibold)).foregroundStyle(.secondary)
+                .symbolEffect(.variableColor.iterative.dimInactiveLayers, options: .repeating, isActive: !reduceMotion)
+            Text("Thinking…").foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
     }
     @ViewBuilder private func bubble(_ m: ChatMessage) -> some View {
         if m.role == .user {
@@ -190,9 +212,9 @@ struct ChatPanel: View {
         HStack(spacing: 0) {
             if f.showList { VStack(spacing: 4) {
                 Button { f.new() } label: { Label("New Chat", systemImage: "plus.bubble").frame(maxWidth: .infinity) }.glassButtonStyle(prominent: true).padding(10).keyboardShortcut("n")
-                ScrollView { LazyVStack(spacing: 2) { ForEach(f.conversations) { c in Text(c.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 6).glassSelection(c.id == f.currentID, in: selectionSpace).contentShape(.rect).onTapGesture { f.select(c.id) }.accessibilityAddTraits(c.id == f.currentID ? [.isButton, .isSelected] : .isButton).contextMenu { Button("Delete") { f.delete(c.id) } } } }.padding(.horizontal, 8).animation(Motion.spring, value: f.currentID) }
+                ScrollView { LazyVStack(spacing: 2) { ForEach(f.conversations) { c in Text(c.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 6).glassSelection(c.id == f.currentID, in: selectionSpace).contentShape(.rect).onTapGesture { f.select(c.id) }.accessibilityAddTraits(c.id == f.currentID ? [.isButton, .isSelected] : .isButton).contextMenu { Button("Delete", role: .destructive) { f.delete(c.id) } }.rowTransition() } }.padding(.horizontal, 8).springAnimation(value: f.currentID, Motion.snappy).springAnimation(value: f.conversations.map(\.id)) }
             }.frame(width: 190)
-            .glassCard(radius: GlassStyle.card).padding([.vertical, .leading], 10) }
+            .glassCard(radius: GlassStyle.card).padding([.vertical, .leading], 10).transition(.move(edge: .leading).combined(with: .opacity)) }
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     IconTile("sparkles", color: .purple, size: 26)
@@ -207,6 +229,7 @@ struct ChatPanel: View {
                 ChatThread(f: f)
             }
         }
+        .springAnimation(value: f.showList)
     }
 }
 struct AIProviderSettings: View {
@@ -218,8 +241,8 @@ struct AIProviderSettings: View {
             if s.provider == .custom { SettingsRow("Server address") { TextField("Address", text: $s.customURL).textFieldStyle(.roundedBorder).frame(width: 240) } }
             if s.provider != .apple { KeyField(title: "API key", key: s.provider.keyName, detail: s.provider == .custom ? "Only if your server needs one" : nil) { s.loadModels(force: true) }.id(s.provider)
                 SettingsRow("Model", detail: s.available.first { $0.id == s.model }?.price) { TextField("Model", text: Binding(get: { s.model }, set: { s.model = $0 })).textFieldStyle(.roundedBorder).frame(width: 240) }
-                if s.provider == .anthropic { SettingsRow("Effort", detail: "Higher thinks longer and costs more") { Picker("Effort", selection: $s.effort) { ForEach(Effort.allCases, id: \.self) { Text($0.rawValue.capitalized) } }.frame(width: 120) } }
-                HStack { Button(s.available.isEmpty ? "Show Models" : "Reload Models") { s.loadModels(force: true) }.disabled(s.loading); if s.loading { ProgressView().controlSize(.small) }; if !s.available.isEmpty { TextField("Filter \(s.available.count) models", text: $filter).textFieldStyle(.roundedBorder) } }
+                if s.provider == .anthropic { SettingsRow("Effort", detail: "Higher thinks longer and costs more") { GlassTabs(items: Effort.allCases, selection: $s.effort, title: { $0.rawValue.capitalized }).accessibilityLabel("Effort") } }
+                HStack { Button(s.available.isEmpty ? "Show Models" : "Reload Models", systemImage: "arrow.clockwise") { s.loadModels(force: true) }.glassButtonStyle().disabled(s.loading); if s.loading { ProgressView().controlSize(.small) }; if !s.available.isEmpty { TextField("Filter \(s.available.count) models", text: $filter).textFieldStyle(.roundedBorder) } }
                 if let e = s.error { ErrorLine(e) }
                 if !s.available.isEmpty {
                     ScrollView { LazyVStack(alignment: .leading, spacing: 1) { ForEach(s.available.filter { filter.isEmpty || FuzzyMatcher.fold($0.name + $0.id).contains(FuzzyMatcher.fold(filter)) }) { m in
@@ -239,7 +262,6 @@ struct AIChatSettings: View {
                 TextEditor(text: $f.system).font(.body).scrollContentBackground(.hidden).padding(6).frame(height: 70).glassWell()
                 AIPresetPicker(presets: $f.presets, text: $f.system)
             }
-            AIRequestSettings(temperature: $f.temperature, maxTokens: $f.maxTokens, provider: s.provider)
             SettingsGroup("Window") {
                 SliderRow("Width", value: $f.width, in: 480...1600) { "\(Int($0)) pt" }
                 SliderRow("Height", value: $f.height, in: 360...1200) { "\(Int($0)) pt" }
@@ -248,9 +270,10 @@ struct AIChatSettings: View {
             }
             SettingsGroup("History", footer: "Chats are stored on this Mac only, readable only by your account.") {
                 Toggle("Keep chats on this Mac", isOn: $f.keepHistory)
-                SettingsRow("Chats kept", detail: "Older ones are dropped when a new chat is saved.") { Stepper("\(f.maxChats)", value: $f.maxChats, in: 10...1000, step: 10) }.disabled(!f.keepHistory)
-                Button("Delete All Chats…") { f.clearAll() }.disabled(f.conversations.isEmpty)
+                SettingsRow("Chats kept", detail: "Older ones are dropped when a new chat is saved.") { CountStepper("\(f.maxChats)", value: $f.maxChats, in: 10...1000, step: 10) }.disabled(!f.keepHistory)
+                Button("Delete All Chats…", systemImage: "trash") { f.clearAll() }.glassButtonStyle().disabled(f.conversations.isEmpty)
             }
+            AIRequestSettings(temperature: $f.temperature, maxTokens: $f.maxTokens, provider: s.provider)
         }
     }
 }
@@ -269,7 +292,7 @@ struct AIPresetPicker: View {
         HStack {
             Menu("Use Preset") { ForEach(presets) { p in Button(p.name) { text = p.prompt } } }.fixedSize().disabled(presets.isEmpty)
             Button("Save as Preset…") { if let n = askText("Name of the preset", value: "My instructions")?.trimmed, !n.isEmpty { presets.removeAll { $0.name == n }; presets.append(AIPreset(name: n, prompt: text)) } }.disabled(text.trimmed.isEmpty)
-            Menu("Remove") { ForEach(presets) { p in Button(p.name) { presets.removeAll { $0.id == p.id } } } }.fixedSize().disabled(presets.isEmpty)
+            Menu { ForEach(presets) { p in Button(p.name) { presets.removeAll { $0.id == p.id } } } } label: { RemoveIcon() }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().disabled(presets.isEmpty).help("Remove a preset").accessibilityLabel("Remove a preset")
         }
     }
 }
@@ -337,31 +360,31 @@ struct ActionResult: View {
     @ObservedObject var f: AIActionsFeature; let close: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            PanelHeader(title: f.title, symbol: "wand.and.stars", color: .purple) { if f.busy { ProgressView().controlSize(.small) }; CloseButton(action: close).keyboardShortcut(.cancelAction) }
+            PanelHeader(title: f.title, symbol: "wand.and.stars", color: .purple) { if f.busy { ProgressView().controlSize(.small).transition(.opacity) }; CloseButton(action: close).keyboardShortcut(.cancelAction) }
             ScrollView { MessageText(text: f.result).font(.system(size: f.fontSize)).frame(maxWidth: .infinity, alignment: .leading).padding(12) }.glassCard(radius: GlassStyle.card)
-            if let e = f.error { ErrorLine(e) }
+            if let e = f.error { ErrorLine(e).transition(.opacity) }
             HStack { Spacer(); Button("Copy", systemImage: "doc.on.doc") { LauncherSources.copy(f.result) }.glassButtonStyle(); Button("Replace Selection", systemImage: "text.insert") { f.replace() }.keyboardShortcut(.defaultAction).glassButtonStyle(prominent: true) }.glassGroup().disabled(f.busy || f.result.isEmpty)
-        }.padding(18)
+        }.padding(18).springAnimation(value: f.busy).springAnimation(value: f.error)
     }
 }
 struct AIActionsSettings: View {
     @ObservedObject var f: AIActionsFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-        SettingsGroup("Behaviour") {
-            SettingsRow("Replace the selection when done", detail: "Skips the result window; ⌘Z in the app undoes it.") { Toggle("", isOn: $f.autoReplace) }
-            SettingsRow("Extra instruction for every action", detail: "For example “Use British spelling” or “Keep a friendly tone”.") { TextField("None", text: $f.style).textFieldStyle(.roundedBorder).frame(width: 220) }
-        }
-        AIRequestSettings(temperature: $f.temperature, maxTokens: $f.maxTokens, provider: AISettings.shared.provider)
-        SettingsGroup("Result window") {
-            SliderRow("Width", value: $f.width, in: 360...1200) { "\(Int($0)) pt" }
-            SliderRow("Height", value: $f.height, in: 240...1000) { "\(Int($0)) pt" }
-            SliderRow("Text size", value: $f.fontSize, in: 10...22) { "\(Int($0)) pt" }
-        }
-        SettingsGroup("Actions", footer: "Each action can have its own keyboard shortcut.") {
-            ForEach($f.actions) { $a in VStack(alignment: .leading, spacing: 5) { HStack { TextField("Name", text: $a.title).textFieldStyle(.roundedBorder).frame(width: 200); Spacer(); if let d = AIActionsFeature.defaults.first(where: { $0.id == a.id }) { if d != a { Button("Reset") { a = d } } } else { Button("Remove") { let id = a.id; f.actions.removeAll { $0.id == id } } } }; TextEditor(text: $a.prompt).font(.callout).scrollContentBackground(.hidden).padding(4).frame(height: 52).glassWell() } }
-            Button("Add Action", systemImage: "plus") { f.actions.append(AIAction(id: "custom-\(UUID().uuidString.prefix(8).lowercased())", title: "New action", prompt: "")) }
-        }
+            SettingsGroup("Behaviour") {
+                SettingsRow("Replace the selection when done", detail: "Skips the result window; ⌘Z in the app undoes it.") { Toggle("", isOn: $f.autoReplace) }
+                SettingsRow("Extra instruction for every action", detail: "For example “Use British spelling” or “Keep a friendly tone”.") { TextField("None", text: $f.style).textFieldStyle(.roundedBorder).frame(width: 220) }
+            }
+            SettingsGroup("Actions", footer: "Each action can have its own keyboard shortcut.") {
+                ForEach($f.actions) { $a in VStack(alignment: .leading, spacing: 5) { HStack { TextField("Name", text: $a.title).textFieldStyle(.roundedBorder).frame(width: 200); Spacer(); if let d = AIActionsFeature.defaults.first(where: { $0.id == a.id }) { if d != a { Button("Reset") { a = d } } } else { Button { let id = a.id; f.actions.removeAll { $0.id == id } } label: { RemoveIcon() }.buttonStyle(.plain).help("Remove this action").accessibilityLabel("Remove \(a.title)") } }; TextEditor(text: $a.prompt).font(.callout).scrollContentBackground(.hidden).padding(4).frame(height: 52).glassWell() } }
+                Button("Add Action", systemImage: "plus") { f.actions.append(AIAction(id: "custom-\(UUID().uuidString.prefix(8).lowercased())", title: "New action", prompt: "")) }
+            }
+            SettingsGroup("Result window") {
+                SliderRow("Width", value: $f.width, in: 360...1200) { "\(Int($0)) pt" }
+                SliderRow("Height", value: $f.height, in: 240...1000) { "\(Int($0)) pt" }
+                SliderRow("Text size", value: $f.fontSize, in: 10...22) { "\(Int($0)) pt" }
+            }
+            AIRequestSettings(temperature: $f.temperature, maxTokens: $f.maxTokens, provider: AISettings.shared.provider)
         }
     }
 }

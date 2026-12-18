@@ -249,7 +249,7 @@ struct LauncherSettings: View {
         return id
     }
     private var order: [LauncherItem.Kind] { f.kindOrder.isEmpty ? LauncherModel.rankable : f.kindOrder }
-    private func move(_ i: Int, _ d: Int) { var o = order; o.swapAt(i, i + d); f.kindOrder = o }
+    private func move(_ i: Int, _ d: Int) { var o = order; o.swapAt(i, i + d); Motion.animate { f.kindOrder = o } }
     private func kindOn(_ k: LauncherItem.Kind) -> Binding<Bool> {
         Binding(get: { !f.hiddenKinds.contains(k) }, set: { on in f.hiddenKinds.removeAll { $0 == k }; if !on { f.hiddenKinds.append(k) } })
     }
@@ -259,49 +259,37 @@ struct LauncherSettings: View {
                 SettingsRow("Open launcher") { HotkeyRecorder(Binding(get: { HotkeyCenter.shared.binding(for: toggleCommand) }, set: { HotkeyCenter.shared.bind(toggleCommand, to: $0); f.objectWillChange.send() })) }
                 SettingsRow("Replace Spotlight", detail: spotlight ? "Spotlight is using ⌘Space." : "⌘Space is free.") {
                     if spotlight {
-                        HStack { Button("Open Keyboard Settings") { LauncherSources.open(URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension?Shortcuts")!) }; Button("Check Again") { spotlight = LauncherFeature.spotlightUsesCommandSpace } }
-                    } else { Button("Use ⌘Space") { HotkeyCenter.shared.bind(toggleCommand, to: Hotkey(kVK_Space, .command)); f.objectWillChange.send() } }
+                        HStack { Button("Open Keyboard Settings") { LauncherSources.open(URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension?Shortcuts")!) }.glassButtonStyle(); Button("Check Again", systemImage: "arrow.clockwise") { spotlight = LauncherFeature.spotlightUsesCommandSpace }.glassButtonStyle() }.glassGroup()
+                    } else { Button("Use ⌘Space") { HotkeyCenter.shared.bind(toggleCommand, to: Hotkey(kVK_Space, .command)); f.objectWillChange.send() }.glassButtonStyle(prominent: true) }
                 }
             }
-            SettingsGroup("Window", footer: "Size and place take effect the next time the launcher opens.") {
-                SliderRow("Width", value: $f.width, in: 480...1400) { "\(Int($0)) pt" }
-                SliderRow("Height", value: $f.height, in: 300...1000) { "\(Int($0)) pt" }
-                SettingsRow("Position on screen") { Picker("", selection: $f.position) { ForEach(LauncherPosition.allCases, id: \.self) { Text($0.rawValue) } }.frame(width: 160) }
-                SliderRow("Search text size", value: $f.searchFontSize, in: 14...32) { "\(Int($0)) pt" }
-                SettingsRow("Appearance") { Picker("", selection: $f.theme) { ForEach(LauncherTheme.allCases, id: \.self) { Text($0.rawValue) } }.frame(width: 160) }
-                SettingsRow("Highlight") { Picker("", selection: $f.accent) { ForEach(LauncherAccent.allCases, id: \.self) { Text($0.rawValue) } }.frame(width: 160) }
-                Toggle("Compact rows", isOn: $f.compact)
-                SettingsRow("Close when another window is clicked", detail: "When off, the launcher stays until you press ⎋ or the shortcut again.") { Toggle("", isOn: $f.hideOnBlur) }
-                SettingsRow("Keep the last search", detail: "Reopening shows what you typed last time.") { Toggle("", isOn: $f.restoreQuery) }
-            }
             SettingsGroup("Results") {
-                SettingsRow("Results shown", detail: "Most rows listed for one search.") { Stepper("\(f.maxResults)", value: $f.maxResults, in: 5...100, step: 5) }
-                SettingsRow("Suggestions before typing", detail: "Your most used items; 0 shows an empty window.") { Stepper("\(f.suggestionCount)", value: $f.suggestionCount, in: 0...20) }
+                SettingsRow("Results shown", detail: "Most rows listed for one search.") { CountStepper("\(f.maxResults)", value: $f.maxResults, in: 5...100, step: 5) }
+                SettingsRow("Suggestions before typing", detail: "Your most used items; 0 shows an empty window.") { CountStepper("\(f.suggestionCount)", value: $f.suggestionCount, in: 0...20) }
                 Toggle("Show detail line under each result", isOn: $f.showSubtitles)
                 Toggle("Show ⌘1–⌘9 shortcuts", isOn: $f.showShortcuts)
                 Toggle("Show the kind of each result", isOn: $f.showKinds)
                 Toggle("Show the key hints at the bottom", isOn: $f.showFooter)
-                SettingsRow("Remember searches and rank by use", detail: "↑ in an empty field recalls earlier searches.") { HStack { Toggle("", isOn: $f.keepHistory); Button("Clear") { f.clearMemory() } } }
-                if f.keepHistory { SettingsRow("Searches remembered") { Stepper("\(f.historyLimit)", value: $f.historyLimit, in: 5...200, step: 5) } }
+                SettingsRow("Remember searches and rank by use", detail: "↑ in an empty field recalls earlier searches.") { HStack { Toggle("", isOn: $f.keepHistory); Button("Clear") { f.clearMemory() }.glassButtonStyle() } }
+                if f.keepHistory { SettingsRow("Searches remembered") { CountStepper("\(f.historyLimit)", value: $f.historyLimit, in: 5...200, step: 5) } }
+            }
+            SettingsGroup("Answers", footer: "Answers appear above everything else while you type.") {
+                Toggle("Calculator (“18% of 240”, “sqrt(2)”)", isOn: $f.calculator)
+                Toggle("Unit conversion (“5 km in mi”)", isOn: $f.units)
+                Toggle("Date maths (“today + 3 weeks”, “time in tokyo”)", isOn: $f.dateMath)
+                Toggle("Definitions (“define harbour”)", isOn: $f.define)
+                Toggle("Currency conversion (frankfurter.dev)", isOn: $f.currency)
+                SettingsRow("Decimal places", detail: "At most this many digits after the point.") { CountStepper("\(f.decimals)", value: $f.decimals, in: 0...10) }
+                Toggle("Thousands separators", isOn: $f.grouping)
+                SettingsRow("Copy answers as shown", detail: "Off copies plain digits for code and spreadsheets.") { Toggle("", isOn: $f.copyFormatted) }
             }
             SettingsGroup("Sources", footer: "Turned-off kinds never appear. Files, menu commands, bookmarks and web search have their own switches below.") {
                 ForEach(Self.sourceKinds, id: \.self) { k in Toggle(Self.label(k), isOn: kindOn(k)) }
             }
-            SettingsGroup("Ranking", footer: "Kinds higher in the list win when names match equally well. Exact aliases and answers always come first.") {
-                ForEach(Array(order.enumerated()), id: \.element) { i, k in
-                    HStack {
-                        Text("\(i + 1). \(Self.label(k))")
-                        Spacer()
-                        Button { move(i, -1) } label: { Image(systemName: "chevron.up") }.buttonStyle(.borderless).disabled(i == 0).accessibilityLabel("Move \(Self.label(k)) up")
-                        Button { move(i, 1) } label: { Image(systemName: "chevron.down") }.buttonStyle(.borderless).disabled(i == order.count - 1).accessibilityLabel("Move \(Self.label(k)) down")
-                    }
-                }
-                if !f.kindOrder.isEmpty { Button("Use Built-in Order") { f.kindOrder = [] } }
-            }
             SettingsGroup("Files", footer: "Try “pdf budget”, “kind:image in:Downloads”, “ext:swift content:parser” or “modified:week”. ⌘Y shows a preview.") {
                 Toggle("Search files", isOn: $f.searchFiles)
                 Toggle("Search inside files", isOn: $f.searchContents).disabled(!f.searchFiles)
-                SettingsRow("Most files listed") { Stepper("\(f.maxFileResults)", value: $f.maxFileResults, in: 5...100, step: 5) }.disabled(!f.searchFiles)
+                SettingsRow("Most files listed") { CountStepper("\(f.maxFileResults)", value: $f.maxFileResults, in: 5...100, step: 5) }.disabled(!f.searchFiles)
                 ForEach(f.fileScopes, id: \.self) { s in
                     SettingsRow(s.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { Button { f.fileScopes.removeAll { $0 == s } } label: { RemoveIcon() }.buttonStyle(.plain).accessibilityLabel("Remove \(s)").disabled(f.fileScopes.count == 1) }
                 }
@@ -310,15 +298,27 @@ struct LauncherSettings: View {
                     TextField("Exclusions", text: Binding(get: { f.exclusions.joined(separator: ", ") }, set: { f.exclusions = $0.split(separator: ",").map { String($0).trimmed }.filter { !$0.isEmpty } })).textFieldStyle(.roundedBorder).frame(width: 260)
                 }
             }
-            SettingsGroup("Answers", footer: "Answers appear above everything else while you type.") {
-                Toggle("Calculator (“18% of 240”, “sqrt(2)”)", isOn: $f.calculator)
-                Toggle("Unit conversion (“5 km in mi”)", isOn: $f.units)
-                Toggle("Date maths (“today + 3 weeks”, “time in tokyo”)", isOn: $f.dateMath)
-                Toggle("Definitions (“define harbour”)", isOn: $f.define)
-                Toggle("Currency conversion (frankfurter.dev)", isOn: $f.currency)
-                SettingsRow("Decimal places", detail: "At most this many digits after the point.") { Stepper("\(f.decimals)", value: $f.decimals, in: 0...10) }
-                Toggle("Thousands separators", isOn: $f.grouping)
-                SettingsRow("Copy answers as shown", detail: "Off copies plain digits for code and spreadsheets.") { Toggle("", isOn: $f.copyFormatted) }
+            SettingsGroup("Window", footer: "Size and place take effect the next time the launcher opens.") {
+                SliderRow("Width", value: $f.width, in: 480...1400) { "\(Int($0)) pt" }
+                SliderRow("Height", value: $f.height, in: 300...1000) { "\(Int($0)) pt" }
+                SettingsRow("Position on screen") { GlassTabs(items: LauncherPosition.allCases, selection: $f.position, title: { $0 == .top ? "Top" : $0 == .upper ? "Upper third" : "Centre" }).accessibilityLabel("Position on screen") }
+                SliderRow("Search text size", value: $f.searchFontSize, in: 14...32) { "\(Int($0)) pt" }
+                SettingsRow("Appearance") { GlassTabs(items: LauncherTheme.allCases, selection: $f.theme, title: \.rawValue, icon: { $0 == .system ? "circle.lefthalf.filled" : $0 == .light ? "sun.max" : "moon" }).accessibilityLabel("Appearance") }
+                SettingsRow("Highlight", detail: f.accent.rawValue) {
+                    HStack(spacing: 6) {
+                        ForEach(LauncherAccent.allCases, id: \.self) { c in
+                            Button { Motion.animate { f.accent = c } } label: {
+                                Circle().fill(c.color.gradient).frame(width: 18, height: 18)
+                                    .overlay { if c == .system { Image(systemName: "gearshape.fill").font(.system(size: 8, weight: .bold)).foregroundStyle(.white) } }
+                                    .padding(3).overlay(Circle().strokeBorder(c == f.accent ? c.color : .clear, lineWidth: 2))
+                            }
+                            .buttonStyle(.pressable).hoverLift(1.1).help(c.rawValue).accessibilityLabel(c.rawValue).accessibilityAddTraits(c == f.accent ? .isSelected : [])
+                        }
+                    }
+                }
+                Toggle("Compact rows", isOn: $f.compact)
+                SettingsRow("Close when another window is clicked", detail: "When off, the launcher stays until you press ⎋ or the shortcut again.") { Toggle("", isOn: $f.hideOnBlur) }
+                SettingsRow("Keep the last search", detail: "Reopening shows what you typed last time.") { Toggle("", isOn: $f.restoreQuery) }
             }
             SettingsGroup("More results") {
                 Toggle("Browser bookmarks", isOn: $f.browserBookmarks)
@@ -334,11 +334,22 @@ struct LauncherSettings: View {
                 Button("Add Link", systemImage: "plus") { f.quicklinks.append(Quicklink(name: "New link", url: "https://")) }
             }
             SettingsGroup("Aliases", footer: "Typing an alias exactly puts its item first. ⌘K → Set Alias… works on any result.") {
-                ForEach(f.aliases.keys.sorted(), id: \.self) { k in SettingsRow(k, detail: f.aliases[k].map(Self.target)) { Button("Remove") { f.aliases[k] = nil } } }
+                ForEach(f.aliases.keys.sorted(), id: \.self) { k in SettingsRow(k, detail: f.aliases[k].map(Self.target)) { Button { f.aliases[k] = nil } label: { RemoveIcon() }.buttonStyle(.plain).accessibilityLabel("Remove alias \(k)") } }
                 Button("Add Alias for an App…", systemImage: "plus") {
                     guard let app = pickApplication(), let s = askText("Alias for \(app.deletingPathExtension().lastPathComponent)", "Typing exactly this opens the app.") else { return }
                     f.setAlias(s, for: "app:\(app.path)")
                 }
+            }
+            SettingsGroup("Ranking (advanced)", footer: "Kinds higher in the list win when names match equally well. Exact aliases and answers always come first.") {
+                ForEach(Array(order.enumerated()), id: \.element) { i, k in
+                    HStack {
+                        Text("\(i + 1). \(Self.label(k))")
+                        Spacer()
+                        Button { move(i, -1) } label: { Image(systemName: "chevron.up") }.buttonStyle(.borderless).disabled(i == 0).accessibilityLabel("Move \(Self.label(k)) up")
+                        Button { move(i, 1) } label: { Image(systemName: "chevron.down") }.buttonStyle(.borderless).disabled(i == order.count - 1).accessibilityLabel("Move \(Self.label(k)) down")
+                    }
+                }
+                if !f.kindOrder.isEmpty { Button("Use Built-in Order", systemImage: "arrow.uturn.backward") { Motion.animate { f.kindOrder = [] } }.glassButtonStyle() }
             }
         }
     }

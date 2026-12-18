@@ -144,21 +144,29 @@ private struct MagnifierView: View {
     @ObservedObject var f: Magnifier
     var body: some View {
         SettingsGroup(footer: "Give “Show Magnifier”, “Magnifier Zoom In” and “Magnifier Zoom Out” shortcuts to control the lens from anywhere.") {
-            SettingsRow("Lens") { Button(f.isVisible ? "Hide" : "Show") { f.toggle() }.disabled(!f.isRunning) }
+            SettingsRow("Lens") {
+                Button { f.toggle() } label: {
+                    Label(f.isVisible ? "Hide" : "Show", systemImage: f.isVisible ? "eye.slash" : "plus.magnifyingglass").contentTransition(.symbolEffect(.replace))
+                }
+                .glassButtonStyle(prominent: !f.isVisible).disabled(!f.isRunning)
+            }
             SliderRow("Zoom", value: $f.zoom, in: 1.5...10) { String(format: "%.1f×", $0) }
             SliderRow("Zoom step", value: $f.zoomStep, in: 0.1...2) { String(format: "%.1f×", $0) }
         }
-        SettingsGroup("Appearance") {
+        SettingsGroup("Lens") {
             SliderRow("Size", value: $f.size, in: 140...600) { "\(Int($0)) pt" }
-            SettingsRow("Round") { Toggle("Round", isOn: $f.round).toggleStyle(.switch) }
-            SettingsRow("Position") { Picker("Position", selection: $f.beside) { Text("On the pointer").tag(false); Text("Beside the pointer").tag(true) }.pickerStyle(.segmented).frame(width: 240) }
+            TabsRow(title: "Shape", selection: $f.round, items: [(true, "Round", "circle"), (false, "Square", "square")])
+            TabsRow(title: "Position", selection: $f.beside, items: [(false, "On the pointer", nil), (true, "Beside it", nil)])
             ToggleRow(title: "Crosshair", isOn: $f.crosshair)
+        }
+        SettingsGroup("Edge and pixels") {
             SliderRow("Border", value: $f.borderWidth, in: 0...8) { $0 < 0.5 ? "None" : "\(Int($0)) pt" }
-            if f.borderWidth >= 0.5 { OptionalColorRow(title: "Border colour", color: $f.borderColor, fallback: .white) }
+            if f.borderWidth >= 0.5 { OptionalColorRow(title: "Border colour", color: $f.borderColor, fallback: .white).listRowTransition() }
             ToggleRow(title: "Smooth pixels", detail: "Off shows every pixel as a sharp square.", isOn: $f.smooth)
         }
-        SettingsGroup("Performance") {
-            SettingsRow("Frames per second", detail: "Fewer use less power.") { Picker("Frames per second", selection: $f.fps) { Text("30").tag(30); Text("60").tag(60); Text("120").tag(120) }.pickerStyle(.segmented).frame(width: 150) }
+        .springAnimation(value: f.borderWidth >= 0.5)
+        SettingsGroup("Advanced") {
+            TabsRow(title: "Frames per second", detail: "Fewer use less power.", selection: $f.fps, items: [30, 60, 120].map { ($0, "\($0)", nil) })
         }
     }
 }

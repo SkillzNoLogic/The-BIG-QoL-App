@@ -54,11 +54,15 @@ final class Gestures: Feature {
 private struct GesturesView: View {
     @ObservedObject var f: Gestures
     var body: some View {
-        SettingsGroup("Gestures") {
-            if f.rules.isEmpty { Text("No gestures yet. Add one and choose what it does.").foregroundStyle(.secondary) }
+        SettingsGroup("Gestures", footer: f.rules.isEmpty ? nil : "Each gesture runs its action in the apps allowed below.") {
+            if f.rules.isEmpty {
+                EmptyStateView("No gestures yet", message: "Add a tap, swipe or pinch and choose what it does.", symbol: "hand.draw", action: ("Add Gesture", { Motion.animate { f.addRule() } }))
+                    .listRowTransition()
+            }
             ForEach($f.rules) { $r in
                 HStack(spacing: 6) {
-                    Image(systemName: r.gesture.kind.icon).symbolRenderingMode(.hierarchical).frame(width: 20).foregroundStyle(.tint).accessibilityHidden(true)
+                    Image(systemName: r.gesture.kind.icon).symbolRenderingMode(.hierarchical).frame(width: 20).foregroundStyle(.tint)
+                        .contentTransition(.symbolEffect(.replace)).accessibilityHidden(true)
                     Picker("Fingers", selection: $r.gesture.fingers) { ForEach(GestureRecognizer.range, id: \.self) { Text("\($0) fingers").tag($0) } }
                         .labelsHidden().frame(width: 92)
                     Picker("Gesture", selection: $r.gesture.kind) { ForEach(TouchGesture.Kind.allCases, id: \.self) { Text($0.title).tag($0) } }
@@ -67,29 +71,25 @@ private struct GesturesView: View {
                     ActionPicker(action: $r.action)
                     RemoveButton("Remove gesture") { f.rules.removeAll { $0.id == r.id } }
                 }
+                .insetRow().listRowTransition()
             }
-            Button { f.addRule() } label: { Label("Add Gesture", systemImage: "plus") }.glassButtonStyle()
+            if !f.rules.isEmpty {
+                Button { Motion.animate { f.addRule() } } label: { Label("Add Gesture", systemImage: "plus") }.glassButtonStyle()
+            }
         }
-        SettingsGroup("Sensitivity", footer: "Distances are a share of the trackpad's width. Lower values react sooner but are easier to set off by accident.") {
+        .springAnimation(value: f.rules.map(\.id))
+        SettingsGroup("Feedback") {
+            ToggleRow(title: "Show what ran", isOn: $f.toast)
+            ToggleRow(title: "Haptic tap", detail: "Force Touch trackpads only.", isOn: $f.haptic)
+            SoundRow(title: "Sound", sound: $f.sound)
+        }
+        AppFilterSection(footer: "The frontmost app counts.", filter: $f.apps)
+        SettingsGroup("Advanced", footer: "Distances are a share of the trackpad's width. Lower values react sooner but are easier to set off by accident.") {
             SliderRow("Swipe distance", value: $f.distance, in: 0.05...0.3) { "\(Int($0 * 100))%" }
             SliderRow("Pinch amount", value: $f.pinch, in: 0.15...0.6) { "\(Int(($0 * 100).rounded()))%" }
             SliderRow("Longest tap", value: $f.tapTime, in: 0.15...0.6) { String(format: "%.2f s", $0) }
             SliderRow("Tap wobble allowed", value: $f.tapMovement, in: 0.01...0.08) { String(format: "%.1f%%", $0 * 100) }
         }
-        SettingsGroup("Feedback") {
-            ToggleRow(title: "Haptic tap", detail: "Force Touch trackpads only.", isOn: $f.haptic)
-            SoundRow(title: "Sound", sound: $f.sound)
-            ToggleRow(title: "Show what ran", isOn: $f.toast)
-        }
-        AppFilterSection(footer: "The frontmost app counts.", filter: $f.apps)
-    }
-}
-
-struct RemoveButton: View {
-    let label: String, action: () -> Void
-    init(_ label: String, _ action: @escaping () -> Void) { self.label = label; self.action = action }
-    var body: some View {
-        Button(action: action) { Image(systemName: "minus.circle.fill").symbolRenderingMode(.hierarchical) }.buttonStyle(.plain).foregroundStyle(.red).help(label).accessibilityLabel(label)
     }
 }
 
@@ -168,13 +168,17 @@ final class MiddleClick: Feature {
 private struct MiddleClickView: View {
     @ObservedObject var f: MiddleClick
     var body: some View {
-        SettingsGroup("Trigger") {
-            SettingsRow("Fingers") { Picker("Fingers", selection: $f.fingers) { ForEach(3...5, id: \.self) { Text("\($0)").tag($0) } }.pickerStyle(.segmented).frame(width: 140) }
-            SettingsRow("Tap") { Toggle("Tap", isOn: $f.onTap).toggleStyle(.switch) }
-            SettingsRow("Press") { Toggle("Press", isOn: $f.onClick).toggleStyle(.switch) }
+        SettingsGroup(footer: "⌘-click opens links in a new background tab in most browsers.") {
+            TabsRow(title: "Becomes", selection: $f.output, items: MiddleClick.Output.allCases.map { ($0, $0.title, nil) })
+            TabsRow(title: "Fingers", selection: $f.fingers, items: (3...5).map { ($0, "\($0)", nil) })
         }
-        SettingsGroup("Result", footer: "⌘-click opens links in a new background tab in most browsers.") {
-            SettingsRow("Becomes") { Picker("Becomes", selection: $f.output) { ForEach(MiddleClick.Output.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 150) }
+        SettingsGroup("Works with") {
+            ToggleRow(title: "Tap", detail: "A light tap with the fingers.", isOn: $f.onTap)
+            ToggleRow(title: "Press", detail: "A full click with the fingers on the trackpad.", isOn: $f.onClick)
+            if !f.onTap, !f.onClick { StatusStrip("With both off, nothing happens.", symbol: "exclamationmark.triangle.fill", color: .orange) }
+        }
+        .springAnimation(value: f.onTap || f.onClick)
+        SettingsGroup("Feedback") {
             ToggleRow(title: "Haptic tap", detail: "Force Touch trackpads only.", isOn: $f.haptic)
             SoundRow(title: "Sound", sound: $f.sound)
         }

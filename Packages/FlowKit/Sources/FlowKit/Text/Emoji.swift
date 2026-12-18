@@ -151,7 +151,7 @@ struct EmojiSettings: View {
             SettingsGroup("Appearance") {
                 SettingsRow("Skin tone") { TonePicker(f: f).frame(width: 80) }
                 SliderRow("Emoji size", value: $f.size, in: 16...40) { "\(Int($0)) pt" }
-                SettingsRow("Columns") { Stepper("\(f.columns)", value: $f.columns, in: 5...16) }
+                SettingsRow("Columns") { CountStepper("\(f.columns)", value: $f.columns, in: 5...16) }
             }
             SettingsGroup("Choosing", footer: "Without Accessibility access emoji are always copied.") {
                 SettingsRow("Copy instead of typing", detail: "Puts the emoji on the clipboard for you to paste.") { Toggle("", isOn: $f.alwaysCopy) }
@@ -159,7 +159,7 @@ struct EmojiSettings: View {
             }
             SettingsGroup("Recently used") {
                 Toggle("Show recently used at the top", isOn: $f.showRecent)
-                SettingsRow("Remember", detail: f.recent.isEmpty ? "None yet" : f.recent.prefix(12).joined(separator: " ")) { HStack { Stepper("\(f.recentLimit)", value: $f.recentLimit, in: 0...64, step: 4); Button("Clear") { f.recent = [] }.disabled(f.recent.isEmpty) } }
+                SettingsRow("Remember", detail: f.recent.isEmpty ? "None yet" : f.recent.prefix(12).joined(separator: " ")) { HStack { CountStepper("\(f.recentLimit)", value: $f.recentLimit, in: 0...64, step: 4); Button("Clear") { f.recent = [] }.glassButtonStyle().disabled(f.recent.isEmpty) } }
             }
         }
     }
@@ -173,7 +173,10 @@ struct EmojiPanel: View {
         let found = q.isEmpty ? [] : EmojiData.shared.search(q)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                HStack { Image(systemName: "magnifyingglass").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary); TextField("Search emoji", text: $q).textFieldStyle(.plain).font(.title3).focused($focused).onSubmit { if let e = found.first { f.use(e) } } }.glassField(height: 36)
+                // Like GlassSearchField, but focused when the window opens.
+                HStack { Image(systemName: "magnifyingglass").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary); TextField("Search emoji", text: $q).textFieldStyle(.plain).font(.title3).focused($focused).onSubmit { if let e = found.first { f.use(e) } }
+                    if !q.isEmpty { Button { q = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }.buttonStyle(.plain).transition(.scale.combined(with: .opacity)).accessibilityLabel("Clear search") } }
+                    .padding(.horizontal, 12).frame(height: 36).glassSurface(Capsule()).springAnimation(value: q.isEmpty)
                 TonePicker(f: f).labelsHidden().frame(width: 60)
             }.padding(12)
             ScrollView {
@@ -182,9 +185,9 @@ struct EmojiPanel: View {
                     let r = f.recent.compactMap { byID[$0] }
                     if f.showRecent, !r.isEmpty { section("Recent", r) }
                     ForEach(EmojiData.groups, id: \.self) { g in section(g, EmojiData.shared.all.filter { $0.group == g }) }
-                } else if found.isEmpty { EmptyState("No emoji named “\(q)”", "face.dashed") } else { grid(found).padding(10) }
+                } else if found.isEmpty { EmptyStateView("No emoji named “\(q)”", message: "Try another word, like “heart” or “party”.", symbol: "face.dashed").padding(.top, 40) } else { grid(found).padding(10) }
             }
-            Text(hover?.name.capitalized ?? "Press ↩ to insert the first result").font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: .infinity).frame(height: 30)
+            Text(hover?.name.capitalized ?? "Press ↩ to insert the first result").font(.caption).foregroundStyle(.secondary).lineLimit(1).contentTransition(.opacity).frame(maxWidth: .infinity).frame(height: 30)
                 .background(alignment: .top) { Divider().opacity(0.6).padding(.horizontal, 14) }
         }.onAppear { focused = true }
     }
@@ -193,9 +196,10 @@ struct EmojiPanel: View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: f.columns.clamped(to: 5...16)), spacing: 2) {
             ForEach(e) { x in
                 Button { f.use(x) } label: { Text(x.tones ? EmojiData.apply(tone: f.tone, to: x.symbol) : x.symbol).font(.system(size: f.size)).frame(width: f.size + 12, height: f.size + 10)
-                    .background { if hover == x { RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor.opacity(0.22)) } }
-                    .scaleEffect(hover == x && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1.12 : 1) }
-                    .buttonStyle(.plain).onHover { if $0 { Motion.animate { hover = x } } }.accessibilityLabel(x.name)
+                    .background { if hover == x { RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor.opacity(0.22)).transition(.opacity) } }
+                    .springAnimation(value: hover == x, Motion.snappy) }
+                    // Each emoji lifts under the pointer and dips when clicked.
+                    .buttonStyle(.pressable).hoverLift(1.18).onHover { if $0 { hover = x } }.accessibilityLabel(x.name)
             }
         }
     }

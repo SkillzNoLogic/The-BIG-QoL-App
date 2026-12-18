@@ -89,7 +89,7 @@ struct TweakOptionsGroup<Extra: View>: View {
     var body: some View {
         SettingsGroup("Options", footer: "Your old values are recorded before the first change, so restoring is exact.") {
             SettingsRow("Restore my old values when this is turned off", detail: "Also when the app quits. Off: changes stay until you restore them.") { Toggle("Restore my old values when this is turned off", isOn: $restoreOnStop).toggleStyle(.switch) }
-            SettingsRow("Show") { Picker("Show", selection: $filter) { ForEach(TweakFilter.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }
+            SettingsRow("Show") { GlassTabs(selection: $filter, items: TweakFilter.allCases.map { ($0, $0.rawValue, nil) }) }
             SettingsRow("Compact list", detail: "Hides the descriptions; hover a switch to read it.") { Toggle("Compact list", isOn: $compact).toggleStyle(.switch) }
             extra()
         }
@@ -186,15 +186,31 @@ struct Diagnosis: Identifiable, Equatable, Sendable { enum Level: Int, Sendable 
 }
 struct SmoothView: View {
     @ObservedObject var f: SmoothMacOS
+    private static let symbols = ["checkmark.circle.fill", "exclamationmark.circle.fill", "exclamationmark.triangle.fill"]
+    private static let colors: [Color] = [.green, .orange, .red]
     var body: some View {
-        SettingsGroup("What slows this Mac down") {
-            let shown = Diagnosis.shown(f.diagnosis, problemsOnly: f.problemsOnly)
-            if f.diagnosis.isEmpty { Text("Checks processor, memory, heat, Spotlight and disk space.").foregroundStyle(.secondary) }
-            else if shown.isEmpty { Label("Nothing slows this Mac down right now.", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
-            ForEach(shown) { d in HStack(alignment: .top) { Image(systemName: ["checkmark.circle.fill", "exclamationmark.circle.fill", "exclamationmark.triangle.fill"][d.level.rawValue]).foregroundStyle([Color.green, .orange, .red][d.level.rawValue]).accessibilityLabel(["Good", "Notice", "Problem"][d.level.rawValue]); Text(d.title).bold().frame(width: 100, alignment: .leading); Text(d.detail).fixedSize(horizontal: false, vertical: true) } }
-            HStack { Spacer(); if f.busy { ProgressView().controlSize(.small) }; Button("Check Now") { f.diagnose() }.disabled(f.busy || !f.isRunning) }
-        }.onAppear { if f.checkOnOpen, f.isRunning, f.diagnosis.isEmpty { f.diagnose() } }
-        SettingsGroup("Presets") { HStack { ForEach(TweakCatalog.presets, id: \.name) { p in Button(p.name) { f.apply(p.ids) } }; Spacer(); Button("Reduce Motion Settings") { openSettings(Pane.motion) } } }.disabled(!f.isRunning)
+        let shown = Diagnosis.shown(f.diagnosis, problemsOnly: f.problemsOnly)
+        let worst = f.diagnosis.map(\.level.rawValue).max() ?? 0
+        MainActionCard("Why is my Mac slow?", detail: "Checks processor, memory, heat, Spotlight and disk space. Checking changes nothing.",
+                       symbol: "hare.fill", color: f.diagnosis.isEmpty ? .accentColor : Self.colors[worst], busy: f.busy) {
+            if f.busy { ProgressView().controlSize(.small) }
+            Button(f.diagnosis.isEmpty ? "Check Now" : "Check Again", systemImage: "stethoscope") { f.diagnose() }.primaryAction().disabled(f.busy || !f.isRunning)
+        }
+        .onAppear { if f.checkOnOpen, f.isRunning, f.diagnosis.isEmpty { f.diagnose() } }
+        if !f.diagnosis.isEmpty {
+            SettingsGroup("What slows this Mac down") {
+                if shown.isEmpty { EmptyStateView("All clear", message: "Nothing slows this Mac down right now.", symbol: "checkmark.seal.fill").bounceOnAppear() }
+                ForEach(shown) { d in
+                    HStack(alignment: .top) {
+                        Image(systemName: Self.symbols[d.level.rawValue]).foregroundStyle(Self.colors[d.level.rawValue]).accessibilityLabel(["Good", "Notice", "Problem"][d.level.rawValue]).bounceOnAppear()
+                        Text(d.title).bold().frame(width: 100, alignment: .leading); Text(d.detail).fixedSize(horizontal: false, vertical: true)
+                    }.streamIn()
+                }
+            }.streamIn()
+        }
+        SettingsGroup("Presets", footer: "Shorter animations make the Mac feel faster. Each preset turns on a few of the switches below.") {
+            HStack { ForEach(TweakCatalog.presets, id: \.name) { p in Button(p.name, systemImage: "wand.and.stars") { f.apply(p.ids) } }; Spacer(); Button("Reduce Motion Settings") { openSettings(Pane.motion) } }
+        }.disabled(!f.isRunning)
         TweakList(engine: f.engine, compact: f.compact, filter: f.filter).disabled(!f.isRunning)
         SettingsGroup("Check", footer: "Thresholds decide when a reading counts as a notice; a problem is the more severe end. Checks change nothing.") {
             SettingsRow("Check when this page opens") { Toggle("Check when this page opens", isOn: $f.checkOnOpen).toggleStyle(.switch) }

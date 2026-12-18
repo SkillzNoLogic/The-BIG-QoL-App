@@ -72,10 +72,12 @@ struct TranslatePanel: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) { IconTile("translate", color: .blue, size: 26); LanguagePicker(title: "To", languages: f.languages, id: $f.target).frame(width: 220); Spacer(); CloseButton(action: close).keyboardShortcut(.cancelAction) }
             TextEditor(text: $f.source).font(.system(size: f.fontSize)).scrollContentBackground(.hidden).padding(8).glassWell()
-            if let problem { ErrorLine(problem) }
+            if let problem { ErrorLine(problem).transition(.opacity) }
             ScrollView { Text(result.isEmpty ? "The translation appears here." : result).font(.system(size: f.fontSize)).foregroundStyle(result.isEmpty ? .secondary : .primary).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10) }.glassCard(radius: GlassStyle.control, tint: result.isEmpty ? nil : .blue)
             HStack { Spacer(); Button("Copy", systemImage: "doc.on.doc") { LauncherSources.copy(result) }.glassButtonStyle(); Button("Insert", systemImage: "text.insert") { close(); Task { await TextBridge.insert(result) } }.glassButtonStyle(prominent: true) }.glassGroup().disabled(result.isEmpty)
         }.padding(16)
+        .springAnimation(value: result)
+        .springAnimation(value: problem)
         .task(id: f.source + "\u{0}" + f.target) {
             try? await Task.sleep(for: .milliseconds(Int(f.delay.clamped(to: 0...3000))))
             guard !Task.isCancelled, !f.source.trimmed.isEmpty else { return }
@@ -134,9 +136,8 @@ struct DefinitionPanel: View {
         let d = DictionaryLookup.define(word)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) { IconTile("character.book.closed.fill", color: .brown, size: 28); TextField("Word", text: $word).textFieldStyle(.plain).font(.title2.weight(.semibold)) }
-            Divider().opacity(0.6)
             if let d { ScrollView { Text(d).font(.system(size: fontSize)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }; HStack { Spacer(); Button("Open in Dictionary", systemImage: "book") { DictionaryLookup.openApp(word) }.glassButtonStyle() } }
-            else { EmptyState(word.isEmpty ? "Type a word" : "No definition for “\(word)”", "character.book.closed") }
-        }.padding(18)
+            else { EmptyStateView(word.isEmpty ? "Type a word" : "No definition for “\(word)”", message: word.isEmpty ? nil : "Check the spelling, or turn on more dictionaries in the Dictionary app.", symbol: "character.book.closed").frame(maxHeight: .infinity).transition(.opacity) }
+        }.padding(18).springAnimation(value: d == nil)
     }
 }

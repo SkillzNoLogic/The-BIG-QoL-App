@@ -193,7 +193,7 @@ struct SnapPreview: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         shape.fill(color.with(alpha: fill).color)
-            .deskSurface(shape, tint: color.with(alpha: 1).color)
+            .glassSurface(shape, tint: color.with(alpha: 1).color)
             .overlay(shape.strokeBorder(color.with(alpha: 0.8).color, lineWidth: 1.5))
             .padding(4)
     }
@@ -203,41 +203,36 @@ struct WindowSnapSettings: View {
     @ObservedObject var f: WindowSnapFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SettingsGroup("Layout", footer: "Gaps apply to every snapped half, third and quarter.") {
-                SliderRow("Gap between windows", value: $f.gap, in: 0...40) { "\(Int($0)) pt" }
-                ToggleRow("Different gap at screen edges", detail: "Use its own margin between windows and the display edge.", isOn: $f.separateOuterGap)
-                if f.separateOuterGap { SliderRow("Screen edge margin", value: $f.outerGap, in: 0...60) { "\(Int($0)) pt" } }
-                SliderRow("Almost maximize", value: $f.almost, in: 0.6...0.98) { "\(Int($0 * 100))%" }
-            }
-            SettingsGroup("Shortcuts behaviour") {
-                ToggleRow("Repeat to change size", detail: "Pressing the same shortcut again steps through sizes.", isOn: $f.cycling)
-                if f.cycling { ChoiceRow("Size order", value: $f.cycleOrder, options: SnapCycle.allCases, label: \.title) }
-            }
-            SettingsGroup("Dragging", footer: "Edges give halves, corners quarters. Choose what the top and bottom edges do.") {
+            SettingsGroup("Dragging", footer: "Edges give halves, corners quarters.") {
                 ToggleRow("Drag to screen edges", isOn: $f.dragToEdge)
                 if f.dragToEdge {
-                    ChoiceRow("Only while holding", detail: "Require a key while dragging, so ordinary drags never snap.", value: $f.dragModifier, options: HoldKey.allCases, label: \.title)
-                    ChoiceRow("Top edge", value: $f.topEdge, options: SnapTopEdge.allCases, label: \.title)
-                    ChoiceRow("Bottom edge", value: $f.bottomEdge, options: SnapBottomEdge.allCases, label: \.title)
-                    ToggleRow("Corners give quarters", isOn: $f.cornerZones)
-                    if f.cornerZones { SliderRow("Corner size", value: $f.cornerSize, in: 40...400) { "\(Int($0)) pt" } }
-                    SliderRow("Edge sensitivity", value: $f.edgeSize, in: 1...40) { "\(Int($0)) pt" }
-                    ToggleRow("Turn off macOS edge tiling", detail: "Avoids two previews when you drag. Put back when you turn this off.", isOn: $f.disableSystemTiling)
-                        .onChange(of: f.disableSystemTiling) { if f.isRunning { f.applySystemTiling() } }
+                    Group {
+                        ChoiceRow("Only while holding", detail: "Require a key while dragging, so ordinary drags never snap.", value: $f.dragModifier, options: HoldKey.allCases, label: \.title)
+                        ChoiceRow("Top edge", value: $f.topEdge, options: SnapTopEdge.allCases, label: \.title)
+                        TabsRow("Bottom edge", value: $f.bottomEdge, options: SnapBottomEdge.allCases, label: \.title)
+                        ToggleRow("Corners give quarters", isOn: $f.cornerZones)
+                        if f.cornerZones { DetailSlider("Corner size", value: $f.cornerSize, in: 40...400) { "\(Int($0)) pt" }.rowTransition() }
+                        DetailSlider("Edge sensitivity", value: $f.edgeSize, in: 1...40) { "\(Int($0)) pt" }
+                        ToggleRow("Turn off macOS edge tiling", detail: "Avoids two previews when you drag. Put back when you turn this off.", isOn: $f.disableSystemTiling)
+                            .onChange(of: f.disableSystemTiling) { if f.isRunning { f.applySystemTiling() } }
+                    }
+                    .rowTransition()
                 }
             }
-            SettingsGroup("Appearance", footer: "The preview shows where a dragged window will land.") {
-                ToggleRow("Show drop preview", isOn: $f.showPreview)
-                if f.showPreview {
-                    ColorRow("Preview colour", value: $f.previewColor, supportsOpacity: false)
-                    SliderRow("Preview fill", value: $f.previewFill, in: 0...0.8) { "\(Int($0 * 100))%" }
-                    SliderRow("Corner radius", value: $f.previewRadius, in: 0...30) { "\(Int($0)) pt" }
-                }
+            .springAnimation(value: f.dragToEdge)
+            .springAnimation(value: f.cornerZones)
+            SettingsGroup("Layout", footer: "Gaps apply to every snapped half, third and quarter.") {
+                DetailSlider("Gap between windows", value: $f.gap, in: 0...40) { "\(Int($0)) pt" }
+                ToggleRow("Different gap at screen edges", detail: "Use its own margin between windows and the display edge.", isOn: $f.separateOuterGap)
+                if f.separateOuterGap { DetailSlider("Screen edge margin", value: $f.outerGap, in: 0...60) { "\(Int($0)) pt" }.rowTransition() }
+                DetailSlider("Almost maximize", value: $f.almost, in: 0.6...0.98) { "\(Int($0 * 100))%" }
             }
-            SettingsGroup("Feedback") {
-                ToggleRow("Show messages", detail: "For example \u{201C}Nothing to restore\u{201D} or \u{201C}Only one display\u{201D}.", isOn: $f.toasts)
-                SoundRow("Sound when snapping", value: $f.sound)
+            .springAnimation(value: f.separateOuterGap)
+            SettingsGroup("Repeating a shortcut") {
+                ToggleRow("Repeat to change size", detail: "Pressing the same shortcut again steps through sizes.", isOn: $f.cycling)
+                if f.cycling { TabsRow("Size order", value: $f.cycleOrder, options: SnapCycle.allCases, label: \.title).rowTransition() }
             }
+            .springAnimation(value: f.cycling)
             SettingsGroup("Shortcuts", footer: "Change any of these on the Shortcuts page.") {
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
                     ForEach(f.commands) { c in
@@ -250,7 +245,25 @@ struct WindowSnapSettings: View {
                     }
                 }
             }
+            SettingsGroup("Drop preview", footer: "Shows where a dragged window will land.") {
+                ToggleRow("Show drop preview", isOn: $f.showPreview)
+                if f.showPreview {
+                    Group {
+                        ColorRow("Preview colour", value: $f.previewColor, supportsOpacity: false)
+                        DetailSlider("Preview fill", value: $f.previewFill, in: 0...0.8) { "\(Int($0 * 100))%" }
+                        DetailSlider("Corner radius", value: $f.previewRadius, in: 0...30) { "\(Int($0)) pt" }
+                        SnapPreview(color: f.previewColor, fill: f.previewFill, radius: f.previewRadius).frame(height: 56)
+                            .accessibilityLabel("Preview")
+                    }
+                    .rowTransition()
+                }
+            }
+            .springAnimation(value: f.showPreview)
             AppListEditor("Ignored apps", apps: $f.ignored, footer: "Windows of these apps are never snapped.")
+            SettingsGroup("Feedback") {
+                ToggleRow("Show messages", detail: "For example \u{201C}Nothing to restore\u{201D} or \u{201C}Only one display\u{201D}.", isOn: $f.toasts)
+                SoundRow("Sound when snapping", value: $f.sound)
+            }
         }
     }
 }

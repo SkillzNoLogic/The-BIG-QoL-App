@@ -162,16 +162,18 @@ struct GreenFillSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsGroup("Size", footer: "The area left free by the menu bar and Dock is what gets filled.") {
-                SliderRow("Fill", value: $f.fraction, in: 0.5...1) { "\(Int($0 * 100))%" }
-                SliderRow("Margin", value: $f.margin, in: 0...60) { "\(Int($0)) pt" }
+                DetailSlider("Fill", value: $f.fraction, in: 0.5...1) { "\(Int($0 * 100))%" }
+                DetailSlider("Margin", value: $f.margin, in: 0...60) { "\(Int($0)) pt" }
             }
             SettingsGroup("Behaviour") {
                 ToggleRow("Click again to put back", detail: "Off: the green button always fills.", isOn: $f.toggleBack)
                 ChoiceRow("Hold for macOS's own behaviour", value: $f.bypassKey, options: HoldKey.allCases.filter { $0 != .fn }, label: { $0 == .none ? "Never" : $0.title })
-                SoundRow(value: $f.sound)
-                ToggleRow("Show messages", isOn: $f.toasts)
             }
-            AppListEditor("Leave alone", apps: $f.excluded, footer: "In these apps the green button works as macOS intends, for example games or video players you want in their own Space.")
+            AppListEditor("Leave alone", apps: $f.excluded, footer: "Here the green button works as macOS intends, for example games or video players you want in their own Space.")
+            SettingsGroup("Feedback") {
+                ToggleRow("Show messages", isOn: $f.toasts)
+                SoundRow(value: $f.sound)
+            }
         }
     }
 }

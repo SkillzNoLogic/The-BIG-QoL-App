@@ -219,9 +219,9 @@ struct UninstallerView: View {
     @State private var dropping = false
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            if let t = f.target { targetView(t) } else { listView }
+            Group { if let t = f.target { targetView(t) } else { listView } }.springAnimation(value: f.target?.path).springAnimation(value: f.shown.count).springAnimation(value: f.apps.isEmpty)
             SettingsGroup("Leftovers of removed apps", footer: "Nothing here is ticked for you: check each entry. Files of command-line tools can look like leftovers.") {
-                HStack { Text("Files named after apps that are no longer installed."); Spacer(); Button("Find Leftovers") { f.scanOrphans() }.disabled(!f.isRunning) }
+                HStack { HelpText("Files named after apps that are no longer installed."); Spacer(); Button("Find Leftovers", systemImage: "questionmark.folder") { f.scanOrphans() }.disabled(!f.isRunning) }
                 ReviewList(model: f.orphans, empty: "No leftovers found.", confirmTitle: "Move these leftovers to the Trash?")
             }
             SettingsGroup("When an app is removed") {
@@ -252,20 +252,21 @@ struct UninstallerView: View {
     private var listView: some View {
         SettingsGroup("Apps") {
             HStack(spacing: 10) {
-                IconTile("arrow.down.app.fill", color: dropping ? .accentColor : .gray, size: 30)
+                IconTile("arrow.down.app.fill", color: dropping ? .accentColor : .gray, size: 30).bounce(on: dropping)
                 Text(dropping ? "Drop to review" : "Drop an app here, or choose one below").foregroundStyle(dropping ? .primary : .secondary)
             }
                 .frame(maxWidth: .infinity, minHeight: 64)
                 .glassCard(radius: GlassStyle.control + 2, tint: dropping ? .accentColor.opacity(0.4) : nil)
                 .overlay(RoundedRectangle(cornerRadius: GlassStyle.control + 2, style: .continuous).strokeBorder(.secondary.opacity(dropping ? 0 : 0.35), style: StrokeStyle(lineWidth: 1, dash: [5])))
-                .animation(.smooth(duration: 0.2), value: dropping)
+                .scaleEffect(dropping ? 1.01 : 1)
+                .springAnimation(value: dropping)
                 .dropDestination(for: URL.self) { u, _ in if let a = u.first, f.isRunning { f.choose(a) }; return !u.isEmpty } isTargeted: { dropping = $0 }
-            if let m = f.message { Label(m, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+            if let m = f.message { StatusStrip(m, symbol: "exclamationmark.triangle.fill", color: .orange) }
             if f.apps.isEmpty {
-                HStack { if f.loading { ProgressView().controlSize(.small); Text("Reading apps…") }; Spacer(); Button("Show Installed Apps", systemImage: "square.grid.2x2") { f.loadApps() }.primaryAction().disabled(f.loading || !f.isRunning) }
+                HStack { if f.loading { ProgressView().controlSize(.small); Text("Reading apps…") } else { HelpText("See every app with its size and when you last used it.") }; Spacer(); Button("Show Installed Apps", systemImage: "square.grid.2x2") { f.loadApps() }.primaryAction().disabled(f.loading || !f.isRunning) }
             } else {
                 HStack {
-                    GlassSearchField(prompt: "Search apps", text: $f.search)
+                    GlassSearchField("Search apps", text: $f.search)
                     Picker("Sort by", selection: $f.sort) { ForEach(["Name", "Size", "Last used"], id: \.self) { Text($0) } }.fixedSize()
                 }
                 ScrollView {
@@ -274,12 +275,13 @@ struct UninstallerView: View {
                             HStack {
                                 Image(nsImage: NSWorkspace.shared.icon(forFile: a.id)).resizable().frame(width: 30, height: 30).accessibilityHidden(true)
                                 VStack(alignment: .leading) { Text(a.app.name).lineLimit(1); Text(a.lastUsed.map { "Last used \($0.formatted(date: .abbreviated, time: .omitted))" } ?? "Last use unknown").font(.caption).foregroundStyle(.secondary) }
-                                Spacer(); Text(a.size?.fileSize ?? "…").monospacedDigit().foregroundStyle(.secondary)
+                                Spacer(); Text(a.size?.fileSize ?? "…").monospacedDigit().numericTransition().foregroundStyle(.secondary)
                                 Button("Uninstall…") { f.choose(a.app.url) }
-                            }.padding(.vertical, 2).padding(.trailing, 8)
+                            }.padding(.vertical, 2).padding(.trailing, 8).streamIn()
                         }
                     }
                 }.frame(height: min(300, CGFloat(f.shown.count) * 40 + 8))
+                if f.shown.isEmpty { EmptyStateView("No app matches “\(f.search)”", symbol: "magnifyingglass").streamIn() }
             }
         }
     }

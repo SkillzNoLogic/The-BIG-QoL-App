@@ -4,7 +4,10 @@ import SwiftUI
 @testable import InputKit
 
 /// Renders views to PNG when QOL_SNAPSHOTS names a folder. Nothing appears on screen.
+/// Offscreen rendering cannot capture real Liquid Glass, so every snapshot draws QoLCore's macOS 15 fallback.
 @MainActor final class SnapshotTests: XCTestCase {
+    nonisolated override func setUp() { super.setUp(); GlassStyle.forceFallback = true }
+    nonisolated override func tearDown() { GlassStyle.forceFallback = false; super.tearDown() }
     func shot(_ v: some View, _ name: String, _ size: CGSize?, dark: Bool, to dir: String) {
         let h = NSHostingView(rootView: AnyView(v.frame(width: size?.width ?? 620).environment(\.colorScheme, dark ? .dark : .light).background(dark ? Color(white: 0.13) : Color(white: 0.96))))
         h.appearance = NSAppearance(named: dark ? .darkAqua : .aqua); h.frame = CGRect(origin: .zero, size: size ?? CGSize(width: 620, height: max(h.fittingSize.height, 40)))
@@ -42,7 +45,7 @@ import SwiftUI
             let ko = KeyOverlay(); ko.isSecure = { false }; for (k, fl) in [(0, CGEventFlags.maskCommand), (49, []), (36, []), (36, [])] { let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(k), keyDown: true)!; e.flags = fl; ko.handle(e) }; shot(KeyOverlayStrip(f: ko), "keys", CGSize(width: 600, height: 90), dark: dark, to: dir)
             shot(RecordingBar(f: ScreenRecorder()), "recbar", CGSize(width: 190, height: 44), dark: dark, to: dir)
             shot(RecordingResult(f: ScreenRecorder(), url: URL(fileURLWithPath: "/tmp/Recording.mp4")) {}, "recresult", CGSize(width: 420, height: 96), dark: dark, to: dir)
-            shot(VStack(spacing: 12) { HUDPill(text: "Drag to capture an area  ·  Esc: cancel", icon: "rectangle.dashed"); HUDPill(text: "1280 × 720") }.frame(maxWidth: .infinity, maxHeight: .infinity), "hud", CGSize(width: 420, height: 110), dark: dark, to: dir)
+            shot(VStack(spacing: 12) { OverlayPill(text: "Drag to capture an area  ·  Esc: cancel", icon: "rectangle.dashed"); OverlayPill(text: "1280 × 720") }.frame(maxWidth: .infinity, maxHeight: .infinity), "hud", CGSize(width: 420, height: 110), dark: dark, to: dir)
             shot(MicMutedIndicator(dot: 34) {}, "mic-indicator", CGSize(width: 40, height: 40), dark: dark, to: dir)
             FeatureRegistry.shared.register(all.filter { $0.id != "x" && FeatureRegistry.shared.feature($0.id) == nil }); all.filter { ["screenshot-tool", "ocr-grab", "screen-recorder", "color-picker"].contains($0.id) }.forEach { $0.state = .running }
             shot(CaptureTile().padding(10), "w-capture", CGSize(width: 310, height: 120), dark: dark, to: dir)

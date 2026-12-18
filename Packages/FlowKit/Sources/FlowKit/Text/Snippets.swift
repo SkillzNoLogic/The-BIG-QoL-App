@@ -140,20 +140,20 @@ struct SnippetSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             SettingsGroup("Snippets", footer: "Placeholders: {date}, {date:yyyy-MM-dd}, {date+7d}, {time}, {weekday}, {clipboard}, {uuid}, {cursor}.") {
-                if f.snippets.isEmpty { Text("No snippets yet.").foregroundStyle(.secondary) }
+                if f.snippets.isEmpty { EmptyStateView("No snippets yet", message: "Type a trigger such as “;addr” anywhere and it becomes the text you saved.", symbol: "text.badge.plus").padding(-12) }
                 ForEach($f.snippets) { $s in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Toggle("Enabled", isOn: $s.enabled).labelsHidden()
                             TextField("Name", text: $s.name); TextField("Trigger", text: $s.trigger).font(.body.monospaced()).frame(width: 110)
-                            Button(editing == s.id ? "Done" : "Edit") { Motion.animate { editing = editing == s.id ? nil : s.id } }
-                            Button { let id = s.id; f.snippets.removeAll { $0.id == id } } label: { Image(systemName: "trash").symbolRenderingMode(.hierarchical).foregroundStyle(.red) }.buttonStyle(.plain).accessibilityLabel("Delete \(s.name)")
+                            Button(editing == s.id ? "Done" : "Edit") { Motion.animate { editing = editing == s.id ? nil : s.id } }.glassButtonStyle(prominent: editing == s.id)
+                            Button { let id = s.id; Motion.animate { f.snippets.removeAll { $0.id == id } } } label: { RemoveIcon() }.buttonStyle(.plain).help("Delete snippet").accessibilityLabel("Delete \(s.name)")
                         }.textFieldStyle(.roundedBorder)
                         if let p = f.problem(s) { ErrorLine(p) }
-                        if editing == s.id { TextEditor(text: $s.text).font(.body.monospaced()).scrollContentBackground(.hidden).padding(6).frame(height: 110).glassWell(radius: GlassStyle.control).transition(.opacity) }
-                    }
+                        if editing == s.id { TextEditor(text: $s.text).font(.body.monospaced()).scrollContentBackground(.hidden).padding(6).frame(height: 110).glassWell(radius: GlassStyle.control).transition(.opacity.combined(with: .move(edge: .top))) }
+                    }.rowTransition()
                 }
-                Button("Add Snippet", systemImage: "plus") { let s = Snippet(name: "New snippet", trigger: ";new\(f.snippets.count)", text: ""); f.snippets.append(s); editing = s.id }
+                Button("Add Snippet", systemImage: "plus") { let s = Snippet(name: "New snippet", trigger: ";new\(f.snippets.count)", text: ""); Motion.animate { f.snippets.append(s); editing = s.id } }
             }
             SettingsGroup("Behaviour") {
                 Toggle("Only at the start of a word", isOn: $f.wordBoundary)
@@ -161,8 +161,10 @@ struct SnippetSettings: View {
                 Toggle("Play a sound when a snippet expands", isOn: $f.sound)
                 Toggle("Offer snippets in the launcher", isOn: $f.inLauncher)
                 SliderRow("Pause before typing", value: $f.delay, in: 0...300) { "\(Int($0)) ms" }
-                ForEach(f.excludedApps, id: \.self) { id in SettingsRow("Off in \(NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.deletingPathExtension().lastPathComponent ?? id)") { Button("Remove") { f.excludedApps.removeAll { $0 == id } } } }
-                Button("Turn Off in Another App…") { if let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier, !f.excludedApps.contains(id) { f.excludedApps.append(id) } }
+            }
+            SettingsGroup("Turned off in", footer: "Snippets never expand in these apps.") {
+                ForEach(f.excludedApps, id: \.self) { id in SettingsRow(NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.deletingPathExtension().lastPathComponent ?? id) { Button { f.excludedApps.removeAll { $0 == id } } label: { RemoveIcon() }.buttonStyle(.plain).accessibilityLabel("Remove \(id)") } }
+                Button("Add App…", systemImage: "plus") { if let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier, !f.excludedApps.contains(id) { f.excludedApps.append(id) } }
             }
             SettingsGroup("Formats", footer: "Patterns like yyyy-MM-dd or HH:mm. Leave empty for your Mac's own format. {date:…} in a snippet always wins.") {
                 SettingsRow("{date}", detail: "Today: " + SnippetTemplate.expand("{date}", clipboard: { "" }, dateFormat: f.dateFormat.trimmed).text) { TextField("System", text: $f.dateFormat).textFieldStyle(.roundedBorder).frame(width: 150) }

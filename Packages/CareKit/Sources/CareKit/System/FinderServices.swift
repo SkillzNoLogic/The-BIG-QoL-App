@@ -160,6 +160,11 @@ enum BatchRename {
 struct FinderServicesView: View {
     @ObservedObject var f: FinderServices
     var body: some View {
+        SettingsGroup("Actions", footer: "Start them from the launcher, Finder's Services menu or a keyboard shortcut.") {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), alignment: .leading)], alignment: .leading, spacing: 8) {
+                ForEach(f.commands) { c in HStack(spacing: 8) { IconTile(c.icon, color: .blue, size: 22); Text(c.title).lineLimit(1) } }
+            }
+        }
         SettingsGroup("Images", footer: "Converted and resized images are new files next to the originals.") {
             SliderRow("Longest side after resizing", value: $f.pixels, in: 200...5000) { "\(Int($0)) px" }
             SliderRow("JPEG and HEIC quality", value: Binding(get: { f.quality }, set: { f.quality = ($0 * 20).rounded() / 20 }), in: 0.3...1) { "\(Int(($0 * 100).rounded()))%" }
@@ -167,13 +172,12 @@ struct FinderServicesView: View {
         }
         SettingsGroup("Copying", footer: "SHA-1 and MD5 are for comparing with checksums others publish; they are not secure.") {
             SettingsRow("Copy Path gives", detail: f.pathStyle.text([URL(fileURLWithPath: NSHomeDirectory() + "/Documents/My File.txt")])) { Picker("Copy Path gives", selection: $f.pathStyle) { ForEach(PathStyle.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }
-            SettingsRow("Checksum") { Picker("Checksum", selection: $f.checksum) { ForEach(ChecksumKind.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).fixedSize() }
+            SettingsRow("Checksum") { GlassTabs(selection: $f.checksum, items: ChecksumKind.allCases.map { ($0, $0.rawValue, nil) }) }
         }
-        SettingsGroup("Finder window", footer: "Start the actions from the launcher, or give them a keyboard shortcut.") {
+        SettingsGroup("Finder window") {
             SettingsRow("New file name", detail: FileActions.validName(f.newFileName) == nil ? "Not a usable name: “untitled.txt” is used." : "A number is added when the name is taken.") { TextField("New file name", text: $f.newFileName).textFieldStyle(.roundedBorder).frame(width: 160) }
-            SettingsRow("Terminal app") { Button(((f.terminal as NSString).lastPathComponent as NSString).deletingPathExtension) { if let u = pickApplication() { f.terminal = u.path } } }
+            SettingsRow("Terminal app") { Button(((f.terminal as NSString).lastPathComponent as NSString).deletingPathExtension, systemImage: "terminal") { if let u = pickApplication() { f.terminal = u.path } } }
         }
-        SettingsGroup("Actions") { ForEach(f.commands) { c in Label(c.title, systemImage: c.icon) } }
     }
 }
 struct RenameView: View {
@@ -183,12 +187,19 @@ struct RenameView: View {
         SettingsGroup("New names") {
             HStack { TextField("Find", text: $f.rule.find); TextField("Replace with", text: $f.rule.replace) }
             HStack { TextField("Add before", text: $f.rule.prefix); TextField("Add after", text: $f.rule.suffix) }
-            HStack { Toggle("Number them", isOn: $f.rule.number); if f.rule.number { Stepper("from \(f.rule.start)", value: $f.rule.start, in: 0...99_999).fixedSize(); Stepper("\(f.rule.digits) digits", value: $f.rule.digits, in: 1...8).fixedSize() } }
+            HStack { Toggle("Number them", isOn: $f.rule.number); if f.rule.number { ValueStepper("from \(f.rule.start)", value: $f.rule.start, in: 0...99_999).fixedSize(); ValueStepper("\(f.rule.digits) digits", value: $f.rule.digits, in: 1...8).fixedSize() } }
         }.textFieldStyle(.roundedBorder)
         SettingsGroup("Preview") {
-            ScrollView { LazyVStack(alignment: .leading, spacing: 4) { ForEach(Array(zip(old, new).enumerated()), id: \.offset) { _, n in HStack { Text(n.0).lineLimit(1).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading); Image(systemName: "arrow.right").foregroundStyle(.secondary); Text(n.1).lineLimit(1).bold(n.0 != n.1).frame(maxWidth: .infinity, alignment: .leading) } } } }.frame(height: 220)
-            if let p { Label(p, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }; if let m = f.message { Text(m) }
-            HStack { Button("Undo") { f.undoRename() }.disabled(f.last.isEmpty); Spacer(); Button("Rename \(zip(old, new).filter { $0 != $1 }.count) Files") { f.rename() }.primaryAction().disabled(p != nil || old == new) }
+            ScrollView { LazyVStack(alignment: .leading, spacing: 4) { ForEach(Array(zip(old, new).enumerated()), id: \.offset) { _, n in HStack { Text(n.0).lineLimit(1).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading); Image(systemName: "arrow.right").foregroundStyle(.secondary); Text(n.1).lineLimit(1).bold(n.0 != n.1).contentTransition(.interpolate).frame(maxWidth: .infinity, alignment: .leading) } } } }.frame(height: 220)
+            if let p { StatusStrip(p, symbol: "exclamationmark.triangle.fill", color: .orange) }
+            if let m = f.message { StatusStrip(m, symbol: "checkmark.circle.fill", color: .green).bounceOnAppear() }
+            HStack {
+                Button("Undo", systemImage: "arrow.uturn.backward") { f.undoRename() }.disabled(f.last.isEmpty); Spacer()
+                Button { f.rename() } label: { Label { Text("Rename \(zip(old, new).filter { $0 != $1 }.count) Files").monospacedDigit().numericTransition() } icon: { Image(systemName: "pencil") } }.primaryAction().disabled(p != nil || old == new)
+            }
         }
+        .springAnimation(value: p)
+        .springAnimation(value: f.message)
+        .springAnimation(value: new)
     }
 }

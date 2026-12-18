@@ -142,22 +142,25 @@ struct TweakList: View {
     var body: some View {
         let shown = engine.tweaks.filter { filter.shows($0, originals: engine.originals) }
         let groups = shown.reduce(into: [String]()) { if !$0.contains($1.group) { $0.append($1.group) } }
-        if shown.isEmpty { Text(filter == .changed ? "No switch has been changed by this app." : "Nothing to show.").foregroundStyle(.secondary) }
+        if shown.isEmpty {
+            EmptyStateView(filter == .changed ? "Nothing changed yet" : "Nothing to show", message: filter == .changed ? "No switch has been changed by this app." : nil,
+                           symbol: filter == .changed ? "checkmark.seal" : "switch.2").glassCard().streamIn()
+        }
         ForEach(groups, id: \.self) { g in
             SettingsGroup(g) {
                 ForEach(shown.filter { $0.group == g }) { t in
                     SettingsRow(t.title, detail: compact ? nil : "\(t.detail) Takes effect \(t.effect.rawValue).") {
                         Toggle(t.title, isOn: Binding(get: { engine.isOn(t) }, set: { if engine.set(t, $0) { onChange?(t) } })).toggleStyle(.switch)
-                    }.help(compact ? "\(t.detail) Takes effect \(t.effect.rawValue)." : "")
+                    }.help(compact ? "\(t.detail) Takes effect \(t.effect.rawValue)." : "").streamIn()
                 }
             }
         }
-        if let e = engine.error { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+        if let e = engine.error { StatusStrip(e, symbol: "exclamationmark.triangle.fill", color: .orange) }
         HStack {
-            if !engine.pending.isEmpty { Button("Restart \(engine.pending.sorted().joined(separator: " and ")) to apply…") { engine.restartPending() }.primaryAction() }
+            if !engine.pending.isEmpty { Button("Restart \(engine.pending.sorted().joined(separator: " and ")) to apply…", systemImage: "arrow.clockwise") { engine.restartPending() }.primaryAction().streamIn() }
             Spacer()
-            Button("Restore my old values") { engine.restoreAll() }.disabled(engine.originals.isEmpty)
-        }
+            Button("Restore my old values", systemImage: "arrow.uturn.backward") { engine.restoreAll() }.disabled(engine.originals.isEmpty)
+        }.springAnimation(value: engine.pending)
     }
 }
 

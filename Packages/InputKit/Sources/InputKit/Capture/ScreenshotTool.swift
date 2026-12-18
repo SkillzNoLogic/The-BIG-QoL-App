@@ -207,7 +207,7 @@ struct CaptureTile: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: 46).contentShape(.rect(cornerRadius: GlassStyle.control, style: .continuous))
                 }
-                .buttonStyle(.plain).glassCard(radius: GlassStyle.control, interactive: true)
+                .buttonStyle(.pressable).glassCard(radius: GlassStyle.control, interactive: true).hoverLift()
             }
         }
         .glassGroup(spacing: 8)
@@ -216,38 +216,43 @@ struct CaptureTile: View {
 
 private struct ScreenshotToolView: View {
     @ObservedObject var f: ScreenshotTool
+    private var goesNowhere: Bool { !f.autoSave && !f.autoCopy && !f.showPreview && !f.openEditor }
     var body: some View {
         SettingsGroup("Capture picker", footer: "One overlay for screenshots, recordings, text, QR codes and colours. Number keys switch between them.") {
+            Button { f.openPicker() } label: { Label("Open Capture Picker", systemImage: "camera.viewfinder") }.glassButtonStyle(prominent: true).disabled(!f.isRunning)
             if let c = f.commands.first(where: { $0.id == "screenshot-tool.picker" }) {
                 SettingsRow("Shortcut") { HotkeyRecorder(Binding(get: { HotkeyCenter.shared.binding(for: c) }, set: { HotkeyCenter.shared.bind(c, to: $0) })) }
             }
-            SettingsRow("Pixel loupe", detail: "Shows the pixels and colour under the pointer.") { Toggle("Pixel loupe", isOn: $f.loupe).toggleStyle(.switch) }
-            Button { f.openPicker() } label: { Label("Open Capture Picker", systemImage: "camera.viewfinder") }.glassButtonStyle(prominent: true).disabled(!f.isRunning)
+            ToggleRow(title: "Pixel loupe", detail: "Shows the pixels and colour under the pointer.", isOn: $f.loupe)
         }
         SettingsGroup("After a capture") {
-            SettingsRow("Save to folder") { Toggle("Save to folder", isOn: $f.autoSave).toggleStyle(.switch) }
-            SettingsRow("Copy to clipboard") { Toggle("Copy to clipboard", isOn: $f.autoCopy).toggleStyle(.switch) }
-            SettingsRow("Open the editor", detail: "Mark up, crop, add a background or watermark, then copy, save, pin, drag or share. Pictures are saved from the editor.") { Toggle("Open the editor", isOn: $f.openEditor).toggleStyle(.switch) }
-            SettingsRow("Show preview", detail: "To copy, save, mark up, pin or drag the picture.") { Toggle("Show preview", isOn: $f.showPreview).toggleStyle(.switch) }.disabled(f.openEditor)
-            if f.showPreview { SliderRow("Preview stays for", value: $f.previewTime, in: 3...30) { "\(Int($0)) s" } }
-            if !f.autoSave, !f.autoCopy, !f.showPreview, !f.openEditor { Label("Captures go nowhere with everything turned off.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+            ToggleRow(title: "Open the editor", detail: "Mark up, crop, add a background or watermark, then copy, save, pin, drag or share. Pictures are saved from the editor.", isOn: $f.openEditor)
+            ToggleRow(title: "Show preview", detail: "To copy, save, mark up, pin or drag the picture.", isOn: $f.showPreview).disabled(f.openEditor)
+            ToggleRow(title: "Save to folder", isOn: $f.autoSave)
+            ToggleRow(title: "Copy to clipboard", isOn: $f.autoCopy)
+            if goesNowhere { StatusStrip("Captures go nowhere with everything turned off.", symbol: "exclamationmark.triangle.fill", color: .orange) }
         }
-        SettingsGroup("Preview", footer: "Older previews close when there are more than this.") {
-            SpotRow(title: "Place", spot: $f.previewSpot)
-            DisplayRow(title: "Display", display: $f.previewDisplay)
-            SettingsRow("At most") { Picker("At most", selection: $f.maxPreviews) { ForEach([1, 2, 3, 4, 6, 8], id: \.self) { Text("\($0)").tag($0) } }.frame(width: 70) }
-        }
+        .springAnimation(value: goesNowhere)
         SettingsGroup("Files") {
             FolderRow(title: "Folder", path: $f.folder)
             SettingsRow("Name", detail: "The date and time follow it.") { TextField("Name", text: $f.prefix, prompt: Text("Screenshot")).textFieldStyle(.roundedBorder).frame(width: 170) }
-            SettingsRow("Format") { Picker("Format", selection: $f.format) { ForEach(ImageFile.Format.allCases, id: \.self) { Text($0.rawValue.uppercased()).tag($0) } }.pickerStyle(.segmented).frame(width: 190) }
-            if f.format != .png { SliderRow("Quality", value: $f.quality, in: 0.3...1) { "\(Int(($0 * 100).rounded()))%" } }
+            TabsRow(title: "Format", selection: $f.format, items: ImageFile.Format.allCases.map { ($0, $0.rawValue.uppercased(), nil) })
+            if f.format != .png { SliderRow("Quality", value: $f.quality, in: 0.3...1) { "\(Int(($0 * 100).rounded()))%" }.listRowTransition() }
             ToggleRow(title: "Save Retina captures at 1×", detail: "Half the width and height: smaller files that look the size they did on screen.", isOn: $f.oneX)
         }
-        SettingsGroup("Options") {
-            SettingsRow("Window shadow") { Toggle("Window shadow", isOn: $f.shadow).toggleStyle(.switch) }
-            SettingsRow("Include the pointer in screen captures") { Toggle("Include the pointer", isOn: $f.cursor).toggleStyle(.switch) }
-            SettingsRow("Delayed capture") { Picker("Delay", selection: $f.delay) { ForEach([3, 5, 10], id: \.self) { Text("\($0) s").tag($0) } }.frame(width: 80) }
+        .springAnimation(value: f.format)
+        if f.showPreview {
+            SettingsGroup("Preview", footer: "Older previews close when there are more than this.") {
+                SliderRow("Stays for", value: $f.previewTime, in: 3...30) { "\(Int($0)) s" }
+                SpotRow(title: "Place", spot: $f.previewSpot)
+                DisplayRow(title: "Display", display: $f.previewDisplay)
+                TabsRow(title: "At most", selection: $f.maxPreviews, items: [1, 2, 3, 4, 6, 8].map { ($0, "\($0)", nil) })
+            }
+        }
+        SettingsGroup("Advanced") {
+            ToggleRow(title: "Window shadow", isOn: $f.shadow)
+            ToggleRow(title: "Include the pointer in screen captures", isOn: $f.cursor)
+            TabsRow(title: "Delayed capture", selection: $f.delay, items: [3, 5, 10].map { ($0, "\($0) s", nil) })
             SoundRow(title: "Sound after a capture", sound: $f.sound)
         }
     }

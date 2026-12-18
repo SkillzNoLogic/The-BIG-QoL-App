@@ -104,30 +104,32 @@ struct AlertsTile: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Label("Alerts", systemImage: f.activeAlerts.isEmpty ? "checkmark.circle" : "exclamationmark.triangle.fill").font(.caption.bold()).foregroundStyle(f.activeAlerts.isEmpty ? Color.secondary : .orange)
+                .contentTransition(.symbolEffect(.replace)).bounce(on: f.activeAlerts.count)
             if !f.alertRules.contains(where: \.on) { Text("No alerts turned on").font(.caption).foregroundStyle(.secondary) }
             else if f.activeAlerts.isEmpty { Text("All readings normal").font(.caption).foregroundStyle(.secondary) }
             ForEach(StatsAlert.Kind.allCases.filter { f.activeAlerts[$0] != nil }, id: \.self) { k in
-                HStack(spacing: 4) { Image(systemName: k.icon).frame(width: 14); Text(k.title).lineLimit(1); Spacer(minLength: 2); Text(AlertMonitor.valueText(k, f.activeAlerts[k] ?? 0, unit: f.unit)).monospacedDigit() }.font(.caption)
+                HStack(spacing: 4) { Image(systemName: k.icon).frame(width: 14); Text(k.title).lineLimit(1); Spacer(minLength: 2); Text(AlertMonitor.valueText(k, f.activeAlerts[k] ?? 0, unit: f.unit)).monospacedDigit().numericTransition() }.font(.caption).streamIn()
             }
-        }.padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }.springAnimation(value: f.activeAlerts.count).padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
 struct AlertSettings: View {
     @ObservedObject var f: SystemStats
     var body: some View {
-        SettingsGroup("Alerts", footer: "Sent as macOS notifications when this app may post them, otherwise as a short message on screen. Readings are taken while System Monitor is on, at the update interval above. A reading this Mac does not provide never triggers an alert.") {
+        SettingsGroup("Alerts", footer: "Sent as macOS notifications when this app may post them, otherwise as a short message on screen. Readings are taken while System Monitor is on, at its update interval. A reading this Mac does not provide never triggers an alert.") {
             ForEach(f.alertRules) { r in
                 SettingsRow(r.kind.title, detail: detail(r)) { Toggle(r.kind.title, isOn: bind(r.kind, \.on)).toggleStyle(.switch) }
                 if r.on {
                     if r.kind == .memory {
-                        SettingsRow("Alert at") { Picker("Alert at", selection: bind(r.kind, \.threshold)) { Text("High").tag(2.0); Text("Critical").tag(4.0) }.fixedSize() }
+                        SettingsRow("Alert at") { GlassTabs(selection: bind(r.kind, \.threshold), items: [(2.0, "High", nil), (4.0, "Critical", nil)]).fixedSize() }.streamIn()
                     } else {
                         SliderRow("Alert \(r.kind.below ? "below" : "above")", value: bind(r.kind, \.threshold), in: r.kind.range) { AlertMonitor.valueText(r.kind, $0, unit: f.unit) }
                     }
-                    SliderRow("For at least", value: Binding(get: { r.duration / 60 }, set: { v in f.update(r.kind) { $0.duration = (v * 2).rounded() * 30 } }), in: 0...30) { AlertMonitor.durationText($0 * 60) }
+                    SliderRow("For at least", value: Binding(get: { r.duration / 60 }, set: { v in f.update(r.kind) { $0.duration = (v * 2).rounded() * 30 } }), in: 0...30) { AlertMonitor.durationText($0 * 60) }.streamIn()
                 }
             }
+            .springAnimation(value: f.alertRules.map(\.on))
             SliderRow("Repeat an alert at most every", value: Binding(get: { f.cooldown }, set: { f.cooldown = $0.rounded() }), in: 5...240) { "\(Int($0)) min" }
         }
     }

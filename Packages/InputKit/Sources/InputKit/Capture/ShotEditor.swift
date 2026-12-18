@@ -208,22 +208,30 @@ struct AnnotationEditor: View {
             HStack(spacing: 10) {
                 HStack(spacing: 2) {
                     ForEach(Annotation.Tool.allCases, id: \.self) { t in
+                        let on = model.tool == t
                         Button { model.tool = t } label: {
                             Image(systemName: t.icon).font(.system(size: 13, weight: .medium)).symbolRenderingMode(.hierarchical).frame(width: 28, height: 26).contentShape(.rect)
                         }
-                        .buttonStyle(.plain).foregroundStyle(model.tool == t ? Color.white : Color.primary)
-                        .toolbarSelection(model.tool == t, in: toolSelection, radius: 13)
-                        .help("\(t.title) (\(String(t.key).uppercased()))").accessibilityLabel(t.title).accessibilityAddTraits(model.tool == t ? .isSelected : [])
+                        .buttonStyle(.pressable).foregroundStyle(on ? Color.white : Color.primary)
+                        // The chosen tool's accent shape slides from tool to tool.
+                        .background {
+                            if on {
+                                RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color.accentColor.gradient)
+                                    .matchedGeometryEffect(id: "tool", in: toolSelection)
+                                    .shadow(color: Color.accentColor.opacity(0.35), radius: 4, y: 1)
+                            }
+                        }
+                        .help("\(t.title) (\(String(t.key).uppercased()))").accessibilityLabel(t.title).accessibilityAddTraits(on ? .isSelected : [])
                     }
                 }
                 .springAnimation(value: model.tool)
-                .glassToolbar(padding: 4)
+                .padding(4).glassSurface(Capsule()).glassGroup(spacing: 8)
                 HStack(spacing: 8) {
                     ColorPicker("Colour", selection: $model.color.asColor, supportsOpacity: false).labelsHidden().accessibilityLabel("Colour").disabled(model.tool == .crop)
                     Image(systemName: "lineweight").foregroundStyle(.secondary).accessibilityHidden(true)
                     Slider(value: $model.width, in: 2...16) { Text("Thickness") }.labelsHidden().controlSize(.small).frame(width: 80).disabled(Self.widthless.contains(model.tool)).help("Thickness")
                 }
-                .padding(.horizontal, 8).frame(height: 26).glassToolbar(padding: 4)
+                .padding(.horizontal, 8).frame(height: 26).padding(4).glassSurface(Capsule())
                 HStack(spacing: 6) {
                     Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward").frame(width: 16, height: 16) }.disabled(!model.canUndo).keyboardShortcut("z").accessibilityLabel("Undo").help("Undo")
                     Button { model.redo() } label: { Image(systemName: "arrow.uturn.forward").frame(width: 16, height: 16) }.disabled(!model.canRedo).keyboardShortcut("z", modifiers: [.command, .shift]).accessibilityLabel("Redo").help("Redo")
@@ -234,7 +242,7 @@ struct AnnotationEditor: View {
                         .transition(.scale(scale: 0.9).combined(with: .opacity))
                 }
                 Spacer(minLength: 4)
-                Button { styling.toggle() } label: { Label("Style", systemImage: "paintpalette").symbolRenderingMode(.multicolor) }.glassButtonStyle()
+                Button { styling.toggle() } label: { Label("Style", systemImage: "paintpalette").symbolRenderingMode(.multicolor).bounceOn(styling) }.glassButtonStyle()
                     .popover(isPresented: $styling, arrowEdge: .bottom) { ShotStyleView(model: model).padding(16).frame(width: 330) }
             }
             .springAnimation(value: model.tool == .crop && model.doc.crop != nil)
@@ -252,6 +260,7 @@ struct AnnotationEditor: View {
                 Spacer()
                 let z = model.outputSize
                 Text("\(Int(z.width)) × \(Int(z.height)) px").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    .numericTransition().springAnimation(value: z)
                 HStack(spacing: 8) {
                     Button { finish(.pin) } label: { Label("Pin", systemImage: "pin") }.glassButtonStyle()
                     Button { finish(.copy) } label: { Label("Copy", systemImage: "doc.on.doc") }.keyboardShortcut("c").glassButtonStyle()
@@ -281,40 +290,59 @@ struct ShotStyleView: View {
     }
     var body: some View {
         let b = model.doc.background, w = model.doc.watermark
-        VStack(alignment: .leading, spacing: 10) {
-            Toggle(isOn: bind(\.background.enabled, "bg-on")) { Label("Background", systemImage: "rectangle.inset.filled").symbolRenderingMode(.hierarchical) }.toggleStyle(.switch).font(.headline)
-            Group {
-                HStack {
-                    Picker("Fill", selection: bind(\.background.fill, "bg-fill")) { ForEach(ShotBackground.Fill.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(width: 140)
-                    ColorPicker("First colour", selection: colour(\.background.color1, "bg-c1"), supportsOpacity: false).labelsHidden()
-                    if b.fill == .gradient {
-                        ColorPicker("Second colour", selection: colour(\.background.color2, "bg-c2"), supportsOpacity: false).labelsHidden()
-                    }
-                }
-                if b.fill == .gradient { slider("Angle", bind(\.background.angle, "bg-angle"), 0...360) { "\(Int($0))°" } }
-                slider("Padding", bind(\.background.padding, "bg-pad"), 0...200) { "\(Int($0)) pt" }
-                slider("Corners", bind(\.background.corner, "bg-corner"), 0...40) { "\(Int($0)) pt" }
-                slider("Shadow", bind(\.background.shadow, "bg-shadow"), 0...60) { "\(Int($0)) pt" }
-            }.disabled(!b.enabled)
-            Divider()
-            Toggle(isOn: bind(\.watermark.enabled, "wm-on")) { Label("Watermark", systemImage: "signature").symbolRenderingMode(.hierarchical) }.toggleStyle(.switch).font(.headline)
-            Group {
-                Picker("Kind", selection: bind(\.watermark.kind, "wm-kind")) { ForEach(ShotWatermark.Kind.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden()
-                if w.kind == .text { TextField("Watermark text", text: bind(\.watermark.text, "wm-text")).textFieldStyle(.roundedBorder) }
-                else {
+        VStack(alignment: .leading, spacing: 12) {
+            section {
+                Toggle(isOn: bind(\.background.enabled, "bg-on")) { Label("Background", systemImage: "rectangle.inset.filled").symbolRenderingMode(.hierarchical) }.toggleStyle(.switch).font(.headline)
+                Group {
                     HStack {
-                        Text(w.imagePath.isEmpty ? "No picture" : (w.imagePath as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-                        Spacer(); Button("Choose…") { chooseImage() }.glassButtonStyle()
+                        GlassTabs(selection: bind(\.background.fill, "bg-fill"), items: ShotBackground.Fill.allCases.map { ($0, $0.title, nil) }).fixedSize().accessibilityLabel("Fill")
+                        Spacer(minLength: 4)
+                        ColorPicker("First colour", selection: colour(\.background.color1, "bg-c1"), supportsOpacity: false).labelsHidden()
+                        if b.fill == .gradient {
+                            ColorPicker("Second colour", selection: colour(\.background.color2, "bg-c2"), supportsOpacity: false).labelsHidden()
+                                .transition(.scale(scale: 0.8).combined(with: .opacity))
+                        }
                     }
+                    if b.fill == .gradient { slider("Angle", bind(\.background.angle, "bg-angle"), 0...360) { "\(Int($0))°" }.transition(.opacity) }
+                    slider("Padding", bind(\.background.padding, "bg-pad"), 0...200) { "\(Int($0)) pt" }
+                    slider("Corners", bind(\.background.corner, "bg-corner"), 0...40) { "\(Int($0)) pt" }
+                    slider("Shadow", bind(\.background.shadow, "bg-shadow"), 0...60) { "\(Int($0)) pt" }
                 }
-                Picker("Position", selection: bind(\.watermark.place, "wm-place")) { ForEach(ShotWatermark.Place.allCases, id: \.self) { Text($0.title).tag($0) } }
-                slider("Size", bind(\.watermark.size, "wm-size"), 0.05...0.6) { "\(Int($0 * 100))%" }
-                slider("Opacity", bind(\.watermark.opacity, "wm-opacity"), 0.1...1) { "\(Int($0 * 100))%" }
-            }.disabled(!w.enabled)
+                .disabled(!b.enabled).opacity(b.enabled ? 1 : 0.55)
+            }
+            section {
+                Toggle(isOn: bind(\.watermark.enabled, "wm-on")) { Label("Watermark", systemImage: "signature").symbolRenderingMode(.hierarchical) }.toggleStyle(.switch).font(.headline)
+                Group {
+                    GlassTabs(selection: bind(\.watermark.kind, "wm-kind"), items: ShotWatermark.Kind.allCases.map { ($0, $0.title, $0 == .text ? "textformat" : "photo") })
+                        .fixedSize().accessibilityLabel("Kind")
+                    if w.kind == .text { TextField("Watermark text", text: bind(\.watermark.text, "wm-text")).textFieldStyle(.roundedBorder) }
+                    else {
+                        HStack {
+                            Text(w.imagePath.isEmpty ? "No picture" : (w.imagePath as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                            Spacer(); Button("Choose…") { chooseImage() }.glassButtonStyle()
+                        }
+                    }
+                    HStack {
+                        Text("Position").frame(width: 64, alignment: .leading)
+                        Picker("Position", selection: bind(\.watermark.place, "wm-place")) { ForEach(ShotWatermark.Place.allCases, id: \.self) { Text($0.title).tag($0) } }.labelsHidden()
+                    }
+                    slider("Size", bind(\.watermark.size, "wm-size"), 0.05...0.6) { "\(Int($0 * 100))%" }
+                    slider("Opacity", bind(\.watermark.opacity, "wm-opacity"), 0.1...1) { "\(Int($0 * 100))%" }
+                }
+                .disabled(!w.enabled).opacity(w.enabled ? 1 : 0.55)
+            }
         }
+        .springAnimation(value: b.fill).springAnimation(value: w.kind)
+        .springAnimation(value: b.enabled).springAnimation(value: w.enabled)
+    }
+    /// One group of options on a faint inset tile (the popover itself is already glass).
+    private func section<C: View>(@ViewBuilder _ c: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 10) { c() }
+            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(.primary.opacity(0.045), in: .rect(cornerRadius: GlassStyle.control, style: .continuous))
     }
     private func slider(_ t: String, _ v: Binding<Double>, _ r: ClosedRange<Double>, _ f: @escaping (Double) -> String) -> some View {
-        HStack { Text(t).frame(width: 64, alignment: .leading); Slider(value: v, in: r) { Text(t) }.labelsHidden(); Text(f(v.wrappedValue)).monospacedDigit().font(.caption).frame(width: 44, alignment: .trailing) }
+        HStack { Text(t).frame(width: 64, alignment: .leading); Slider(value: v, in: r) { Text(t) }.labelsHidden(); Text(f(v.wrappedValue)).monospacedDigit().font(.caption).frame(width: 44, alignment: .trailing).numericTransition() }
     }
     private func chooseImage() {
         let p = NSOpenPanel(); p.allowedContentTypes = [.image]; p.prompt = "Choose"

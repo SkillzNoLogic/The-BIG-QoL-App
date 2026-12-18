@@ -108,18 +108,18 @@ struct MirrorControls: View {
                             Slider(value: $m.opacity, in: 0.2...1).controlSize(.mini).frame(maxWidth: 110).accessibilityLabel("Opacity")
                         }
                         .padding(.horizontal, 10).padding(.vertical, 5)
-                        .deskSurface(Capsule())
+                        .glassSurface(Capsule())
                         GlassIconButton("cursorarrow.rays", "Let clicks pass through") {
                             m.clickThrough = true; Toast.show("Clicks pass through. Unpin from the launcher or settings.", icon: "cursorarrow.rays")
                         }
                     }
-                    .deskGroup(spacing: 8)
+                    .glassGroup(spacing: 8)
                     .padding(8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .motionTransition(.move(edge: .top).combined(with: .opacity))
                 }
             }
             .clipShape(.rect(cornerRadius: m.style.radius, style: .continuous))
-            .deskAnimation(hover)
+            .springAnimation(value: hover)
             .onHover { hover = $0 }
     }
 }
@@ -174,25 +174,32 @@ struct WindowPinSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsGroup("Pinned windows") {
-                if f.mirrors.isEmpty { Text("Focus a window and run “Pin Focused Window on Top”.").foregroundStyle(.secondary) }
+                if f.mirrors.isEmpty {
+                    EmptyStateView("Nothing pinned", message: "Focus a window and run “Pin Focused Window on Top”.", symbol: "pin").padding(-12).transition(.opacity)
+                }
                 ForEach(f.mirrors, id: \.item.id) { m in
-                    HStack { AppIcon(bundleID: m.item.bundleID); Text(m.item.title.isEmpty ? m.item.app : m.item.title).lineLimit(1); Spacer(); Button("Unpin") { m.close() } }
+                    HStack {
+                        AppIcon(bundleID: m.item.bundleID); Text(m.item.title.isEmpty ? m.item.app : m.item.title).lineLimit(1); Spacer()
+                        GlassIconButton("pin.slash", "Unpin \(m.item.title.isEmpty ? m.item.app : m.item.title)", tint: .red) { m.close() }
+                    }
+                    .rowTransition()
                 }
             }
+            .springAnimation(value: f.mirrors.map(\.item.id))
             SettingsGroup("New pins") {
-                SliderRow("Opacity", value: $f.opacity, in: 0.2...1) { "\(Int($0 * 100))%" }
-                SettingsRow("Frames per second") { Picker("Frames per second", selection: $f.fps) { ForEach([5, 10, 15, 30, 60], id: \.self) { Text("\($0)").tag($0) } }.fixedSize() }
+                DetailSlider("Opacity", value: $f.opacity, in: 0.2...1) { "\(Int($0 * 100))%" }
+                TabsRow("Frames per second", value: $f.fps, options: [5, 10, 15, 30, 60], label: { "\($0)" })
                 ToggleRow("Clicks pass through", detail: "Start new pins see-through for clicks. Unpin from the launcher or here.", isOn: $f.clickThrough)
                 ToggleRow("Controls on hover", isOn: $f.controls)
             }
             SettingsGroup("Appearance", footer: "Applies to windows pinned from now on.") {
-                SliderRow("Largest size", value: $f.maxWidth, in: 200...1200) { "\(Int($0)) pt" }
+                DetailSlider("Largest size", value: $f.maxWidth, in: 200...1200) { "\(Int($0)) pt" }
                 ChoiceRow("Position", value: $f.position, options: PanelPosition.allCases, label: \.title)
                 ChoiceRow("Display", value: $f.display, options: DisplayChoice.allCases, label: \.title)
-                SliderRow("Corner radius", value: $f.radius, in: 0...30) { "\(Int($0)) pt" }
+                DetailSlider("Corner radius", value: $f.radius, in: 0...30) { "\(Int($0)) pt" }
                 ToggleRow("Shadow", isOn: $f.shadow)
-                ToggleRow("Show messages", isOn: $f.toasts)
             }
+            SettingsGroup("Feedback") { ToggleRow("Show messages", isOn: $f.toasts) }
         }
     }
 }

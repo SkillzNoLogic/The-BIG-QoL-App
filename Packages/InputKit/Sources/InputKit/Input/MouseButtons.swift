@@ -87,25 +87,39 @@ private struct MouseButtonsView: View {
     @ObservedObject var f: MouseButtons
     var body: some View {
         SettingsGroup("Buttons", footer: "Give a button a different action in some apps: copy its row with the app menu and choose the apps. A rule for the frontmost app wins over one for every app.") {
-            if f.rules.isEmpty { Text("No buttons yet.").foregroundStyle(.secondary) }
+            if f.rules.isEmpty {
+                EmptyStateView("No buttons yet", message: f.isRunning ? "Click Add Button, then press the mouse button you want to change." : "Turn the feature on, then add a button by pressing it.", symbol: "computermouse")
+                    .listRowTransition()
+            }
             ForEach($f.rules) { $r in
                 SettingsRow("Button \(r.button + 1)", detail: r.button == 2 ? "Middle" : nil) {
                     HStack {
-                        RuleAppsMenu(apps: $r.apps) { f.rules.append(.init(button: r.button, action: r.action, apps: $0)) }
+                        RuleAppsMenu(apps: $r.apps) { c in Motion.animate { f.rules.append(.init(button: r.button, action: r.action, apps: c)) } }
                         ActionPicker(action: $r.action); RemoveButton("Remove button \(r.button + 1)") { f.rules.removeAll { $0.id == r.id } }
                     }
                 }
+                .insetRow().listRowTransition()
             }
-            Button(f.learning ? "Press a mouse button… (click to cancel)" : "Add Button") { f.learning.toggle() }.disabled(!f.isRunning)
-            if !f.isRunning { Text("Turn the feature on to add a button.").font(.caption).foregroundStyle(.secondary) }
+            HStack {
+                Button { f.learning.toggle() } label: {
+                    Label(f.learning ? "Press a mouse button… (click to cancel)" : "Add Button", systemImage: f.learning ? "computermouse.fill" : "plus").pulsing(f.learning)
+                }
+                .glassButtonStyle(prominent: f.learning).disabled(!f.isRunning)
+                if !f.isRunning, !f.rules.isEmpty { Text("Turn the feature on to add a button.").font(.caption).foregroundStyle(.secondary) }
+            }
         }
+        .springAnimation(value: f.rules.map(\.id)).springAnimation(value: f.learning)
         SettingsGroup("Holding a button", footer: "Repeats shortcuts, Back, Forward and commands, for example to step through pages.") {
             ToggleRow(title: "Repeat while held", isOn: $f.repeats)
             if f.repeats {
-                SliderRow("Start repeating after", value: $f.repeatDelay, in: 0.15...1.5) { String(format: "%.2f s", $0) }
-                SliderRow("Repeat every", value: $f.repeatInterval, in: 0.03...0.5) { "\(Int(($0 * 1000).rounded())) ms" }
+                Group {
+                    SliderRow("Start repeating after", value: $f.repeatDelay, in: 0.15...1.5) { String(format: "%.2f s", $0) }
+                    SliderRow("Repeat every", value: $f.repeatInterval, in: 0.03...0.5) { "\(Int(($0 * 1000).rounded())) ms" }
+                }
+                .listRowTransition()
             }
         }
+        .springAnimation(value: f.repeats)
         SettingsGroup("Feedback") {
             ToggleRow(title: "Show what ran", isOn: $f.toast)
             SoundRow(title: "Sound", sound: $f.sound)
@@ -225,13 +239,21 @@ final class MouseAccel: Feature {
 private struct MouseAccelView: View {
     @ObservedObject var f: MouseAccel
     var body: some View {
+        let mice = Array(Set(f.connected + f.excluded)).sorted()
         SettingsGroup("Mice", footer: "Switch a mouse off to give it back macOS's acceleration, for example a drawing tablet or a second mouse.") {
-            if f.connected.isEmpty, f.excluded.isEmpty { Text(f.isRunning ? "No mouse connected." : "Turn this on to see which mice it applies to.").foregroundStyle(.secondary) }
-            ForEach(Array(Set(f.connected + f.excluded)).sorted(), id: \.self) { n in
+            if mice.isEmpty {
+                EmptyStateView(f.isRunning ? "No mouse connected" : "No mice yet", message: f.isRunning ? nil : "Turn this on to see which mice it applies to.", symbol: "computermouse")
+                    .listRowTransition()
+            }
+            ForEach(mice, id: \.self) { n in
                 SettingsRow(n, detail: f.connected.contains(n) ? (f.devices.contains(n) ? "No acceleration" : "macOS acceleration") : "Not connected") {
                     Toggle(n, isOn: Binding(get: { !f.excluded.contains(n) }, set: { on in if on { f.excluded.removeAll { $0 == n } } else if !f.excluded.contains(n) { f.excluded.append(n) } })).toggleStyle(.switch)
                 }
+                .listRowTransition()
             }
+        }
+        .springAnimation(value: mice)
+        SettingsGroup("Feedback") {
             ToggleRow(title: "Tell me when a mouse connects", isOn: $f.notify)
         }
         AppFilterSection(footer: "Outside these apps the mouse keeps macOS's acceleration, for example to remove it only for games. The frontmost app counts.", filter: $f.apps)

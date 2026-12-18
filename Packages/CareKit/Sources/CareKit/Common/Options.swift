@@ -73,9 +73,9 @@ struct ListEditor: View {
     var body: some View {
         ForEach(items, id: \.self) { p in
             HStack {
+                RemoveButton(p) { Motion.animate { items.removeAll { $0 == p } } }
                 Text(label(p)).lineLimit(1).truncationMode(.middle).help(p); Spacer()
-                Button { items.removeAll { $0 == p } } label: { Image(systemName: "minus.circle.fill").symbolRenderingMode(.hierarchical) }.buttonStyle(.borderless).foregroundStyle(.secondary).accessibilityLabel("Remove \(p)")
-            }
+            }.streamIn()
         }
         HStack {
             TextField(placeholder, text: $draft).textFieldStyle(.roundedBorder).onSubmit(add)
@@ -85,5 +85,5 @@ struct ListEditor: View {
         }
     }
     private func add() { if let n = PathRules.normalized(draft) { append(n) }; draft = "" }
-    private func append(_ s: String) { if !items.contains(s) { items.append(s) } }
+    private func append(_ s: String) { if !items.contains(s) { Motion.animate { items.append(s) } } }
 }

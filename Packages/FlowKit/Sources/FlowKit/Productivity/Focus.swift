@@ -147,18 +147,18 @@ struct FocusSettings: View {
         VStack(alignment: .leading, spacing: 18) {
             SettingsGroup("Session") {
                 SliderRow("Focus", value: $f.minutes, in: 5...120) { "\(Int($0)) min" }; SliderRow("Break", value: $f.restMinutes, in: 0...30) { "\(Int($0)) min" }; SliderRow("Rounds", value: $f.rounds, in: 1...8) { "\(Int($0))" }
-                HStack { Button(f.isActive ? "End Session" : "Start Session") { if f.isActive { _ = f.requestEnd() } else { f.begin() } }.disabled(!f.isRunning); if let p = f.plan { Text(FocusPlan.clock(p.state(f.now).left)).monospacedDigit() } }
+                HStack { Button(f.isActive ? "End Session" : "Start Session", systemImage: f.isActive ? "stop.fill" : "play.fill") { if f.isActive { _ = f.requestEnd() } else { f.begin() } }.glassButtonStyle(prominent: !f.isActive).disabled(!f.isRunning); if let p = f.plan { Text(FocusPlan.clock(p.state(f.now).left)).monospacedDigit().numericTransition().springAnimation(value: f.now) } }
+            }
+            SettingsGroup("Distracting apps") { AppListEditor(ids: $f.apps); Toggle("Quit these apps instead of hiding them", isOn: $f.quit) }
+            SettingsGroup("Distracting websites") {
+                ForEach(f.sites, id: \.self) { s in SettingsRow(s) { Button { f.sites.removeAll { $0 == s } } label: { RemoveIcon() }.buttonStyle(.plain).accessibilityLabel("Remove \(s)") } }
+                HStack { TextField("example.com", text: $site).textFieldStyle(.roundedBorder); Button("Add", systemImage: "plus") { f.sites.append(site.trimmed.lowercased()); site = "" }.disabled(!site.contains(".") || f.sites.contains(site.trimmed.lowercased())) }
             }
             SettingsGroup("Goal and alerts") {
                 SliderRow("Daily goal", value: $f.dailyGoal, in: 0...480) { $0 < 1 ? "None" : "\(Int($0)) min" }
                 Toggle("Show messages (breaks, blocked apps)", isOn: $f.notify)
                 SettingsRow("Sound when a phase changes") { Picker("", selection: $f.sound) { Text("None").tag(""); ForEach(FocusFeature.sounds, id: \.self) { Text($0).tag($0) } }.frame(width: 120).onChange(of: f.sound) { if !f.sound.isEmpty { NSSound(named: f.sound)?.play() } } }
                 Toggle("Ask before ending a session early", isOn: $f.confirmEnd)
-            }
-            SettingsGroup("Distracting apps") { AppListEditor(ids: $f.apps); Toggle("Quit these apps instead of hiding them", isOn: $f.quit) }
-            SettingsGroup("Distracting websites") {
-                ForEach(f.sites, id: \.self) { s in SettingsRow(s) { Button("Remove") { f.sites.removeAll { $0 == s } } } }
-                HStack { TextField("example.com", text: $site).textFieldStyle(.roundedBorder); Button("Add", systemImage: "plus") { f.sites.append(site.trimmed.lowercased()); site = "" }.disabled(!site.contains(".") || f.sites.contains(site.trimmed.lowercased())) }
             }
         }
     }
@@ -222,7 +222,7 @@ struct Habit: Codable, Identifiable, Equatable {
 struct HabitsView: View {
     @ObservedObject var f: HabitsFeature; let days: Int
     var body: some View {
-        if f.habits.isEmpty { EmptyState("Add a habit in settings", "flame") }
+        if f.habits.isEmpty { EmptyStateView("No habits yet", message: "Add one in Habit Tracker settings.", symbol: "flame").frame(maxHeight: .infinity) }
         else {
             let today = Calendar.current.startOfDay(for: Date()), keys = (0..<days).reversed().compactMap { Calendar.current.date(byAdding: .day, value: -$0, to: today) }
             ScrollView { VStack(spacing: 6) { ForEach(f.habits) { h in HStack(spacing: 4) {
@@ -243,12 +243,12 @@ struct HabitsSettings: View {
                 ForEach($f.habits) { $h in HStack { TextField("Name", text: $h.name).textFieldStyle(.roundedBorder)
                     ForEach(1...7, id: \.self) { d in let on = h.weekdays.contains(d); Button(Calendar.current.veryShortWeekdaySymbols[d - 1]) { if on { h.weekdays.remove(d) } else { h.weekdays.insert(d) } }.buttonStyle(.plain).frame(width: 20, height: 20).background(on ? Color.accentColor : .clear, in: .circle).foregroundStyle(on ? .white : .secondary).accessibilityLabel(Calendar.current.weekdaySymbols[d - 1]).accessibilityAddTraits(on ? .isSelected : []) }
                     Button { f.delete(h) } label: { Image(systemName: "trash") }.buttonStyle(.plain).accessibilityLabel("Delete \(h.name)") } }
-                HStack { TextField("New habit", text: $name).textFieldStyle(.roundedBorder).onSubmit(add); Button("Add", action: add).disabled(name.trimmed.isEmpty) }
+                HStack { TextField("New habit", text: $name).textFieldStyle(.roundedBorder).onSubmit(add); Button("Add", systemImage: "plus", action: add).glassButtonStyle().disabled(name.trimmed.isEmpty) }
             }
             if !f.habits.isEmpty { SettingsGroup("Last \(f.historyDays) days") { HabitsView(f: f, days: f.historyDays.clamped(to: 7...21)) } }
             SettingsGroup("Display") {
-                SettingsRow("Days in the notch") { Stepper("\(f.widgetDays)", value: $f.widgetDays, in: 3...7) }
-                SettingsRow("Days on this page") { Stepper("\(f.historyDays)", value: $f.historyDays, in: 7...21, step: 7) }
+                SettingsRow("Days in the notch") { CountStepper("\(f.widgetDays)", value: $f.widgetDays, in: 3...7) }
+                SettingsRow("Days on this page") { CountStepper("\(f.historyDays)", value: $f.historyDays, in: 7...21, step: 7) }
                 Toggle("Show streaks", isOn: $f.showStreak)
                 Toggle("Ask before deleting a habit", isOn: $f.confirmDelete)
             }
@@ -325,7 +325,7 @@ struct UsageView: View {
     @ObservedObject var f: TimeTrackerFeature; let days: Int, limit: Int
     var body: some View {
         let t = f.log.top(TimeTrackerFeature.keys(days)), sum = t.reduce(0) { $0 + $1.seconds }, top = t.first?.seconds ?? 1
-        if t.isEmpty { EmptyState("Nothing recorded yet", "chart.pie") }
+        if t.isEmpty { EmptyStateView("Nothing recorded yet", symbol: "chart.pie").frame(maxHeight: .infinity) }
         else { VStack(alignment: .leading, spacing: 5) {
             if f.showTotal { Text("Total \(Dates.duration(sum))").font(.caption.weight(.semibold)) }
             ForEach(t.prefix(limit), id: \.id) { r in HStack(spacing: 6) { Text(r.name).lineLimit(1).frame(width: 100, alignment: .leading); GeometryReader { g in Capsule().fill(Color.secondary.opacity(0.15)).overlay(alignment: .leading) { Capsule().fill(Color.accentColor.gradient).frame(width: max(7, g.size.width * r.seconds / top)) } }.frame(height: 7); Text(Dates.duration(r.seconds)).foregroundStyle(.secondary).frame(width: 52, alignment: .trailing) }.font(.caption) }
@@ -337,10 +337,10 @@ struct TimeSettings: View {
     @ObservedObject var f: TimeTrackerFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            SettingsGroup(footer: "The period chosen here is remembered.") { GlassTabs(items: [1, 7, 30], selection: $f.period, title: { $0 == 1 ? "Today" : "\($0) Days" }, fill: true).accessibilityLabel("Period"); UsageView(f: f, days: f.period, limit: 15).frame(minHeight: 80); HStack { Button("Export…", systemImage: "square.and.arrow.up") { f.export() }; Button("Delete Record…", systemImage: "trash") { f.clear() } } }
+            SettingsGroup(footer: "The period chosen here is remembered.") { GlassTabs(items: [1, 7, 30], selection: $f.period, title: { $0 == 1 ? "Today" : "\($0) Days" }).accessibilityLabel("Period").frame(maxWidth: .infinity); UsageView(f: f, days: f.period, limit: 15).frame(minHeight: 80).springAnimation(value: f.period); HStack { Button("Export…", systemImage: "square.and.arrow.up") { f.export() }.glassButtonStyle(); Button("Delete Record…", systemImage: "trash") { f.clear() }.glassButtonStyle() }.glassGroup() }
             SettingsGroup("Recording") { SliderRow("Stop counting after", value: $f.idleMinutes, in: 1...30) { "\(Int($0)) min" }; SliderRow("Keep", value: $f.keepDays, in: 7...365) { "\(Int($0)) days" } }
             SettingsGroup("Display and alerts") {
-                SettingsRow("Apps in the notch") { Stepper("\(f.widgetCount)", value: $f.widgetCount, in: 1...4) }
+                SettingsRow("Apps in the notch") { CountStepper("\(f.widgetCount)", value: $f.widgetCount, in: 1...4) }
                 Toggle("Show the total time", isOn: $f.showTotal)
                 SliderRow("Message after a day's use of", value: $f.dailyLimit, in: 0...720) { $0 < 1 ? "Off" : Dates.duration($0 * 60) }
             }

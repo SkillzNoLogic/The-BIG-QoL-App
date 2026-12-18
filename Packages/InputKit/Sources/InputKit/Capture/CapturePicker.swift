@@ -67,24 +67,12 @@ struct CapturePickerBar: View {
     var body: some View {
         HStack(spacing: 4) {
             ForEach(CaptureKind.allCases) { k in
-                if k == .record || k == .text { Divider().frame(height: 30).padding(.horizontal, 4) }
-                let on = state.available.contains(k), chosen = state.kind == k
-                Button { state.kind = k } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: k.icon).font(.system(size: 16, weight: .medium)).symbolRenderingMode(.hierarchical).frame(height: 19)
-                        Text(k.title).font(.caption2.weight(chosen ? .semibold : .regular)).lineLimit(1)
-                    }
-                    .frame(width: 58, height: 46).contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(chosen ? Color.white : on ? Color.primary : Color.secondary.opacity(0.6))
-                .toolbarSelection(chosen, in: selection, radius: 23)
-                .disabled(!on).help(on ? "\(k.title) (\(String(k.key)))" : "Turn on \(k.featureTitle) to use this")
-                .accessibilityLabel(k.title).accessibilityAddTraits(chosen ? .isSelected : [])
+                if k == .record || k == .text { Capsule().fill(.secondary.opacity(0.3)).frame(width: 1, height: 30).padding(.horizontal, 4) }
+                kindButton(k)
             }
             if state.kind == .record {
-                Picker("Record", selection: $state.target) { ForEach(ScreenRecorder.Target.allCases, id: \.self) { Text($0.title).tag($0) } }
-                    .pickerStyle(.segmented).labelsHidden().frame(width: 150).padding(.leading, 6)
+                GlassTabs(selection: $state.target, items: ScreenRecorder.Target.allCases.map { ($0, $0.title, nil) })
+                    .fixedSize().padding(.leading, 6).accessibilityLabel("Record")
                     .transition(.scale(scale: 0.92, anchor: .leading).combined(with: .opacity))
             }
             Spacer(minLength: 0)
@@ -97,6 +85,29 @@ struct CapturePickerBar: View {
         .glassGroup()
         .shadow(color: .black.opacity(0.2), radius: 10, y: 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    private func kindButton(_ k: CaptureKind) -> some View {
+        let on = state.available.contains(k), chosen = state.kind == k
+        return Button { state.kind = k } label: {
+            VStack(spacing: 3) {
+                Image(systemName: k.icon).font(.system(size: 16, weight: .medium)).symbolRenderingMode(.hierarchical).frame(height: 19)
+                Text(k.title).font(.caption2.weight(chosen ? .semibold : .regular)).lineLimit(1)
+            }
+            .frame(width: 58, height: 46).contentShape(.rect)
+        }
+        .buttonStyle(.pressable)
+        .foregroundStyle(chosen ? Color.white : on ? Color.primary : Color.secondary.opacity(0.6))
+        // The accent highlight slides between the kinds.
+        .background {
+            if chosen {
+                RoundedRectangle(cornerRadius: 23, style: .continuous).fill(Color.accentColor.gradient)
+                    .matchedGeometryEffect(id: "kind", in: selection)
+                    .shadow(color: Color.accentColor.opacity(0.35), radius: 4, y: 1)
+            }
+        }
+        .hoverLift(1.04)
+        .disabled(!on).help(on ? "\(k.title) (\(String(k.key)))" : "Turn on \(k.featureTitle) to use this")
+        .accessibilityLabel(k.title).accessibilityAddTraits(chosen ? .isSelected : [])
     }
 }
 

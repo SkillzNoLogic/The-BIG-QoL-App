@@ -102,14 +102,18 @@ import QoLCore
 struct StartupView: View {
     @ObservedObject var f: StartupManager
     var body: some View {
+        MainActionCard("Startup items", detail: "Programs that start by themselves at login or boot. Switch off what you don't need.", symbol: "power", color: .orange, busy: f.busy) {
+            Button(f.items.isEmpty ? "List Items" : "Refresh", systemImage: "arrow.clockwise") { f.refresh() }.primaryAction().disabled(f.busy || !f.isRunning)
+        }
         SettingsGroup("Agents and daemons") {
             HStack {
-                Picker("Sort by", selection: $f.sort) { ForEach(["Impact", "Name", "Developer", "Kind"], id: \.self) { Text($0) } }.fixedSize(); Spacer()
-                if f.busy { ProgressView().controlSize(.small) }; Button("Refresh", systemImage: "arrow.clockwise") { f.refresh() }.disabled(f.busy || !f.isRunning)
+                GlassTabs(selection: $f.sort, items: [("Impact", "Impact", "flame"), ("Name", "Name", nil), ("Developer", "Developer", nil), ("Kind", "Kind", nil)])
+                Spacer()
+                if f.busy { ProgressView().controlSize(.small) }
             }
-            if let m = f.message { Label(m, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
-            if f.items.isEmpty, !f.busy { Text("Press Refresh to list them.").foregroundStyle(.secondary) }
-            if f.hiddenCount > 0 { Text("\(f.hiddenCount) hidden by the display options below.").font(.caption).foregroundStyle(.secondary) }
+            if let m = f.message { StatusStrip(m, symbol: "exclamationmark.triangle.fill", color: .orange) }
+            if f.items.isEmpty, !f.busy { EmptyStateView("Nothing listed yet", message: "Press List Items to see what starts by itself.", symbol: "power") }
+            if f.hiddenCount > 0 { HelpText("\(f.hiddenCount) hidden by the display options below.").numericTransition() }
             ForEach(f.sorted) { i in
                 HStack(spacing: 10) {
                     IconTile(Self.symbol(i.kind), color: i.isApple ? .gray : Self.color(i.kind), size: 26)
@@ -117,31 +121,37 @@ struct StartupView: View {
                         HStack(spacing: 6) { Text(i.name).lineLimit(1); if i.isApple { GlassBadge("Apple", color: .orange) }; if i.pid != nil { Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(.green).accessibilityLabel("Running") } }
                         Text([i.kind.rawValue, i.starts, i.developer].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(i.programMissing ? Color.orange : .secondary).lineLimit(1)
                     }.help(i.label)
-                    Spacer(); VStack(alignment: .trailing) { Text(i.impact.text).font(.callout.weight(.medium)); if i.memory > 0 { Text(i.memory.fileSize).font(.caption).foregroundStyle(.secondary) } }
+                    Spacer(); VStack(alignment: .trailing) { Text(i.impact.text).font(.callout.weight(.medium)); if i.memory > 0 { Text(i.memory.fileSize).font(.caption).foregroundStyle(.secondary).monospacedDigit().numericTransition() } }
                     Button { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: i.plist)]) } label: { Image(systemName: "folder") }.buttonStyle(.borderless).foregroundStyle(.secondary).accessibilityLabel("Show in Finder").help("Show in Finder")
                     Toggle("\(i.name) starts by itself", isOn: Binding(get: { i.enabled }, set: { f.set(i, $0) })).labelsHidden().toggleStyle(.switch).disabled(!f.isRunning)
-                }
+                }.streamIn()
             }
         }
-        SettingsGroup("Login items and background items", footer: "macOS lets only its own settings page switch these.") {
-            HStack { Button("Open Login Items Settings") { openSettings(Pane.loginItems) }; Button("List Login Items") { f.loadLoginItems() }; Button("List Background Items…") { f.loadBackground() } }.disabled(!f.isRunning)
-            if let l = f.loginItems { Text(l.isEmpty ? "No login items." : l.joined(separator: ", ")) }
-            ForEach(f.background) { b in HStack(spacing: 10) { IconTile("gearshape.2.fill", color: .indigo, size: 22); VStack(alignment: .leading) { Text(b.name.isEmpty ? b.identifier : b.name); Text([b.type, b.developer].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }; Spacer(); GlassBadge(b.enabled && b.allowed ? "On" : "Off", color: b.enabled && b.allowed ? .green : .secondary) } }
-        }
+        .springAnimation(value: f.sorted.map(\.id))
+        .springAnimation(value: f.busy)
         SettingsGroup("Open in order after login", footer: "Each app waits for its own delay after the one before. Turn off the app's own “open at login” so that it does not start twice.") {
+            if f.delayed.isEmpty { HelpText("Add apps to open them one after another, so login stays quick.") }
             ForEach($f.delayed) { $a in
                 HStack {
+                    RemoveButton(a.name) { Motion.animate { f.delayed.removeAll { $0.id == a.id } } }
                     Image(nsImage: NSWorkspace.shared.icon(forFile: a.path)).resizable().frame(width: 22, height: 22).accessibilityHidden(true)
-                    Text(a.name).lineLimit(1); Spacer(); Stepper("wait \(Int(a.delay)) s", value: $a.delay, in: 0...300, step: 5).fixedSize(); Toggle("Hidden", isOn: $a.hidden)
+                    Text(a.name).lineLimit(1); Spacer(); ValueStepper("wait \(Int(a.delay)) s", value: $a.delay, in: 0...300, step: 5).monospacedDigit().fixedSize(); Toggle("Hidden", isOn: $a.hidden)
                     Button { move(a, -1) } label: { Image(systemName: "arrow.up") }.accessibilityLabel("Move \(a.name) up"); Button { move(a, 1) } label: { Image(systemName: "arrow.down") }.accessibilityLabel("Move \(a.name) down")
-                    Button { f.delayed.removeAll { $0.id == a.id } } label: { Image(systemName: "minus.circle") }.accessibilityLabel("Remove \(a.name)")
-                }.buttonStyle(.borderless)
+                }.buttonStyle(.borderless).streamIn()
             }
-            HStack { Button("Add App…") { if let u = pickApplication() { f.delayed.append(DelayedApp(path: u.path)) } }; Button("Sort by Name") { f.delayed.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }.disabled(f.delayed.count < 2) }
-            SliderRow("Only within", value: Binding(get: { f.loginWindow }, set: { f.loginWindow = $0.rounded() }), in: 2...60) { "\(Int($0)) min" }
-            Text("The list runs only if this app starts within this time after login, so reopening the app later does not open them again.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack { Button("Add App…", systemImage: "plus") { if let u = pickApplication() { Motion.animate { f.delayed.append(DelayedApp(path: u.path)) } } }; Button("Sort by Name") { Motion.animate { f.delayed.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending } } }.disabled(f.delayed.count < 2) }
             SettingsRow("Skip on battery power", detail: "Saves energy when you start the Mac unplugged. “Open My Startup Apps Now” still works.") { Toggle("Skip on battery power", isOn: $f.skipOnBattery).toggleStyle(.switch) }
+            SliderRow("Only within", value: Binding(get: { f.loginWindow }, set: { f.loginWindow = $0.rounded() }), in: 2...60) { "\(Int($0)) min" }
+            HelpText("The list runs only if this app starts within this time after login, so reopening the app later does not open them again.")
         }
+        .springAnimation(value: f.delayed.count)
+        SettingsGroup("Login items and background items", footer: "macOS lets only its own settings page switch these.") {
+            HStack { Button("Open Login Items Settings", systemImage: "gear") { openSettings(Pane.loginItems) }; Button("List Login Items") { f.loadLoginItems() }; Button("List Background Items…") { f.loadBackground() } }.disabled(!f.isRunning)
+            if let l = f.loginItems { Text(l.isEmpty ? "No login items." : l.joined(separator: ", ")).streamIn() }
+            ForEach(f.background) { b in HStack(spacing: 10) { IconTile("gearshape.2.fill", color: .indigo, size: 22); VStack(alignment: .leading) { Text(b.name.isEmpty ? b.identifier : b.name); Text([b.type, b.developer].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }; Spacer(); GlassBadge(b.enabled && b.allowed ? "On" : "Off", color: b.enabled && b.allowed ? .green : .secondary) }.streamIn() }
+        }
+        .springAnimation(value: f.background.count)
+        .springAnimation(value: f.loginItems)
         SettingsGroup("Display", footer: "Hidden items still start as before; this only changes what is listed.") {
             SettingsRow("Show items that belong to macOS", detail: "Turning those off can break parts of the system.") { Toggle("Show items that belong to macOS", isOn: $f.showApple).toggleStyle(.switch) }
             ForEach(StartupItem.Kind.allCases, id: \.self) { k in

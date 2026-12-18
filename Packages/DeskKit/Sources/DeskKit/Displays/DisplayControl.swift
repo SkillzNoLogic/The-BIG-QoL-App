@@ -125,9 +125,17 @@ struct DisplaySlidersWidget: View {
     @ObservedObject var hub: DisplayHub
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if hub.displays.isEmpty { Text(hub.isScanning ? "Looking for displays…" : "No displays").foregroundStyle(.secondary) }
-            ForEach(hub.displays.prefix(max(1, f.widgetRows))) { Row(f: f, m: $0) }
-        }.deskGroup(spacing: 8).padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            if hub.displays.isEmpty {
+                HStack(spacing: 6) {
+                    if hub.isScanning { ProgressView().controlSize(.small) }
+                    Text(hub.isScanning ? "Looking for displays…" : "No displays").foregroundStyle(.secondary)
+                }
+                .transition(.opacity)
+            }
+            ForEach(hub.displays.prefix(max(1, f.widgetRows))) { Row(f: f, m: $0).rowTransition() }
+        }
+        .glassGroup(spacing: 8).padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .springAnimation(value: hub.displays.map(\.id))
     }
     private struct Row: View {
         let f: DisplayControlFeature
@@ -141,7 +149,7 @@ struct DisplaySlidersWidget: View {
                 Image(systemName: "sun.max.fill").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
             }
             .padding(.horizontal, 10).padding(.vertical, 5)
-            .deskSurface(Capsule())
+            .glassSurface(Capsule())
         }
     }
 }
@@ -151,67 +159,116 @@ struct DisplayControlSettings: View {
     @ObservedObject var hub: DisplayHub
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            if !f.isRunning { Text("Turn this on to see your displays.").foregroundStyle(.secondary) }
-            else if hub.displays.isEmpty { HStack { if hub.isScanning { ProgressView().controlSize(.small) }; Text(hub.isScanning ? "Looking for displays…" : "No displays found").foregroundStyle(.secondary) } }
-            ForEach(hub.displays) { DisplayCard(f: f, m: $0) }
-            SettingsGroup("Options") {
-                SettingsRow("Sync brightness", detail: "Moving one slider sets every display.") { Toggle("Sync brightness", isOn: $f.sync).toggleStyle(.switch) }
-                if f.sync { ChoiceRow("Displays that follow", value: $f.syncScope, options: SyncScope.allCases, label: \.title) }
-                SettingsRow("Brightness keys", detail: "Control the display under the pointer. Hold ⇧⌥ for quarter steps.") {
+            SectionHeader("Displays", symbol: "display.2") {
+                if hub.isScanning { ProgressView().controlSize(.small) }
+                GlassIconButton("arrow.clockwise", "Look for displays again") { hub.scan() }.disabled(!f.isRunning || hub.isScanning)
+            }
+            if !f.isRunning { StatusStrip("Turn this on to see and control your displays.", symbol: "power") }
+            else if hub.displays.isEmpty {
+                StatusStrip(hub.isScanning ? "Looking for displays…" : "No displays found", symbol: "display.trianglebadge.exclamationmark", busy: hub.isScanning)
+            }
+            ForEach(hub.displays) { DisplayCard(f: f, m: $0).rowTransition() }
+            SettingsGroup("Brightness keys", footer: "Hold ⇧⌥ for quarter steps.") {
+                SettingsRow("Use the brightness keys", detail: "They control the display under the pointer.") {
                     Toggle("Brightness keys", isOn: $f.handleKeys).toggleStyle(.switch)
                         .onChange(of: f.handleKeys) { if f.isRunning { do { try f.updateKeys() } catch { f.handleKeys = false; Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") } } }
                 }
-                if f.handleKeys { ChoiceRow("Keys and commands control", value: $f.keyTarget, options: BrightnessTarget.allCases, label: \.title) }
-                SliderRow("Lowest brightness from keys", value: $f.floor, in: 0...0.5) { $0 < 0.005 ? "0%" : "\(Int(($0 * 100).rounded()))%" }
-                SettingsRow("Key step", detail: "How far one press goes: a full step is 1/16, like macOS.") {
-                    Picker("Key step", selection: $f.keyStep) { ForEach(BrightnessStep.allCases, id: \.self) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                if f.handleKeys { ChoiceRow("Keys and commands control", value: $f.keyTarget, options: BrightnessTarget.allCases, label: \.title).rowTransition() }
+                TabsRow("Key step", detail: "A full step is 1/16, like macOS.", value: $f.keyStep, options: BrightnessStep.allCases, label: \.title)
+                DetailSlider("Lowest brightness from keys", value: $f.floor, in: 0...0.5) { $0 < 0.005 ? "0%" : "\(Int(($0 * 100).rounded()))%" }
+            }
+            .springAnimation(value: f.handleKeys)
+            SettingsGroup("Several displays") {
+                SettingsRow("Sync brightness", detail: "Moving one slider sets every display.") { Toggle("Sync brightness", isOn: $f.sync).toggleStyle(.switch) }
+                if f.sync {
+                    TabsRow("Displays that follow", value: $f.syncScope, options: SyncScope.allCases, label: { $0 == .all ? "Every display" : "External only" }).rowTransition()
                 }
-                SettingsRow("Dim below the minimum", detail: "After 0%, the keys and the Extra dimming slider darken the picture further. Software only: it does not lower the backlight.") {
+            }
+            .springAnimation(value: f.sync)
+            SettingsGroup("Darker than the minimum", footer: f.extraDim ? "Colour tables also darken the pointer and are invisible in screenshots. Use the overlay if another app resets them." : nil) {
+                SettingsRow("Dim below the minimum", detail: "After 0%, the keys and the Extra dimming slider darken the picture further. Software only.") {
                     Toggle("Dim below the minimum", isOn: $f.extraDim).toggleStyle(.switch).onChange(of: f.extraDim) { if !f.extraDim { hub.displays.forEach { $0.setDim(0) } } }
                 }
                 if f.extraDim {
-                    SettingsRow("Dim with", detail: "Colour tables also darken the pointer and are invisible in screenshots. Use the overlay if another app (f.lux, calibration tools) resets them. Displays that ignore colour tables always use the overlay.") {
-                        Picker("Dim with", selection: $f.dimMethod) { ForEach(DimMethod.allCases, id: \.self) { Text($0.title).tag($0) } }.labelsHidden().fixedSize()
-                            .onChange(of: f.dimMethod) { hub.dimMethod = f.dimMethod }
-                    }
+                    TabsRow("Dim with", value: $f.dimMethod, options: DimMethod.allCases, label: \.title,
+                            symbol: { $0 == .gamma ? "slider.horizontal.below.square.filled.and.square" : "square.fill.on.square.fill" })
+                        .onChange(of: f.dimMethod) { hub.dimMethod = f.dimMethod }
+                        .rowTransition()
                 }
-                Button("Look for displays again") { hub.scan() }.disabled(!f.isRunning || hub.isScanning)
             }
+            .springAnimation(value: f.extraDim)
             SettingsGroup("Feedback") {
                 ToggleRow("Show the level", detail: "A short message with the new brightness after each key press.", isOn: $f.toasts)
                 SoundRow("Sound on key press", value: $f.sound)
                 DetailSlider("Displays in the notch", value: .double($f.widgetRows), in: 1...6, step: 1) { "\(Int($0))" }
             }
         }
+        .springAnimation(value: hub.displays.map(\.id))
+        .springAnimation(value: f.isRunning)
     }
 }
 
+/// One display: name, how it is controlled, big brightness slider, then the other controls DDC/CI offers.
 struct DisplayCard: View {
     @ObservedObject var f: DisplayControlFeature
     @ObservedObject var m: DisplayModel
+    @State private var showName = false
     var body: some View {
-        SettingsGroup(m.name, footer: m.backend == .software ? "This display does not answer DDC/CI, so brightness only darkens the picture." : nil) {
-            SettingsRow("Control") {
-                Label(m.backend.rawValue, systemImage: m.isBuiltin ? "laptopcomputer" : "display").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                IconTile(m.isBuiltin ? "laptopcomputer" : "display", color: m.backend == .software ? .orange : m.isBuiltin ? .gray : .blue, size: 36)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(m.name).font(.headline).lineLimit(1)
+                        if !m.isBuiltin {
+                            GlassIconButton("pencil", "Rename \(m.name)", tint: showName ? .accentColor : nil, size: .mini) { Motion.animate { showName.toggle() } }
+                        }
+                    }
+                    GlassBadge(m.backend.rawValue, color: m.backend == .software ? .orange : .accentColor,
+                               icon: m.backend == .software ? "circle.lefthalf.filled" : m.backend == .ddc ? "cable.connector" : "checkmark.seal")
+                }
+                Spacer()
+                Text(percent(m.brightness)).font(.title2.weight(.semibold)).monospacedDigit()
+                    .numericTransition().springAnimation(value: percent(m.brightness), Motion.snappy)
+                    .accessibilityHidden(true)
             }
-            if !m.isBuiltin { DisplayNameField(id: m.id, systemName: m.systemName, current: m.name) }
-            SliderRow("Brightness", value: Binding(get: { m.brightness }, set: { f.setBrightness($0, on: m) }), in: 0...1, format: percent)
-            if let c = m.contrast { SliderRow("Contrast", value: Binding(get: { c }, set: { m.setContrast($0) }), in: 0...1, format: percent) }
-            if let v = m.volume { SliderRow("Volume", value: Binding(get: { v }, set: { m.setVolume($0) }), in: 0...1, format: percent) }
-            if f.extraDim { SliderRow("Extra dimming", value: Binding(get: { m.dim }, set: { m.setDim($0) }), in: 0...BrightnessScale.maxDim, format: percent) }
+            HStack(spacing: 10) {
+                Image(systemName: "sun.min.fill").foregroundStyle(.secondary).accessibilityHidden(true)
+                Slider(value: Binding(get: { m.brightness }, set: { f.setBrightness($0, on: m) }), in: 0...1).accessibilityLabel("Brightness of \(m.name)")
+                Image(systemName: "sun.max.fill").foregroundStyle(.secondary).accessibilityHidden(true)
+            }
+            if showName, !m.isBuiltin { DisplayNameField(id: m.id, systemName: m.systemName, current: m.name).rowTransition() }
+            if m.contrast != nil || m.volume != nil || f.extraDim {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let c = m.contrast { DetailSlider("Contrast", value: Binding(get: { c }, set: { m.setContrast($0) }), in: 0...1, format: percent) }
+                    if let v = m.volume { DetailSlider("Volume", value: Binding(get: { v }, set: { m.setVolume($0) }), in: 0...1, format: percent) }
+                    if f.extraDim { DetailSlider("Extra dimming", value: Binding(get: { m.dim }, set: { m.setDim($0) }), in: 0...BrightnessScale.maxDim, format: percent).rowTransition() }
+                }
+            }
             if m.hasDDC {
-                SettingsRow("Input", detail: "Switching away may leave this Mac without a picture on this display.") {
-                    Menu(m.input.map { v in InputSource(rawValue: v)?.title ?? String(format: "Input 0x%02X", v) } ?? "Choose") {
+                HStack(spacing: 8) {
+                    Menu {
                         ForEach(InputSource.allCases) { i in
                             Button(i.title) { if i.rawValue != m.input, confirm("Switch \(m.name) to \(i.title)?", "Use the monitor's own buttons to come back if the picture is gone.", button: "Switch", destructive: false) { m.setInput(i.rawValue) } }
                         }
-                    }.fixedSize()
-                }
-                SettingsRow("Power") {
-                    Button("Turn Off…", systemImage: "power") { if confirm("Turn off \(m.name)?", "Some monitors can only be turned on again with their power button.", button: "Turn Off") { m.powerOff() } }.labelStyle(.titleAndIcon)
+                    } label: {
+                        Label(m.input.map { v in InputSource(rawValue: v)?.title ?? String(format: "Input 0x%02X", v) } ?? "Input", systemImage: "rectangle.connected.to.line.below")
+                    }
+                    .fixedSize().help("Switching away may leave this Mac without a picture on this display.")
+                    Spacer()
+                    Button("Turn Off…", systemImage: "power", role: .destructive) { if confirm("Turn off \(m.name)?", "Some monitors can only be turned on again with their power button.", button: "Turn Off") { m.powerOff() } }
+                        .labelStyle(.titleAndIcon)
                 }
             }
+            if m.backend == .software {
+                Label("This display does not answer DDC/CI, so brightness only darkens the picture.", systemImage: "info.circle")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
+        .padding(16)
+        .glassCard()
+        .springAnimation(value: showName)
+        .springAnimation(value: f.extraDim)
     }
     private func percent(_ v: Double) -> String { "\(Int((v * 100).rounded()))%" }
 }

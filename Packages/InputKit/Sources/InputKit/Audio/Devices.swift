@@ -223,11 +223,13 @@ final class AudioSwitcher: Feature {
 private struct DeviceTile: View {
     @ObservedObject var f: AudioSwitcher
     @ObservedObject var system: AudioSystem
+    @Namespace private var ns
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             column("Output", f.visible(system.outputs), system.defaultOutput, false)
             column("Microphone", f.visible(system.inputs), system.defaultInput, true)
         }
+        .springAnimation(value: system.defaultOutput).springAnimation(value: system.defaultInput)
     }
     private func column(_ t: String, _ l: [AudioDeviceInfo], _ current: String?, _ input: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -235,16 +237,20 @@ private struct DeviceTile: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(l) { d in
+                        let on = d.uid == current
                         Button { f.select(d, input: input) } label: {
                             HStack(spacing: 6) {
-                                Image(systemName: d.uid == current ? "checkmark.circle.fill" : d.icon).symbolRenderingMode(.hierarchical)
-                                    .foregroundStyle(d.uid == current ? Color.accentColor : .secondary).frame(width: 16)
+                                Image(systemName: on ? "checkmark.circle.fill" : d.icon).symbolRenderingMode(.hierarchical)
+                                    .foregroundStyle(on ? Color.accentColor : .secondary).frame(width: 16).contentTransition(.symbolEffect(.replace))
                                 Text(d.name).lineLimit(1); Spacer(minLength: 0)
                             }
                             .padding(.horizontal, 6).padding(.vertical, 3)
-                            .background(d.uid == current ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: 8, style: .continuous))
+                            // The highlight slides to the device in use.
+                            .background {
+                                if on { RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor.opacity(0.16)).matchedGeometryEffect(id: "current-\(input)", in: ns) }
+                            }
                             .contentShape(.rect)
-                        }.buttonStyle(.plain).font(.callout).accessibilityAddTraits(d.uid == current ? .isSelected : [])
+                        }.buttonStyle(.pressable).font(.callout).accessibilityAddTraits(on ? .isSelected : [])
                     }
                 }
             }
@@ -255,7 +261,7 @@ struct AudioSwitcherView: View {
     @ObservedObject var f: AudioSwitcher
     @ObservedObject var system: AudioSystem
     var body: some View {
-        if !f.isRunning { SettingsGroup { Text("Turn this on to see your devices.").foregroundStyle(.secondary) } }
+        if !f.isRunning { SettingsGroup { EmptyStateView("Audio Switcher is off", message: "Turn this on to see your devices.", symbol: "hifispeaker.2") } }
         else {
             section("Outputs", system.outputs, system.defaultOutput, false, $f.outputPriority)
             section("Microphones", system.inputs, system.defaultInput, true, $f.inputPriority)
@@ -268,25 +274,29 @@ struct AudioSwitcherView: View {
                     }.frame(width: 220)
                 }
             }
-            DisconnectSection(f: f, system: system)
             SettingsGroup("Behaviour") {
                 ToggleRow(title: "Favourites take over when they connect", isOn: $f.autoSwitch)
-                ToggleRow(title: "Tell me when it switches by itself", isOn: $f.notifyAuto)
                 ToggleRow(title: "Show the device when I switch", isOn: $f.toast)
+                ToggleRow(title: "Tell me when it switches by itself", isOn: $f.notifyAuto)
                 ToggleRow(title: "“Next” only steps through favourites", detail: "When none is connected, it steps through every device.", isOn: $f.cycleFavourites)
             }
+            DisconnectSection(f: f, system: system)
             SettingsGroup("Hidden devices", footer: "Hidden devices are left out of “Next Output”, “Next Microphone”, the device commands and the notch, for example virtual devices you never pick by hand.") {
+                if f.hidden.isEmpty { Label("No hidden devices", systemImage: "eye").font(.caption).foregroundStyle(.secondary).listRowTransition() }
                 ForEach(f.hidden, id: \.self) { uid in
                     HStack {
                         Label(system.device(uid)?.name ?? "\(f.names[uid] ?? uid) (disconnected)", systemImage: system.device(uid)?.icon ?? "bolt.slash").lineLimit(1)
                         Spacer()
                         RemoveButton("Show \(f.names[uid] ?? uid) again") { f.hidden.removeAll { $0 == uid } }
                     }
+                    .insetRow().listRowTransition()
                 }
-                Menu("Hide a Device") {
-                    ForEach(system.devices.filter { !f.hidden.contains($0.uid) }) { d in Button(d.name) { f.hidden.append(d.uid) } }
-                }.frame(width: 150)
+                Menu {
+                    ForEach(system.devices.filter { !f.hidden.contains($0.uid) }) { d in Button(d.name) { Motion.animate { f.hidden.append(d.uid) } } }
+                } label: { Label("Hide a Device", systemImage: "eye.slash") }
+                .fixedSize()
             }
+            .springAnimation(value: f.hidden)
         }
     }
     private func section(_ t: String, _ l: [AudioDeviceInfo], _ current: String?, _ input: Bool, _ p: Binding<[String]>) -> some View {
@@ -295,30 +305,40 @@ struct AudioSwitcherView: View {
             ForEach(Array(starred.enumerated()), id: \.element) { i, uid in
                 HStack {
                     star(true, f.names[uid] ?? uid) { p.wrappedValue.removeAll { $0 == uid } }
-                    Text("\(i + 1).").monospacedDigit().foregroundStyle(.secondary)
+                    Text("\(i + 1).").monospacedDigit().numericTransition().foregroundStyle(.secondary)
                     name(system.device(uid), uid, current)
                     Spacer()
-                    Button { p.wrappedValue.swapAt(i, i - 1) } label: { Image(systemName: "chevron.up") }.buttonStyle(.plain).disabled(i == 0).accessibilityLabel("Move up")
-                    Button { p.wrappedValue.swapAt(i, i + 1) } label: { Image(systemName: "chevron.down") }.buttonStyle(.plain).disabled(i == starred.count - 1).accessibilityLabel("Move down")
+                    HStack(spacing: 2) {
+                        Button { Motion.animate { p.wrappedValue.swapAt(i, i - 1) } } label: { Image(systemName: "chevron.up").frame(width: 16, height: 16) }.disabled(i == 0).accessibilityLabel("Move up")
+                        Button { Motion.animate { p.wrappedValue.swapAt(i, i + 1) } } label: { Image(systemName: "chevron.down").frame(width: 16, height: 16) }.disabled(i == starred.count - 1).accessibilityLabel("Move down")
+                    }
+                    .buttonStyle(.pressable).foregroundStyle(.secondary)
                     use(system.device(uid), current, input)
                 }
+                .insetRow().listRowTransition()
             }
             ForEach(rest) { d in
                 HStack { star(false, d.name) { p.wrappedValue.append(d.uid) }; name(d, d.uid, current); Spacer(); use(d, current, input) }
+                    .padding(.horizontal, 8).listRowTransition()
             }
-            if starred.isEmpty, rest.isEmpty { Text("None connected.").foregroundStyle(.secondary) }
+            if starred.isEmpty, rest.isEmpty { EmptyStateView("None connected", symbol: input ? "mic.slash" : "speaker.slash") }
         }
+        .springAnimation(value: p.wrappedValue).springAnimation(value: l.map(\.uid)).springAnimation(value: current)
     }
     private func star(_ on: Bool, _ n: String, _ a: @escaping () -> Void) -> some View {
-        Button(action: a) { Image(systemName: on ? "star.fill" : "star").contentTransition(.symbolEffect(.replace)) }.buttonStyle(.plain).foregroundStyle(on ? .yellow : .secondary).accessibilityLabel(on ? "Remove \(n) from favourites" : "Add \(n) to favourites")
+        Button { Motion.animate(a) } label: { Image(systemName: on ? "star.fill" : "star").contentTransition(.symbolEffect(.replace)).bounceOn(on) }
+            .buttonStyle(.pressable).foregroundStyle(on ? .yellow : .secondary).accessibilityLabel(on ? "Remove \(n) from favourites" : "Add \(n) to favourites")
     }
     private func name(_ d: AudioDeviceInfo?, _ uid: String, _ current: String?) -> some View {
         Label(d?.name ?? "\(f.names[uid] ?? uid) (disconnected)", systemImage: d?.icon ?? "bolt.slash").foregroundStyle(d == nil ? .secondary : .primary).lineLimit(1)
     }
     @ViewBuilder private func use(_ d: AudioDeviceInfo?, _ current: String?, _ input: Bool) -> some View {
         if let d {
-            if d.uid == current { Label("In use", systemImage: "checkmark.circle.fill").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary) }
-            else { Button("Use") { f.select(d, input: input) }.glassButtonStyle().controlSize(.small) }
+            if d.uid == current {
+                Label("In use", systemImage: "checkmark.circle.fill").symbolRenderingMode(.hierarchical).foregroundStyle(.green).font(.callout)
+                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+            }
+            else { Button("Use") { f.select(d, input: input) }.glassButtonStyle().controlSize(.small).transition(.opacity) }
         }
     }
 }
@@ -328,25 +348,29 @@ private struct DisconnectSection: View {
     @ObservedObject var system: AudioSystem
     var body: some View {
         SettingsGroup("When headphones disconnect", footer: "Applies to the output that plays next, so sound does not suddenly come out of the speakers.") {
-            SettingsRow("Then") {
-                Picker("When headphones disconnect", selection: $f.disconnectMode) { ForEach(DisconnectGuard.Mode.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 180)
-            }
-            if f.disconnectMode == .lower { SliderRow("Lower to", value: $f.disconnectLevel, in: 0...0.6) { "\(Int(($0 * 100).rounded()))%" } }
+            TabsRow(title: "Then", selection: $f.disconnectMode, items: [(DisconnectGuard.Mode.off, "Do nothing", nil), (.lower, "Lower", nil), (.mute, "Mute", nil)])
+            if f.disconnectMode == .lower { SliderRow("Lower to", value: $f.disconnectLevel, in: 0...0.6) { "\(Int(($0 * 100).rounded()))%" }.listRowTransition() }
             if f.disconnectMode != .off {
-                SettingsRow("Watch", detail: f.guardedOutputs.isEmpty ? "Any headphones: Bluetooth audio and outputs named as headphones." : nil) {
-                    Menu("Add Output") {
-                        ForEach(system.outputs.filter { !f.guardedOutputs.contains($0.uid) }) { d in Button(d.name) { f.guardedOutputs.append(d.uid) } }
-                    }.frame(width: 130)
-                }
-                ForEach(f.guardedOutputs, id: \.self) { uid in
-                    HStack {
-                        Label(system.device(uid)?.name ?? "\(f.names[uid] ?? uid) (disconnected)", systemImage: system.device(uid)?.icon ?? "bolt.slash").lineLimit(1)
-                        Spacer()
-                        RemoveButton("Stop watching \(f.names[uid] ?? uid)") { f.guardedOutputs.removeAll { $0 == uid } }
+                Group {
+                    SettingsRow("Watch", detail: f.guardedOutputs.isEmpty ? "Any headphones: Bluetooth audio and outputs named as headphones." : nil) {
+                        Menu {
+                            ForEach(system.outputs.filter { !f.guardedOutputs.contains($0.uid) }) { d in Button(d.name) { Motion.animate { f.guardedOutputs.append(d.uid) } } }
+                        } label: { Label("Add Output", systemImage: "plus") }
+                        .fixedSize()
+                    }
+                    ForEach(f.guardedOutputs, id: \.self) { uid in
+                        HStack {
+                            Label(system.device(uid)?.name ?? "\(f.names[uid] ?? uid) (disconnected)", systemImage: system.device(uid)?.icon ?? "bolt.slash").lineLimit(1)
+                            Spacer()
+                            RemoveButton("Stop watching \(f.names[uid] ?? uid)") { f.guardedOutputs.removeAll { $0 == uid } }
+                        }
+                        .insetRow().listRowTransition()
                     }
                 }
+                .listRowTransition()
             }
         }
+        .springAnimation(value: f.disconnectMode).springAnimation(value: f.guardedOutputs)
     }
 }
 
@@ -524,13 +548,14 @@ struct MicMutedIndicator: View {
             Image(systemName: "mic.slash.fill").font(.system(size: 13 * dot / 28, weight: .semibold)).foregroundStyle(.white)
                 .frame(width: dot, height: dot).contentShape(.circle)
         }
-        .buttonStyle(.plain).modifier(RedGlass())
+        .buttonStyle(.pressable).modifier(RedGlass()).hoverLift(1.06)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .help("Microphone muted. Click to turn it on.").accessibilityLabel("Turn microphone on")
     }
+    /// `glassSurface` tints too lightly for a warning, so the red is stronger here; same fallback switch as QoLCore.
     private struct RedGlass: ViewModifier {
         func body(content: Content) -> some View {
-            if #available(macOS 26, *) { content.glassEffect(.regular.tint(.red).interactive(), in: .circle) }
+            if #available(macOS 26, *), !GlassStyle.forceFallback { content.glassEffect(.regular.tint(.red).interactive(), in: .circle) }
             else { content.background(Color.red.gradient, in: .circle).overlay(Circle().strokeBorder(.white.opacity(0.3), lineWidth: 0.5)) }
         }
     }
@@ -543,33 +568,48 @@ private struct MicTile: View {
                 Image(systemName: f.isMuted ? "mic.slash.fill" : "mic.fill").font(.title2).symbolRenderingMode(.hierarchical)
                     .foregroundStyle(f.isMuted ? .red : .primary).contentTransition(.symbolEffect(.replace))
                     .frame(width: 42, height: 42).glassSurface(Circle(), tint: f.isMuted ? .red : nil, interactive: true)
-                Text(f.isMuted ? (f.unconfirmed.isEmpty ? "Muted" : "Not all muted") : "On").font(.callout)
+                Text(f.isMuted ? (f.unconfirmed.isEmpty ? "Muted" : "Not all muted") : "On").font(.callout).contentTransition(.interpolate)
             }.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(.rect)
-        }.buttonStyle(.plain).springAnimation(value: f.isMuted).accessibilityLabel(f.isMuted ? "Unmute microphone" : "Mute microphone")
+        }.buttonStyle(.pressable).hoverLift().springAnimation(value: f.isMuted).accessibilityLabel(f.isMuted ? "Unmute microphone" : "Mute microphone")
     }
 }
 private struct MicMuteView: View {
     @ObservedObject var f: MicMute
     var body: some View {
         SettingsGroup {
-            SettingsRow("Microphone") {
-                Button { f.toggle() } label: { Label(f.isMuted ? "Unmute" : "Mute", systemImage: f.isMuted ? "mic.fill" : "mic.slash.fill") }
-                    .glassButtonStyle(prominent: f.isMuted).tint(f.isMuted ? .red : nil).disabled(!f.isRunning)
+            HStack(spacing: 14) {
+                Button { f.toggle() } label: {
+                    Image(systemName: f.isMuted ? "mic.slash.fill" : "mic.fill").font(.title2).symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(f.isMuted ? .red : .primary).contentTransition(.symbolEffect(.replace))
+                        .frame(width: 46, height: 46).glassSurface(Circle(), tint: f.isMuted ? .red : nil, interactive: true).contentShape(.circle)
+                }
+                .buttonStyle(.pressable).hoverLift(1.05).disabled(!f.isRunning)
+                .accessibilityLabel(f.isMuted ? "Unmute microphone" : "Mute microphone")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(f.isMuted ? "Microphone muted" : "Microphone on").font(.headline).contentTransition(.interpolate)
+                    Text(f.isRunning ? "Click to \(f.isMuted ? "unmute" : "mute")." : "Turn the feature on to mute.").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            if f.isMuted, !f.unconfirmed.isEmpty {
+                StatusStrip("Not confirmed muted: \(f.unconfirmed.joined(separator: ", ")). Its controls did not report muted or zero volume, so it may still pick up sound.",
+                            symbol: "exclamationmark.triangle.fill", color: .orange)
             }
             ToggleRow(title: "Mute when this starts", detail: "For example, every time the app opens.", isOn: $f.muteOnStart)
-            if f.isMuted, !f.unconfirmed.isEmpty {
-                Label("Not confirmed muted: \(f.unconfirmed.joined(separator: ", ")). Its controls did not report muted or zero volume, so it may still pick up sound.", systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-            }
         }
+        .springAnimation(value: f.isMuted).springAnimation(value: f.unconfirmed)
         SettingsGroup("Indicator", footer: "Click the red button to turn the microphone back on.") {
-            SettingsRow("Show a red button while muted") { Toggle("Show a red button while muted", isOn: $f.showIndicator).toggleStyle(.switch) }
+            ToggleRow(title: "Show a red button while muted", isOn: $f.showIndicator)
             if f.showIndicator {
-                SpotRow(title: "Place", spot: $f.indicatorSpot)
-                DisplayRow(title: "Display", display: $f.indicatorDisplay)
-                SliderRow("Size", value: $f.indicatorSize, in: 24...80) { "\(Int($0)) pt" }
+                Group {
+                    SpotRow(title: "Place", spot: $f.indicatorSpot)
+                    DisplayRow(title: "Display", display: $f.indicatorDisplay)
+                    SliderRow("Size", value: $f.indicatorSize, in: 24...80) { "\(Int($0)) pt" }
+                }
+                .listRowTransition()
             }
         }
+        .springAnimation(value: f.showIndicator)
         SettingsGroup("Feedback") {
             ToggleRow(title: "Show a message when it changes", isOn: $f.toast)
             SoundRow(title: "Sound when muted", sound: $f.muteSound)

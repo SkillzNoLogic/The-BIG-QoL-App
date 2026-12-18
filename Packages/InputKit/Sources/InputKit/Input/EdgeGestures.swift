@@ -157,23 +157,25 @@ private struct EdgeGesturesView: View {
                     })) { ForEach(EdgeAction.Kind.allCases, id: \.self) { Text($0.title).tag($0) } }.labelsHidden().frame(width: 130)
                 }
                 if case .custom(let inc, let dec) = f.actions[e] {
-                    SettingsRow(e.increaseTitle) { ActionPicker(action: Binding(get: { inc }, set: { f.actions[e] = .custom(increase: $0, decrease: dec) })) }
-                    SettingsRow(e.decreaseTitle) { ActionPicker(action: Binding(get: { dec }, set: { f.actions[e] = .custom(increase: inc, decrease: $0) })) }
+                    VStack(spacing: 8) {
+                        SettingsRow(e.increaseTitle) { ActionPicker(action: Binding(get: { inc }, set: { f.actions[e] = .custom(increase: $0, decrease: dec) })) }
+                        SettingsRow(e.decreaseTitle) { ActionPicker(action: Binding(get: { dec }, set: { f.actions[e] = .custom(increase: inc, decrease: $0) })) }
+                    }
+                    .insetRow().listRowTransition()
                 }
             }
         }
-        SettingsGroup("Sensitivity") {
-            SliderRow("Edge width", value: $f.zone, in: 0.04...0.15) { "\(Int(($0 * 100).rounded()))%" }
-            SliderRow("Slide per step", value: $f.step, in: 0.02...0.12) { "\(Int(($0 * 100).rounded()))%" }
-            SettingsRow("Fine volume and brightness", detail: "Quarter steps, as with ⌥⇧.") { Toggle("Fine steps", isOn: $f.fine).toggleStyle(.switch).labelsHidden() }
-            SettingsRow("Most steps per flick", detail: "Limits how far one quick flick can go.") {
-                Picker("Most steps per flick", selection: $f.maxSteps) { ForEach([1, 2, 4, 8, 16], id: \.self) { Text("\($0)").tag($0) } }.frame(width: 80)
-            }
-        }
+        .springAnimation(value: TrackpadEdge.allCases.map { f.actions[$0].kind })
         SettingsGroup("Behaviour") {
             ToggleRow(title: "Reverse direction", detail: "Slide left or down to increase.", isOn: $f.reverse)
+            ToggleRow(title: "Fine volume and brightness", detail: "Quarter steps, as with ⌥⇧.", isOn: $f.fine)
             ToggleRow(title: "Haptic tap on every step", detail: "Force Touch trackpads only.", isOn: $f.haptic)
         }
         AppFilterSection(footer: "The frontmost app counts.", filter: $f.apps)
+        SettingsGroup("Advanced", footer: "The most steps limits how far one quick flick can go.") {
+            SliderRow("Edge width", value: $f.zone, in: 0.04...0.15) { "\(Int(($0 * 100).rounded()))%" }
+            SliderRow("Slide per step", value: $f.step, in: 0.02...0.12) { "\(Int(($0 * 100).rounded()))%" }
+            TabsRow(title: "Most steps per flick", selection: $f.maxSteps, items: [1, 2, 4, 8, 16].map { ($0, "\($0)", nil) })
+        }
     }
 }

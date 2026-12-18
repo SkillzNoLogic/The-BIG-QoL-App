@@ -213,11 +213,12 @@ struct QuitGuardHUD: View {
                 .onAppear { withAnimation(.linear(duration: duration)) { filled = true } }
             } else {
                 Image(systemName: "hand.raised.fill").symbolRenderingMode(.hierarchical).foregroundStyle(ring.color).accessibilityHidden(true)
+                    .bounce(on: text)
             }
             Text(text).font(.callout.weight(.medium)).lineLimit(1)
         }
         .padding(.horizontal, 18).padding(.vertical, 10)
-        .deskSurface(Capsule())
+        .glassSurface(Capsule())
         .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -228,34 +229,40 @@ struct QuitGuardSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsGroup(footer: footer) {
-                SettingsRow("To quit or close") {
-                    Picker("To quit or close", selection: $f.mode) { ForEach(QuitGuard.Mode.allCases) { Text($0.title).tag($0) } }.fixedSize()
-                }
+                GlassTabs(selection: $f.mode, items: QuitGuard.Mode.allCases.map { ($0, $0.shortTitle, $0.symbol) })
+                    .accessibilityElement(children: .contain).accessibilityLabel("To quit or close")
                 switch f.mode {
-                case .hold: SliderRow("Hold for", value: $f.holdMs, in: 200...2000) { "\(Int($0)) ms" }
-                case .doublePress: SliderRow("Second press within", value: $f.doubleMs, in: 200...1500) { "\(Int($0)) ms" }
+                case .hold: DetailSlider("Hold for", value: $f.holdMs, in: 200...2000) { "\(Int($0)) ms" }.transition(.opacity)
+                case .doublePress: DetailSlider("Second press within", value: $f.doubleMs, in: 200...1500) { "\(Int($0)) ms" }.transition(.opacity)
                 case .modifier: EmptyView()
                 }
                 ToggleRow("Guard ⌘Q", isOn: $f.guardQuit)
                 ToggleRow("Also guard ⌘W", detail: "Closing windows and tabs. Off at first because ⌘W is pressed far more often.", isOn: $f.guardClose)
-                SoundRow("Sound when it goes through", value: $f.sound)
+            }
+            .springAnimation(value: f.mode)
+            SettingsGroup("Apps") { ScopeRow(scope: $f.scope) }
+            if f.scope == .allExcept {
+                AppListEditor("Not guarded", apps: $f.excluded, empty: "Every app is guarded",
+                              footer: "An accidental ⌘Q costs the most in the app you did not think of. Add apps you quit often on purpose.")
+                    .transition(.opacity)
+            } else {
+                AppListEditor("Guarded apps", apps: $f.included, empty: "No apps yet: nothing is guarded").transition(.opacity)
             }
             SettingsGroup("Hint") {
                 ToggleRow("Show a hint", isOn: $f.showHUD)
                 if f.showHUD {
-                    ChoiceRow("Position", value: $f.hudPosition, options: PanelPosition.allCases, label: \.title)
-                    ChoiceRow("Display", value: $f.hudDisplay, options: DisplayChoice.allCases, label: \.title)
-                    ColorRow("Progress colour", value: $f.ringColor, supportsOpacity: false)
+                    Group {
+                        ChoiceRow("Position", value: $f.hudPosition, options: PanelPosition.allCases, label: \.title)
+                        ChoiceRow("Display", value: $f.hudDisplay, options: DisplayChoice.allCases, label: \.title)
+                        ColorRow("Progress colour", value: $f.ringColor, supportsOpacity: false)
+                    }
+                    .rowTransition()
                 }
             }
-            SettingsGroup("Apps") { ChoiceRow("Applies to", value: $f.scope, options: AppScope.allCases, label: \.title) }
-            if f.scope == .allExcept {
-                AppListEditor("Not guarded", apps: $f.excluded, empty: "Every app is guarded",
-                              footer: "Every app is guarded unless it is listed here: an accidental ⌘Q costs the most in the app you did not think of. Add apps you quit often on purpose.")
-            } else {
-                AppListEditor("Guarded apps", apps: $f.included, empty: "No apps yet: nothing is guarded")
-            }
+            .springAnimation(value: f.showHUD)
+            SettingsGroup("Feedback") { SoundRow("Sound when it goes through", value: $f.sound) }
         }
+        .springAnimation(value: f.scope)
     }
     private var footer: String {
         switch f.mode {
@@ -264,4 +271,10 @@ struct QuitGuardSettings: View {
         case .modifier: "Plain ⌘Q does nothing; ⌥⌘Q quits. ⇧ and ⌃ are not offered because ⇧⌘Q logs out and ⌃⌘Q locks the screen."
         }
     }
+}
+
+extension QuitGuard.Mode {
+    /// For tabs.
+    var shortTitle: String { switch self { case .hold: "Hold"; case .doublePress: "Press twice"; case .modifier: "Add ⌥" } }
+    var symbol: String { switch self { case .hold: "hand.tap"; case .doublePress: "2.circle"; case .modifier: "keyboard" } }
 }

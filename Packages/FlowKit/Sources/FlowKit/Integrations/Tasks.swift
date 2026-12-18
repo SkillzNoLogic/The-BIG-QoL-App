@@ -64,9 +64,11 @@ struct TaskList: View {
                             if let complete { Button { complete(r) } label: { Image(systemName: "circle").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary) }.buttonStyle(.plain).accessibilityLabel("Complete \(r.title)") }
                             Button { if let u = r.url { NSWorkspace.shared.open(u) } } label: { Text(r.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading) }.buttonStyle(.plain).disabled(r.url == nil)
                             Text(r.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                        }.font(.caption)
+                        }.font(.caption).rowTransition()
                     }
                 }
+                // Completed tasks fade out and new ones slide in.
+                .springAnimation(value: rows.map(\.id))
             }
         }.padding(6)
     }

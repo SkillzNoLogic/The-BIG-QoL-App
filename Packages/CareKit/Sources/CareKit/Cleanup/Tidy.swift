@@ -135,6 +135,26 @@ enum Tidy {
 struct TidyView: View {
     @ObservedObject var f: AutoTidy
     var body: some View {
+        let count = f.preview?.count ?? 0
+        MainActionCard(count > 0 ? "\(count) file\(count == 1 ? "" : "s") ready to sort" : "Sort loose files into folders",
+                       detail: "Preview first: you see where each file goes. Nothing is ever deleted or overwritten, and Undo puts files back.",
+                       symbol: "tray.and.arrow.down", color: .blue) {
+            if count > 0 { Button("Preview Again") { f.showPreview() }.disabled(!f.isRunning); Button("Sort \(count) Files", systemImage: "arrow.right.doc.on.clipboard") { f.tidy() }.primaryAction().disabled(!f.isRunning) }
+            else { Button("Preview", systemImage: "eye") { f.showPreview() }.primaryAction().disabled(!f.isRunning) }
+        }
+        SettingsGroup("Preview") {
+            if let p = f.preview {
+                if p.isEmpty { EmptyStateView("Nothing to sort", message: "Every file already has a place, or is newer than the safety delay.", symbol: "checkmark.seal").bounceOnAppear() } else {
+                    ScrollView { LazyVStack(alignment: .leading, spacing: 4) { ForEach(p, id: \.from) { m in
+                        HStack { Image(nsImage: ReviewList.kindIcon(URL(fileURLWithPath: m.from))).resizable().frame(width: 16, height: 16).accessibilityHidden(true)
+                            Text((m.from as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle); Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                            Label(((m.to as NSString).deletingLastPathComponent as NSString).lastPathComponent, systemImage: "folder.fill").foregroundStyle(.secondary); Spacer() }.streamIn() } } }.frame(height: min(260, CGFloat(p.count) * 22 + 8))
+                }
+            } else { HelpText("Preview to see which files would move, and where.") }
+            if let m = f.message { StatusStrip(m, symbol: "checkmark.circle.fill", color: .green).bounceOnAppear().streamIn() }
+            HStack { Spacer(); Button("Undo Last", systemImage: "arrow.uturn.backward") { f.undo() }.disabled(f.last.isEmpty || !f.isRunning) }
+        }
+        .springAnimation(value: f.preview?.count).springAnimation(value: f.message)
         SettingsGroup("Folders") {
             FolderPicker(paths: $f.folders)
         }
@@ -142,6 +162,18 @@ struct TidyView: View {
             SettingsRow("Tidy automatically", detail: "With the rules below. Nothing is ever deleted or overwritten.") { Toggle("Tidy automatically", isOn: Binding(get: { f.automatic }, set: f.setAutomatic)).toggleStyle(.switch) }
             SliderRow("Every", value: Binding(get: { f.interval }, set: f.setInterval), in: 1...24) { "\(Int($0)) h" }.disabled(!f.automatic)
             SettingsRow("Show a message after sorting") { Toggle("Show a message after sorting", isOn: $f.notify).toggleStyle(.switch) }
+        }
+        SettingsGroup("Rules", footer: "The first rule that fits is used. Separate file types with spaces. Folders are created inside the folder being tidied.") {
+            ForEach($f.rules) { $r in
+                HStack {
+                    RemoveButton("rule \(r.name)") { Motion.animate { f.rules.removeAll { $0.id == r.id } } }
+                    Toggle("Use rule \(r.name)", isOn: $r.on).labelsHidden()
+                    TextField("Folder", text: $r.folder).frame(width: 110)
+                    TextField("File types", text: Binding(get: { r.extensions.joined(separator: " ") }, set: { r.extensions = $0.lowercased().split { " ,.;".contains($0) }.map(String.init) }))
+                    ValueStepper("after \(Int(r.minDays)) d", value: $r.minDays, in: 0...365).fixedSize()
+                }.textFieldStyle(.roundedBorder).streamIn()
+            }
+            HStack { Button("Add Rule", systemImage: "plus") { Motion.animate { f.rules.append(TidyRule(name: "New", extensions: [], folder: "New Folder")) } }; Spacer(); Button("Reset Rules", systemImage: "arrow.uturn.backward") { Motion.animate { f.rules = Tidy.defaults } } }
         }
         SettingsGroup("Where files go", footer: "Folders are created inside the folder being tidied.") {
             SettingsRow("Sort into dated folders", detail: "Inside each rule's folder, by the date the file last changed, e.g. Images/2026-12.") {
@@ -154,29 +186,6 @@ struct TidyView: View {
         SettingsGroup("Safety", footer: "Names or patterns such as *.torrent or Invoice*, or full paths. Matching files are never moved.") {
             SliderRow("Leave files newer than", value: $f.minMinutes, in: 5...1440) { $0 < 60 ? "\(Int($0)) min" : String(format: "%.1f h", $0 / 60) }
             ListEditor(items: $f.ignore, placeholder: "Never move, e.g. *.torrent")
-        }
-        SettingsGroup("Rules", footer: "The first rule that fits is used. Separate file types with spaces. Folders are created inside the folder being tidied.") {
-            ForEach($f.rules) { $r in
-                HStack {
-                    Toggle("Use rule \(r.name)", isOn: $r.on).labelsHidden()
-                    TextField("Folder", text: $r.folder).frame(width: 110)
-                    TextField("File types", text: Binding(get: { r.extensions.joined(separator: " ") }, set: { r.extensions = $0.lowercased().split { " ,.;".contains($0) }.map(String.init) }))
-                    Stepper("after \(Int(r.minDays)) d", value: $r.minDays, in: 0...365).fixedSize()
-                    Button { f.rules.removeAll { $0.id == r.id } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).accessibilityLabel("Remove rule")
-                }.textFieldStyle(.roundedBorder)
-            }
-            HStack { Button("Add Rule") { f.rules.append(TidyRule(name: "New", extensions: [], folder: "New Folder")) }; Spacer(); Button("Reset Rules") { f.rules = Tidy.defaults } }
-        }
-        SettingsGroup("Preview") {
-            if let p = f.preview {
-                if p.isEmpty { Text("Nothing to sort.").foregroundStyle(.secondary) } else {
-                    ScrollView { LazyVStack(alignment: .leading, spacing: 4) { ForEach(p, id: \.from) { m in
-                        HStack { Text((m.from as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle); Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                            Text(((m.to as NSString).deletingLastPathComponent as NSString).lastPathComponent).foregroundStyle(.secondary); Spacer() } } } }.frame(height: min(260, CGFloat(p.count) * 22 + 8))
-                }
-            }
-            if let m = f.message { Text(m).foregroundStyle(.secondary) }
-            HStack { Button("Preview") { f.showPreview() }; if f.preview?.isEmpty == false { Button("Sort \(f.preview!.count) Files") { f.tidy() }.primaryAction() }; Spacer(); Button("Undo Last") { f.undo() }.disabled(f.last.isEmpty) }.disabled(!f.isRunning)
         }
     }
 }
@@ -230,14 +239,16 @@ struct TidyView: View {
 struct TrashReminderView: View {
     @ObservedObject var f: TrashReminder
     var body: some View {
-        SettingsGroup("Trash") {
-            SettingsRow("In the Trash now", detail: f.size == nil ? "Not measured yet." : "\(f.count) items") { HStack { Text(f.size?.fileSize ?? "–").monospacedDigit(); Button("Empty…", systemImage: "trash") { TrashControl.emptyWithConfirmation() }.destructiveAction() } }
-        }
+        MainActionCard(f.size.map { "The Trash holds \($0.fileSize)" } ?? "The Trash is not measured yet",
+                       detail: f.size == nil ? "It is measured in the background while this feature is on." : "\(f.count) item\(f.count == 1 ? "" : "s"). Emptying goes through Finder and asks first.",
+                       symbol: "trash.fill", color: .gray) {
+            Button("Empty…", systemImage: "trash") { TrashControl.emptyWithConfirmation() }.destructiveAction()
+        }.numericTransition().springAnimation(value: f.size)
         SettingsGroup("When to remind", footer: "Emptying always goes through Finder and asks first.") {
             SliderRow("Remind me above", value: $f.gigabytes, in: 1...50) { "\(Int($0)) GB" }
             SettingsRow("Also remind by number of items", detail: "Many small files can slow Finder down even when they take little space.") { Toggle("Also remind by number of items", isOn: $f.countOn).toggleStyle(.switch) }
-            if f.countOn { SliderRow("More than", value: Binding(get: { f.countLimit }, set: { f.countLimit = ($0 / 50).rounded() * 50 }), in: 50...5000) { "\(Int($0)) items" } }
-        }
+            if f.countOn { SliderRow("More than", value: Binding(get: { f.countLimit }, set: { f.countLimit = ($0 / 50).rounded() * 50 }), in: 50...5000) { "\(Int($0)) items" }.streamIn() }
+        }.springAnimation(value: f.countOn)
         SettingsGroup("Schedule") {
             SliderRow("Measure every", value: Binding(get: { f.interval }, set: f.setInterval), in: 1...24) { "\(Int($0)) h" }
             SliderRow("Remind at most every", value: Binding(get: { f.repeatHours }, set: { f.repeatHours = $0.rounded() }), in: 1...168) { $0 < 48 ? "\(Int($0)) h" : "\(Int($0 / 24)) d" }
@@ -324,23 +335,27 @@ enum JunkFinder {
 struct JunkView: View {
     @ObservedObject var f: JunkFiles
     var body: some View {
-        SettingsGroup("Where") {
-            ForEach(f.volumes, id: \.self) { v in HStack { Label { Text(v.lastPathComponent) } icon: { IconTile("externaldrive.fill", color: .orange, size: 22) }; Spacer(); Button("Scan") { f.scan(v) }.primaryAction() } }
-            if f.volumes.isEmpty { Text("No external disks are connected.").foregroundStyle(.secondary) }
-            ForEach(f.savedFolders, id: \.self) { p in HStack { Label { Text((p as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle) } icon: { IconTile("folder.fill", color: .blue, size: 22) }; Spacer(); Button("Scan") { f.scan(URL(fileURLWithPath: p)) } } }
-            Button("Choose Folder…") { if let u = pickFolder() { f.scan(u) } }
-        }.disabled(!f.isRunning)
+        SettingsGroup("Where", footer: "Pick a disk or folder to scan. Nothing moves until you review the list.") {
+            ForEach(f.volumes, id: \.self) { v in
+                HStack { Label { Text(v.lastPathComponent) } icon: { IconTile("externaldrive.fill", color: .orange, size: 22) }; Spacer(); Button("Scan", systemImage: "magnifyingglass") { f.scan(v) }.primaryAction() }.streamIn()
+            }
+            if f.volumes.isEmpty { Label("No external disks are connected.", systemImage: "externaldrive.badge.xmark").foregroundStyle(.secondary) }
+            ForEach(f.savedFolders, id: \.self) { p in
+                HStack { Label { Text((p as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle) } icon: { IconTile("folder.fill", color: .blue, size: 22) }; Spacer(); Button("Scan") { f.scan(URL(fileURLWithPath: p)) } }.streamIn()
+            }
+            Button("Choose Folder…", systemImage: "folder") { if let u = pickFolder() { f.scan(u) } }
+        }.disabled(!f.isRunning).springAnimation(value: f.volumes)
+        SettingsGroup("Found") { ReviewList(model: f.review, empty: "Nothing to clean.", confirmTitle: "Move these to the Trash?", showsEmptyTrash: false) }
         SettingsGroup("What to look for") {
             SettingsRow(".DS_Store files", detail: "Finder's view settings. Finder makes them again when needed.") { Toggle(".DS_Store files", isOn: $f.dsStore).toggleStyle(.switch) }
             SettingsRow("Windows files", detail: "Thumbs.db and desktop.ini.") { Toggle("Windows files", isOn: $f.windows).toggleStyle(.switch) }
             SettingsRow("AppleDouble files (._name)", detail: "Mac metadata on USB sticks and network disks formatted for Windows. Never ticked for you: they hold tags and icons.") { Toggle("AppleDouble files", isOn: $f.appleDouble).toggleStyle(.switch) }
             SettingsRow("Also list empty folders", detail: "Never ticked for you: some apps expect their folders.") { Toggle("Also list empty folders", isOn: $f.emptyFolders).toggleStyle(.switch) }
         }
+        SettingsGroup("Saved folders", footer: "Shown above with a Scan button.") { ListEditor(items: $f.savedFolders, placeholder: "Folder path", folders: true) }
         SettingsGroup("Safety", footer: "Names or patterns such as .git or Backup*, or full paths. Matching files are not listed and matching folders are not entered.") {
             SettingsRow("Tick .DS_Store and Thumbs.db after a scan", detail: "Off: nothing is ticked until you choose.") { Toggle("Tick after a scan", isOn: $f.preselect).toggleStyle(.switch) }
             ListEditor(items: $f.excluded, placeholder: "Leave alone, e.g. Backup*", folders: true)
         }
-        SettingsGroup("Saved folders", footer: "Shown above with a Scan button.") { ListEditor(items: $f.savedFolders, placeholder: "Folder path", folders: true) }
-        SettingsGroup("Found") { ReviewList(model: f.review, empty: "Nothing to clean.", confirmTitle: "Move these to the Trash?", showsEmptyTrash: false) }
     }
 }

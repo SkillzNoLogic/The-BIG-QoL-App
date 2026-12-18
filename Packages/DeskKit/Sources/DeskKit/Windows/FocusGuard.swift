@@ -142,26 +142,31 @@ struct FocusGuardSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsGroup(footer: "A click, ⌘Tab, the Dock, a shortcut or a launcher always works. Only activations you did not ask for are undone.") {
+                TabsRow("Protect", value: $f.protect, options: GuardMode.allCases, label: \.title, symbol: { $0 == .fullScreen ? "arrow.up.left.and.arrow.down.right" : "macwindow" })
                 SettingsRow("Keep the current Space", detail: "Stops macOS from switching Spaces when an app activates. Restarts the Dock.") {
                     Toggle("Keep the current Space", isOn: $f.keepSpace).toggleStyle(.switch).onChange(of: f.keepSpace) { if f.isRunning { f.applySpaceSetting() } }
                 }
-                ChoiceRow("Protect", value: $f.protect, options: GuardMode.allCases, label: \.title)
-                SliderRow("Grace after your input", value: $f.grace, in: 0.5...3) { String(format: "%.1f×", $0) }
-                DetailSlider("Give up after", detail: "Attempts within 10 seconds before an insistent app is let through.", value: .double($f.attempts), in: 1...10, step: 1) { "\(Int($0))" }
             }
+            SettingsGroup("Recently stopped") {
+                if f.blocked.isEmpty { EmptyRow("Nothing yet", symbol: "checkmark.shield") }
+                ForEach(Array(f.blocked.prefix(6).enumerated()), id: \.offset) { _, b in
+                    HStack { Image(systemName: "hand.raised.fill").foregroundStyle(.orange).accessibilityHidden(true); Text(b.name); Spacer(); Text(b.date, style: .time).foregroundStyle(.secondary) }
+                        .rowTransition()
+                }
+            }
+            .springAnimation(value: f.blocked.count)
+            AppListEditor("Always allowed", apps: $f.allowed, footer: "These apps may always come to the front.")
+            ScopedAppList("Protected apps", scope: $f.protectedScope, apps: $f.protectedApps, footer: "Focus is only guarded while one of these apps is in front.")
             SettingsGroup("Feedback") {
                 ToggleRow("Tell me who tried", isOn: $f.showToast)
                 SoundRow(value: $f.sound)
             }
-            AppListEditor("Always allowed", apps: $f.allowed, footer: "These apps may always come to the front.")
-            ScopedAppList("Protected apps", scope: $f.protectedScope, apps: $f.protectedApps, footer: "Focus is only guarded while one of these apps is in front.")
-            SettingsGroup("Recently stopped") {
-                if f.blocked.isEmpty { Text("Nothing yet").foregroundStyle(.secondary) }
-                ForEach(Array(f.blocked.prefix(6).enumerated()), id: \.offset) { _, b in
-                    HStack { Text(b.name); Spacer(); Text(b.date, style: .time).foregroundStyle(.secondary) }
-                }
+            SettingsGroup("Advanced") {
+                DetailSlider("Grace after your input", value: $f.grace, in: 0.5...3) { String(format: "%.1f×", $0) }
+                DetailSlider("Give up after", detail: "Attempts within 10 seconds before an insistent app is let through.", value: .double($f.attempts), in: 1...10, step: 1) { "\(Int($0))" }
             }
         }
+        .springAnimation(value: f.protectedScope)
     }
 }
 

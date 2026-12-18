@@ -153,15 +153,15 @@ struct WindowGrabSettings: View {
                     Picker("Hold", selection: $f.modifier) { ForEach(ModifierChoice.allCases) { Text($0.title).tag($0) } }.fixedSize()
                 }
                 ToggleRow("Bring the window to the front", isOn: $f.focusOnGrab)
-                SliderRow("Speed", value: $f.speed, in: 0.5...3) { String(format: "%.1f×", $0) }
-                SliderRow("Stick to screen edges", value: $f.magnet, in: 0...60) { $0 < 1 ? "Off" : "\(Int($0)) pt" }
+                DetailSlider("Speed", value: $f.speed, in: 0.5...3) { String(format: "%.1f×", $0) }
+                DetailSlider("Stick to screen edges", value: $f.magnet, in: 0...60) { $0 < 1 ? "Off" : "\(Int($0)) pt" }
             }
             SettingsGroup("Resizing", footer: "The opposite corner stays where it is.") {
                 ToggleRow("Right-drag resizes", isOn: $f.resizeWithRightButton)
                 ToggleRow("Drag with ⇧ resizes", isOn: $f.resizeWithShift)
-                ChoiceRow("Resize from", value: $f.anchor, options: ResizeAnchor.allCases, label: \.title)
-                SliderRow("Smallest width", value: $f.minWidth, in: 60...600) { "\(Int($0)) pt" }
-                SliderRow("Smallest height", value: $f.minHeight, in: 40...400) { "\(Int($0)) pt" }
+                TabsRow("Resize from", value: $f.anchor, options: ResizeAnchor.allCases, label: { $0 == .nearest ? "Nearest corner" : "Bottom right" })
+                DetailSlider("Smallest width", value: $f.minWidth, in: 60...600) { "\(Int($0)) pt" }
+                DetailSlider("Smallest height", value: $f.minHeight, in: 40...400) { "\(Int($0)) pt" }
             }
             AppListEditor("Ignored apps", apps: $f.ignored)
         }
@@ -236,17 +236,17 @@ struct FocusFollowsSettings: View {
     @ObservedObject var f: FocusFollowsMouseFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SettingsGroup("Timing", footer: "Always paused while a mouse button is held and while a menu is open.") {
-                SliderRow("Delay", value: $f.delay, in: 0.1...2) { String(format: "%.1f s", $0) }
-                SliderRow("Ignore tiny movements", value: $f.jitter, in: 0...20) { $0 < 0.5 ? "Off" : "\(Int($0)) pt" }
-                SliderRow("Pause after typing", value: $f.typingPause, in: 0...5) { $0 < 0.05 ? "Off" : String(format: "%.1f s", $0) }
-            }
-            SettingsGroup("Behaviour") {
-                ChoiceRow("Focus", value: $f.reach, options: HoverReach.allCases, label: \.title)
+            SettingsGroup("Behaviour", footer: "Always paused while a mouse button is held and while a menu is open.") {
+                DetailSlider("Delay", value: $f.delay, in: 0.1...2) { String(format: "%.1f s", $0) }
+                TabsRow("Focus", value: $f.reach, options: HoverReach.allCases, label: { switch $0 { case .allWindows: "Any window"; case .sameApp: "Active app"; case .otherApps: "Other apps" } })
                 ChoiceRow("Only while holding", value: $f.requireKey, options: HoldKey.allCases, label: \.title)
                 ToggleRow("Pause while ⌘, ⌥ or ⌃ is held", isOn: $f.pauseWithModifiers)
             }
             AppListEditor("Ignored apps", apps: $f.ignored)
+            SettingsGroup("Advanced") {
+                DetailSlider("Ignore tiny movements", value: $f.jitter, in: 0...20) { $0 < 0.5 ? "Off" : "\(Int($0)) pt" }
+                DetailSlider("Pause after typing", value: $f.typingPause, in: 0...5) { $0 < 0.05 ? "Off" : String(format: "%.1f s", $0) }
+            }
         }
     }
 }

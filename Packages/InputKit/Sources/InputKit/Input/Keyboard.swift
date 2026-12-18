@@ -64,7 +64,10 @@ private struct AppHotkeysView: View {
     @ObservedObject var f: AppHotkeys
     var body: some View {
         SettingsGroup("Shortcuts") {
-            if f.items.isEmpty { Text("No shortcuts yet.").foregroundStyle(.secondary) }
+            if f.items.isEmpty {
+                EmptyStateView("No shortcuts yet", message: "Open or hide an app, a file, a link or a command with one key combination.", symbol: "command.square")
+                    .listRowTransition()
+            }
             ForEach($f.items) { $i in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
@@ -73,15 +76,18 @@ private struct AppHotkeysView: View {
                         ActionPicker(action: $i.action)
                         RemoveButton("Remove shortcut") { f.items.removeAll { $0.id == i.id } }
                     }
-                    if f.taken.contains(i.id) { Label("Another app or shortcut uses this combination.", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange) }
+                    if f.taken.contains(i.id) { Label("Another app or shortcut uses this combination.", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange) }
                 }
+                .insetRow().listRowTransition()
             }
             HStack {
-                Button { if let u = pickApplication() { f.items.append(.init(hotkey: nil, action: .app(u.path))) } } label: { Label("Add App…", systemImage: "plus.app") }
-                Button { f.items.append(.init(hotkey: nil, action: .none)) } label: { Label("Add Other", systemImage: "plus") }
+                Button { if let u = pickApplication() { Motion.animate { f.items.append(.init(hotkey: nil, action: .app(u.path))) } } } label: { Label("Add App…", systemImage: "plus.app") }
+                    .glassButtonStyle(prominent: f.items.isEmpty)
+                Button { Motion.animate { f.items.append(.init(hotkey: nil, action: .none)) } } label: { Label("Add Other", systemImage: "plus") }.glassButtonStyle()
             }
-            .glassButtonStyle().glassGroup(spacing: 8)
+            .glassGroup(spacing: 8)
         }
+        .springAnimation(value: f.items.map(\.id)).springAnimation(value: f.taken)
         SettingsGroup("Feedback") {
             ToggleRow(title: "Show what ran", isOn: $f.toast)
             SoundRow(title: "Sound", sound: $f.sound)
@@ -251,9 +257,23 @@ final class HyperKey: Feature {
 }
 private struct HyperKeyView: View {
     @ObservedObject var f: HyperKey
+    private var noModifier: Bool { !f.includeControl && !f.includeOption && !f.includeShift && !f.includeCommand }
     var body: some View {
-        SettingsGroup {
-            SettingsRow("When tapped", detail: "A quick press on its own.") {
+        SettingsGroup("While held", footer: "All four give the classic Hyper key; ⌃⌥⇧ without ⌘ is sometimes called Meh.") {
+            SettingsRow("Caps Lock adds") {
+                HStack(spacing: 4) {
+                    modifier("⌃", "Control", $f.includeControl)
+                    modifier("⌥", "Option", $f.includeOption)
+                    modifier("⇧", "Shift", $f.includeShift)
+                    modifier("⌘", "Command", $f.includeCommand)
+                }
+                .glassGroup(spacing: 4)
+            }
+            if noModifier { StatusStrip("With no modifier, holding Caps Lock does nothing.", symbol: "exclamationmark.triangle.fill", color: .orange) }
+        }
+        .springAnimation(value: noModifier)
+        SettingsGroup("When tapped") {
+            SettingsRow("Action", detail: "A quick press on its own.") {
                 HStack(spacing: 6) {
                     Menu("Key") {
                         ForEach(HyperKey.plainKeys, id: \.1) { k in Button(k.0) { f.tapAction = .shortcut(Hotkey(k.1, [])) } }
@@ -261,22 +281,24 @@ private struct HyperKeyView: View {
                     ActionPicker(action: $f.tapAction)
                 }
             }
-            SliderRow("Longest tap", value: $f.tapTime, in: 0.15...1) { String(format: "%.2f s", $0) }
             SoundRow(title: "Sound when tapped", sound: $f.tapSound)
-        }
-        SettingsGroup("While held", footer: "All four give the classic Hyper key; ⌃⌥⇧ without ⌘ is sometimes called Meh.") {
-            SettingsRow("Adds") {
-                HStack(spacing: 4) {
-                    Toggle("Control", isOn: $f.includeControl); Text("⌃").padding(.trailing, 6)
-                    Toggle("Option", isOn: $f.includeOption); Text("⌥").padding(.trailing, 6)
-                    Toggle("Shift", isOn: $f.includeShift); Text("⇧").padding(.trailing, 6)
-                    Toggle("Command", isOn: $f.includeCommand); Text("⌘")
-                }.toggleStyle(.checkbox)
-            }
-            if !f.includeControl, !f.includeOption, !f.includeShift, !f.includeCommand { Label("With no modifier, holding Caps Lock does nothing.", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange) }
         }
         SettingsGroup(footer: "In these apps Caps Lock adds no modifiers and runs no tap action. The frontmost app counts.") {
             AppListEditor(title: "Off in these apps", bundleIDs: $f.excluded)
         }
+        SettingsGroup("Advanced") {
+            SliderRow("Longest tap", value: $f.tapTime, in: 0.15...1) { String(format: "%.2f s", $0) }
+        }
+    }
+    /// A modifier key as a toggle chip: accent glass while included.
+    private func modifier(_ glyph: String, _ name: String, _ on: Binding<Bool>) -> some View {
+        Button { Motion.animate { on.wrappedValue.toggle() } } label: {
+            Text(glyph).font(.title3.weight(.medium)).frame(width: 30, height: 26)
+                .foregroundStyle(on.wrappedValue ? Color.white : Color.secondary)
+                .background(on.wrappedValue ? AnyShapeStyle(Color.accentColor.gradient) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 8, style: .continuous))
+                .glassSurface(RoundedRectangle(cornerRadius: 8, style: .continuous), interactive: true)
+                .contentShape(.rect(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.pressable).help(name).accessibilityLabel(name).accessibilityAddTraits(on.wrappedValue ? .isSelected : []).accessibilityValue(on.wrappedValue ? "On" : "Off")
     }
 }

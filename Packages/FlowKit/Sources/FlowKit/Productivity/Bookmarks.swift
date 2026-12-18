@@ -80,16 +80,16 @@ struct BookmarkSettings: View {
         VStack(alignment: .leading, spacing: 18) {
             SettingsGroup("Saving", footer: "Loading a title contacts the website you saved, once.") {
                 Toggle("Load page titles from the website", isOn: $f.fetchTitles)
-                SettingsRow("\(f.links.count) saved links") { Button("Open") { f.show() }.disabled(!f.isRunning) }
+                SettingsRow("\(f.links.count) saved links") { Button("Open", systemImage: "bookmark") { f.show() }.glassButtonStyle(prominent: true).disabled(!f.isRunning) }
             }
             SettingsGroup("Reading list") {
                 Toggle("Mark as read when opened", isOn: $f.markReadOnOpen)
                 Toggle("Hide links already read", isOn: $f.hideRead)
-                SettingsRow("Links in the notch") { Stepper("\(f.widgetCount)", value: $f.widgetCount, in: 1...5) }
+                SettingsRow("Links in the notch") { CountStepper("\(f.widgetCount)", value: $f.widgetCount, in: 1...5) }
             }
             SettingsGroup("Window") {
                 SettingsRow("Order") { Picker("", selection: $f.order) { ForEach(BookmarkOrder.allCases, id: \.self) { Text($0.rawValue) } }.frame(width: 210) }
-                SettingsRow("Open on") { Picker("", selection: $f.startInReadingList) { Text("Bookmarks").tag(false); Text("Reading List").tag(true) }.frame(width: 150) }
+                SettingsRow("Open on") { GlassTabs(items: [false, true], selection: $f.startInReadingList, title: { $0 ? "Reading List" : "Bookmarks" }).accessibilityLabel("Open on") }
                 SliderRow("Width", value: $f.width, in: 380...1200) { "\(Int($0)) pt" }
                 SliderRow("Height", value: $f.height, in: 300...1000) { "\(Int($0)) pt" }
             }
@@ -97,7 +97,7 @@ struct BookmarkSettings: View {
     }
 }
 struct ReadingWidget: View { @ObservedObject var f: BookmarksFeature
-    var body: some View { let l = f.links.filter { $0.readLater && !$0.read }; if l.isEmpty { EmptyState("Nothing to read", "eyeglasses") } else { VStack(alignment: .leading, spacing: 5) { ForEach(l.prefix(max(1, f.widgetCount))) { x in Button { f.open(x) } label: { Label(x.title, systemImage: "doc.richtext").lineLimit(1).font(.caption).frame(maxWidth: .infinity, alignment: .leading) }.buttonStyle(.plain) }; Spacer(minLength: 0) }.padding(8) } } }
+    var body: some View { let l = f.links.filter { $0.readLater && !$0.read }; if l.isEmpty { EmptyStateView("Nothing to read", symbol: "eyeglasses").frame(maxHeight: .infinity) } else { VStack(alignment: .leading, spacing: 5) { ForEach(l.prefix(max(1, f.widgetCount))) { x in Button { f.open(x) } label: { Label(x.title, systemImage: "doc.richtext").lineLimit(1).font(.caption).frame(maxWidth: .infinity, alignment: .leading) }.buttonStyle(.plain) }; Spacer(minLength: 0) }.padding(8) } } }
 struct BookmarksPanel: View {
     @ObservedObject var f: BookmarksFeature
     @State var later = false
@@ -109,20 +109,28 @@ struct BookmarksPanel: View {
             HStack(spacing: 8) {
                 GlassTabs(items: [false, true], selection: $later, title: { $0 ? "Reading List" : "Bookmarks" }, icon: { $0 ? "eyeglasses" : "bookmark.fill" })
                 Spacer(minLength: 4)
-                HStack(spacing: 6) { Image(systemName: "magnifyingglass").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary); TextField("Search", text: $f.query).textFieldStyle(.plain) }.glassField(height: 30).frame(width: 150)
+                GlassSearchField("Search", text: $f.query).frame(width: 160)
                 CloseButton(action: close).keyboardShortcut(.cancelAction)
             }
             HStack(spacing: 8) {
                 HStack(spacing: 6) { Image(systemName: "link").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary); TextField("Add address and #tags", text: $new).textFieldStyle(.plain).onSubmit { f.add(new, later: later); new = "" } }.glassField(height: 32)
                 Button("Add", systemImage: "plus") { f.add(new, later: later); new = "" }.glassButtonStyle(prominent: true).disabled(new.trimmed.isEmpty)
             }
-            if items.isEmpty { EmptyState(f.query.isEmpty ? "No links yet" : "Nothing found", "bookmark") }
+            if items.isEmpty {
+                Group {
+                    if !f.query.isEmpty { EmptyStateView("Nothing found", symbol: "magnifyingglass") }
+                    else if later { EmptyStateView("Your reading list is empty", message: "Paste an address above to read it later.", symbol: "eyeglasses") }
+                    else { EmptyStateView("No bookmarks yet", message: "Paste an address above. Add #tags to group links.", symbol: "bookmark") }
+                }.frame(maxHeight: .infinity).transition(.opacity)
+            }
             else { ScrollView { LazyVStack(spacing: 6) { ForEach(items) { l in HStack(spacing: 10) {
                 IconTile(l.readLater ? "eyeglasses" : "bookmark.fill", color: l.readLater ? .orange : .blue, size: 28).opacity(l.read ? 0.5 : 1)
                 VStack(alignment: .leading, spacing: 1) { Text(l.title).lineLimit(1).foregroundStyle(l.read ? .secondary : .primary); Text(([URL(string: l.url)?.host ?? l.url] + l.tags.map { "#" + $0 }).joined(separator: "  ")).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                Spacer(); if l.readLater { Button { if let i = f.links.firstIndex(where: { $0.id == l.id }) { f.links[i].read.toggle() } } label: { Image(systemName: l.read ? "checkmark.circle.fill" : "circle").symbolRenderingMode(.hierarchical).foregroundStyle(l.read ? Color.green : .secondary).imageScale(.large) }.buttonStyle(.plain).accessibilityLabel(l.read ? "Mark unread" : "Mark read") }
-                Button { f.links.removeAll { $0.id == l.id } } label: { Image(systemName: "trash").symbolRenderingMode(.hierarchical) }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Delete")
-            }.padding(.horizontal, 10).padding(.vertical, 8).glassCard(radius: GlassStyle.control, interactive: true).contentShape(.rect).onTapGesture { f.open(l) } }.padding(2) }.glassGroup(spacing: 6) } }
+                Spacer(); if l.readLater { Button { if let i = f.links.firstIndex(where: { $0.id == l.id }) { f.links[i].read.toggle() } } label: { Image(systemName: l.read ? "checkmark.circle.fill" : "circle").symbolRenderingMode(.hierarchical).foregroundStyle(l.read ? Color.green : .secondary).imageScale(.large).contentTransition(.symbolEffect(.replace)) }.buttonStyle(.plain).accessibilityLabel(l.read ? "Mark unread" : "Mark read") }
+                Button { Motion.animate { f.links.removeAll { $0.id == l.id } } } label: { RemoveIcon() }.buttonStyle(.plain).help("Delete link").accessibilityLabel("Delete")
+            }.padding(.horizontal, 10).padding(.vertical, 8).glassCard(radius: GlassStyle.control, interactive: true).contentShape(.rect).onTapGesture { f.open(l) }.hoverLift(1.01).rowTransition() }.padding(2) }.glassGroup(spacing: 6) } }
         }.padding(16)
+        .springAnimation(value: items.map(\.id))
+        .springAnimation(value: later)
     }
 }

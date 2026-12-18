@@ -195,18 +195,22 @@ struct AppListEditor: View {
             HStack {
                 Text(title); Spacer()
                 Button {
-                    if let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier, !bundleIDs.contains(id) { bundleIDs.append(id) }
+                    if let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier, !bundleIDs.contains(id) { Motion.animate { bundleIDs.append(id) } }
                 } label: { Label("Add App…", systemImage: "plus.app") }.glassButtonStyle().controlSize(.small)
             }
-            if bundleIDs.isEmpty { Text("No apps").font(.caption).foregroundStyle(.secondary) }
+            // A one-line empty state: this list sits inside other sections on many pages.
+            if bundleIDs.isEmpty { Label("No apps yet", systemImage: "app.dashed").font(.caption).foregroundStyle(.secondary).listRowTransition() }
             ForEach(bundleIDs, id: \.self) { id in
-                HStack(spacing: 6) {
-                    AppIcon(bundleID: id).frame(width: 18, height: 18)
+                HStack(spacing: 8) {
+                    AppIcon(bundleID: id).frame(width: 20, height: 20)
                     Text(AppNames.name(id)); Spacer()
                     RemoveButton("Remove \(AppNames.name(id))") { bundleIDs.removeAll { $0 == id } }
                 }
+                .insetRow()
+                .listRowTransition()
             }
         }
+        .springAnimation(value: bundleIDs)
     }
 }
 

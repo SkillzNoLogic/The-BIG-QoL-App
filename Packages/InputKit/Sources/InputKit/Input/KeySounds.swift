@@ -162,23 +162,27 @@ final class KeySounds: Feature {
 }
 private struct KeySoundsView: View {
     @ObservedObject var f: KeySounds
+    @State private var played = 0
     var body: some View {
         SettingsGroup("Sound") {
             SettingsRow("Switch") {
-                HStack {
-                    Picker("Switch", selection: $f.profile) { ForEach(SwitchSound.Profile.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 140)
-                    Button { f.preview() } label: { Image(systemName: "play.fill") }.accessibilityLabel("Play a sample").disabled(!f.isRunning)
+                HStack(spacing: 8) {
+                    GlassTabs(selection: $f.profile, items: SwitchSound.Profile.allCases.map { ($0, $0.title, nil) }).fixedSize().accessibilityLabel("Switch")
+                    Button { f.preview(); played += 1 } label: { Image(systemName: "play.fill").font(.system(size: 10)).frame(width: 12, height: 12).bounceOn(played) }
+                        .glassButtonStyle().buttonBorderShape(.circle).accessibilityLabel("Play a sample").help("Play a sample").disabled(!f.isRunning)
                 }
             }
             SliderRow("Volume", value: $f.volume, in: 0...1) { "\(Int($0 * 100))%" }
-            SettingsRow("Sound on release") { Toggle("Sound on release", isOn: $f.releaseSound).toggleStyle(.switch) }
-            ToggleRow(title: "Deeper wide keys", detail: "Space, Return, Delete and Tab.", isOn: $f.wideKeys)
-            ToggleRow(title: "Vary each press", detail: "Off plays exactly the same sound every time.", isOn: $f.variation)
+            ToggleRow(title: "Sound on release", isOn: $f.releaseSound)
         }
         SettingsGroup("Also sound for") {
             ToggleRow(title: "Modifier keys", detail: "⇧, ⌃, ⌥, ⌘ and Fn.", isOn: $f.modifierKeys)
             ToggleRow(title: "Mouse and trackpad clicks", isOn: $f.mouseClicks)
         }
         AppFilterSection(footer: "For example, stay quiet in video calls. The frontmost app counts.", filter: $f.apps)
+        SettingsGroup("Advanced") {
+            ToggleRow(title: "Deeper wide keys", detail: "Space, Return, Delete and Tab.", isOn: $f.wideKeys)
+            ToggleRow(title: "Vary each press", detail: "Off plays exactly the same sound every time.", isOn: $f.variation)
+        }
     }
 }

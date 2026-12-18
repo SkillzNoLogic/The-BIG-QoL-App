@@ -258,17 +258,21 @@ struct FanView: View {
     @ObservedObject var f: FanMonitor
     var body: some View {
         SettingsGroup("Fans") {
-            if f.fans.isEmpty { Text(f.isRunning ? "Reading…" : "Turn the feature on to see readings.").foregroundStyle(.secondary) }
+            if f.fans.isEmpty {
+                if f.isRunning { StatusStrip("Reading the fans…", busy: true) }
+                else { EmptyStateView("Nothing measured yet", message: "Turn the feature on to see fan speeds and temperatures.", symbol: "fan") }
+            }
             ForEach(f.fans) { n in
                 SettingsRow("Fan \(n.id + 1)", detail: "\(Int(n.min))–\(Int(n.max)) rpm · " + (f.controlling ? f.targets[n.id].map { "target \(Int($0)) rpm" } ?? "BIG QoL" : n.manual ? "set by another app" : "automatic")) {
-                    HStack { LevelBar(value: n.fraction, color: n.fraction > 0.75 ? .orange : .teal).frame(width: 140); Text("\(Int(n.rpm)) rpm").monospacedDigit().frame(width: 80, alignment: .trailing) }
-                }
+                    HStack { LevelBar(value: n.fraction, color: n.fraction > 0.75 ? .orange : .teal).frame(width: 140); Text("\(Int(n.rpm)) rpm").monospacedDigit().numericTransition().frame(width: 80, alignment: .trailing) }
+                        .springAnimation(value: Int(n.rpm))
+                }.streamIn()
             }
         }
         if f.showTemperatures, !f.temperatures.isEmpty {
             SettingsGroup("Temperatures", footer: "Averages of several undocumented sensors. “Hottest chip” is the highest single processor or graphics sensor; fan control and its safety limit use it.") {
-                ForEach(f.temperatures, id: \.0) { t in SettingsRow(t.0) { Text("\(Int(t.1.rounded())) °C").monospacedDigit() } }
-                if let h = f.hottest { SettingsRow("Hottest chip") { Text("\(Int(h.rounded())) °C").monospacedDigit() } }
+                ForEach(f.temperatures, id: \.0) { t in SettingsRow(t.0) { Text("\(Int(t.1.rounded())) °C").monospacedDigit().numericTransition().springAnimation(value: Int(t.1.rounded())) } }
+                if let h = f.hottest { SettingsRow("Hottest chip") { Text("\(Int(h.rounded())) °C").monospacedDigit().numericTransition().springAnimation(value: Int(h.rounded())) } }
             }
         }
         if f.isRunning { FanControlView(f: f) }
@@ -289,14 +293,17 @@ struct FanControlView: View {
             .font(.callout).padding(12).glassCard(radius: GlassStyle.control + 2, tint: .orange.opacity(0.25))
             helperRow
             SettingsRow("Mode", detail: f.controlling ? "BIG QoL is controlling the fans." : f.isControlMode ? "Connecting…" : "macOS controls the fans.") {
-                Picker("Mode", selection: Binding(get: { f.mode }, set: { f.setMode($0) })) { ForEach(FanMonitor.Mode.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).fixedSize()
+                GlassTabs(selection: Binding(get: { f.mode }, set: { f.setMode($0) }), items: FanMonitor.Mode.allCases.map { ($0, $0.rawValue, nil) }).fixedSize()
                     .disabled(f.helper != .installed && f.helper != .connected && f.mode == .automatic)
             }
-            if let n = f.note { Text(n).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
-            if let b = f.busy { HStack { ProgressView().controlSize(.small); Text(b) } }
+            if let n = f.note { StatusStrip(n, symbol: "exclamationmark.triangle.fill", color: .orange).streamIn() }
+            if let b = f.busy { StatusStrip(b, busy: true) }
         }
-        if f.mode == .manual { manual }
-        if f.mode == .curve || f.mode == .automatic && f.helper != .notBundled { curveEditor }
+        .springAnimation(value: f.busy).springAnimation(value: f.note)
+        Group {
+            if f.mode == .manual { manual.streamIn() }
+            if f.mode == .curve || f.mode == .automatic && f.helper != .notBundled { curveEditor.streamIn() }
+        }.springAnimation(value: f.mode)
         SettingsGroup("Safety", footer: "Above this the fans go back to automatic and stay there until you choose a mode again. The helper also does this by itself at \(Int(FanHelper.hardLimit)) °C, and when it hears nothing from the app for \(Int(FanHelper.watchdog)) seconds.") {
             SliderRow("Give back to macOS at", value: bind(f, \.safetyLimit), in: 70...98, format: { "\(Int($0)) °C" })
             SettingsRow("Resume a curve when the app starts", detail: "Off: the fans always start in Automatic, and you choose Curve again yourself. A fixed speed is never resumed.") { Toggle("Resume a curve when the app starts", isOn: bind(f, \.resumeCurve)).toggleStyle(.switch) }
@@ -324,15 +331,15 @@ struct FanControlView: View {
             CurveChart(points: FanCurve.normalized(f.curve), now: f.sensorTemp, range: (f.fans.map(\.min).min() ?? 0)...(f.fans.map(\.max).max() ?? 7000)).frame(height: 170).padding(12).glassCard(radius: GlassStyle.control + 2)
             ForEach(Array(f.curve.enumerated()), id: \.offset) { i, p in
                 HStack {
-                    Stepper("\(Int(p.temp)) °C", value: Binding(get: { p.temp }, set: { var c = f.curve; c[i].temp = $0; f.setCurve(c) }), in: 30...100).fixedSize()
-                    Stepper("\(Int(p.rpm)) rpm", value: Binding(get: { p.rpm }, set: { var c = f.curve; c[i].rpm = $0; f.setCurve(c) }), in: 0...10_000, step: 100).fixedSize()
+                    ValueStepper("\(Int(p.temp)) °C", value: Binding(get: { p.temp }, set: { var c = f.curve; c[i].temp = $0; f.setCurve(c) }), in: 30...100).fixedSize()
+                    ValueStepper("\(Int(p.rpm)) rpm", value: Binding(get: { p.rpm }, set: { var c = f.curve; c[i].rpm = $0; f.setCurve(c) }), in: 0...10_000, step: 100).fixedSize()
                     Spacer()
-                    Button { var c = f.curve; c.remove(at: i); f.setCurve(c) } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless).disabled(f.curve.count <= 2)
+                    RemoveButton("point at \(Int(p.temp)) °C") { var c = f.curve; c.remove(at: i); Motion.animate { f.setCurve(c) } }.disabled(f.curve.count <= 2).opacity(f.curve.count <= 2 ? 0.4 : 1)
                 }
             }
             HStack {
-                Button("Add Point") { var c = f.curve; let l = c.last ?? CurvePoint(temp: 60, rpm: 3000); c.append(CurvePoint(temp: min(100, l.temp + 5), rpm: l.rpm)); f.setCurve(c) }.disabled(f.curve.count >= FanCurve.maxPoints)
-                Button("Reset") { f.setCurve(FanCurve.defaults) }
+                Button("Add Point", systemImage: "plus") { var c = f.curve; let l = c.last ?? CurvePoint(temp: 60, rpm: 3000); c.append(CurvePoint(temp: min(100, l.temp + 5), rpm: l.rpm)); Motion.animate { f.setCurve(c) } }.disabled(f.curve.count >= FanCurve.maxPoints)
+                Button("Reset", systemImage: "arrow.uturn.backward") { Motion.animate { f.setCurve(FanCurve.defaults) } }
             }
             SliderRow("Hysteresis", value: bind(f, \.hysteresis), in: 0...10, format: { "\(Int($0)) °C" })
             SliderRow("Slow down by at most", value: bind(f, \.rampDown), in: 50...1000, format: { "\(Int($0))/s" })
@@ -344,6 +351,7 @@ struct FanControlView: View {
 /// The curve as a Swift Charts line over a soft area, with the current temperature marked.
 struct CurveChart: View {
     let points: [CurvePoint], now: Double?, range: ClosedRange<Double>
+    @Environment(\.accessibilityReduceMotion) private var reduce
     private static let t0 = 30.0, t1 = 100.0
     var body: some View {
         let r0 = range.lowerBound, r1 = max(range.upperBound, r0 + 1)
@@ -369,6 +377,8 @@ struct CurveChart: View {
         .chartXScale(domain: Self.t0...Self.t1).chartYScale(domain: r0...r1)
         .chartXAxis { AxisMarks(values: [30, 40, 50, 60, 70, 80, 90]) { v in AxisGridLine(); AxisValueLabel { if let t = v.as(Double.self) { Text("\(Int(t))°") } } } }
         .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { v in AxisGridLine(); AxisValueLabel { if let r = v.as(Double.self) { Text("\(Int(r))") } } } }
+        .animation(reduce ? nil : Motion.spring, value: points)
+        .animation(reduce ? nil : .easeOut(duration: 0.35), value: now)
         .accessibilityLabel("Fan curve")
     }
 }

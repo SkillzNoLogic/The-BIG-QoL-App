@@ -114,27 +114,43 @@ final class AutoClicker: Feature {
 private struct AutoClickerView: View {
     @ObservedObject var f: AutoClicker
     var body: some View {
+        let busy = f.isClicking || f.countdown > 0
         SettingsGroup(footer: (f.countdownSeconds > 0 ? "Starts after \(f.countdownSeconds) second\(f.countdownSeconds == 1 ? "" : "s"). " : "Starts at once. ") + "Press Esc to stop at any time.") {
-            SliderRow("Clicks per second", value: $f.rate, in: 1...ClickRun.maxRate) { "\(Int($0))" }
-            SettingsRow("Button") { Picker("Button", selection: $f.button) { Text("Left").tag(0); Text("Right").tag(1); Text("Middle").tag(2) }.pickerStyle(.segmented).frame(width: 190) }
-            SettingsRow("Each time") { Picker("Each time", selection: $f.clicksPerAction) { Text("Click").tag(1); Text("Double-click").tag(2); Text("Triple-click").tag(3) }.frame(width: 140) }
-            let busy = f.isClicking || f.countdown > 0
-            Button { f.toggle() } label: { Label(busy ? "Stop" : "Start", systemImage: busy ? "stop.fill" : "cursorarrow.click.2") }
+            HStack(spacing: 10) {
+                Button { f.toggle() } label: {
+                    Label(busy ? "Stop" : "Start", systemImage: busy ? "stop.fill" : "cursorarrow.click.2").contentTransition(.symbolEffect(.replace))
+                }
                 .glassButtonStyle(prominent: true).tint(busy ? .red : nil).disabled(!f.isRunning)
+                if f.countdown > 0 {
+                    Text("Starting in \(f.countdown)").monospacedDigit().numericTransition().foregroundStyle(.secondary).transition(.opacity)
+                } else if f.isClicking {
+                    Label("Clicking", systemImage: "cursorarrow.click.2").foregroundStyle(.secondary).symbolRenderingMode(.hierarchical).pulsing(true).transition(.opacity)
+                }
+            }
+            .springAnimation(value: f.countdown).springAnimation(value: f.isClicking)
+            SliderRow("Clicks per second", value: $f.rate, in: 1...ClickRun.maxRate) { "\(Int($0))" }
+            TabsRow(title: "Button", selection: $f.button, items: [(0, "Left", nil), (1, "Right", nil), (2, "Middle", nil)])
+            TabsRow(title: "Each time", selection: $f.clicksPerAction, items: [(1, "Click", nil), (2, "Double", nil), (3, "Triple", nil)])
         }
         SettingsGroup("Stopping") {
             SliderRow("Stop after", value: $f.seconds, in: 5...ClickRun.maxSeconds) { "\(Int($0)) s" }
-            SettingsRow("Number of clicks", detail: "0 means no limit.") { TextField("Number of clicks", value: $f.count, format: .number).frame(width: 80).textFieldStyle(.roundedBorder) }
-            SettingsRow("Stop when the pointer moves") { Toggle("Stop when the pointer moves", isOn: $f.stopOnMove).toggleStyle(.switch) }
-            if f.stopOnMove { SliderRow("Further than", value: $f.moveLimit, in: 5...400) { "\(Int($0)) pt" } }
+            SettingsRow("Number of clicks", detail: "0 means no limit.") {
+                HStack(spacing: 4) {
+                    TextField("Number of clicks", value: $f.count, format: .number).frame(width: 70).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+                    Stepper("Number of clicks", value: $f.count, in: 0...100_000, step: 10).labelsHidden()
+                }
+            }
+            ToggleRow(title: "Stop when the pointer moves", isOn: $f.stopOnMove)
+            if f.stopOnMove { SliderRow("Further than", value: $f.moveLimit, in: 5...400) { "\(Int($0)) pt" }.listRowTransition() }
         }
-        SettingsGroup("Timing", footer: "Varying the rhythm makes the clicks less regular; the average rate stays the same.") {
-            SettingsRow("Countdown") { Picker("Countdown", selection: $f.countdownSeconds) { ForEach([0, 1, 3, 5, 10], id: \.self) { Text($0 == 0 ? "None" : "\($0) s").tag($0) } }.frame(width: 90) }
-            SliderRow("Vary the rhythm", value: $f.jitter, in: 0...0.5) { $0 < 0.01 ? "Off" : "±\(Int(($0 * 100).rounded()))%" }
-        }
+        .springAnimation(value: f.stopOnMove)
         SettingsGroup("Feedback") {
             ToggleRow(title: "Show messages", detail: "Countdown, and why it stopped.", isOn: $f.toast)
             SoundRow(title: "Sound when it stops", sound: $f.sound)
+        }
+        SettingsGroup("Advanced", footer: "Varying the rhythm makes the clicks less regular; the average rate stays the same.") {
+            TabsRow(title: "Countdown", selection: $f.countdownSeconds, items: [0, 1, 3, 5, 10].map { ($0, $0 == 0 ? "None" : "\($0) s", nil) })
+            SliderRow("Vary the rhythm", value: $f.jitter, in: 0...0.5) { $0 < 0.01 ? "Off" : "±\(Int(($0 * 100).rounded()))%" }
         }
     }
 }
@@ -193,21 +209,31 @@ final class Jiggler: Feature {
 private struct JigglerView: View {
     @ObservedObject var f: Jiggler
     var body: some View {
-        SettingsGroup {
+        SettingsGroup(footer: "The pointer moves out and straight back, so it ends where it was.") {
             SliderRow("Start after", value: $f.idle, in: 30...600) { "\(Int($0)) s" }
-            if let d = f.lastMove { SettingsRow("Last nudge") { Text(d, style: .time).foregroundStyle(.secondary) } }
-        }
-        SettingsGroup("Behaviour", footer: "The pointer moves out and straight back, so it ends where it was.") {
-            SliderRow("Nudge by", value: $f.distance, in: 1...20) { "\(Int($0)) pt" }
-            SliderRow("Check every", value: $f.interval, in: 5...120) { "\(Int($0)) s" }
             ToggleRow(title: "Keep the display awake", detail: "Off: only the pointer moves; the display may still sleep and lock.", isOn: $f.keepDisplayAwake)
+            if let d = f.lastMove {
+                StatusStrip("Last nudge at \(d.formatted(date: .omitted, time: .shortened))", symbol: "figure.walk.motion", color: .green).listRowTransition()
+            }
         }
+        .springAnimation(value: f.lastMove)
         SettingsGroup("Schedule") {
             ToggleRow(title: "Only during these hours", isOn: $f.limitHours)
             if f.limitHours {
-                SettingsRow("From") { Picker("From", selection: $f.fromHour) { ForEach(0..<24, id: \.self) { Text(String(format: "%02d:00", $0)).tag($0) } }.frame(width: 90) }
-                SettingsRow("Until") { Picker("Until", selection: $f.toHour) { ForEach(0..<24, id: \.self) { Text(String(format: "%02d:00", $0)).tag($0) } }.frame(width: 90) }
+                HStack(spacing: 8) {
+                    Text("From")
+                    Picker("From", selection: $f.fromHour) { ForEach(0..<24, id: \.self) { Text(String(format: "%02d:00", $0)).tag($0) } }.labelsHidden().frame(width: 90)
+                    Text("until")
+                    Picker("Until", selection: $f.toHour) { ForEach(0..<24, id: \.self) { Text(String(format: "%02d:00", $0)).tag($0) } }.labelsHidden().frame(width: 90)
+                    Spacer()
+                }
+                .listRowTransition()
             }
+        }
+        .springAnimation(value: f.limitHours)
+        SettingsGroup("Advanced") {
+            SliderRow("Nudge by", value: $f.distance, in: 1...20) { "\(Int($0)) pt" }
+            SliderRow("Check every", value: $f.interval, in: 5...120) { "\(Int($0)) s" }
         }
     }
 }

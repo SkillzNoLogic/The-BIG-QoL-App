@@ -189,30 +189,34 @@ struct WindowThumb: View {
 struct SwitcherView: View {
     @ObservedObject var f: WindowSwitcherFeature
     @ObservedObject var thumbs: Thumbnails
+    @Namespace private var ns
     var body: some View {
         VStack(spacing: 10) {
             if let m = f.model {
                 let query = m.filter.trimmingCharacters(in: .whitespaces)
                 if f.showSearch || !query.isEmpty {
                     HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass").symbolRenderingMode(.hierarchical).foregroundStyle(.secondary)
+                        Image(systemName: "magnifyingglass").symbolRenderingMode(.hierarchical).foregroundStyle(query.isEmpty ? Color.secondary : Color.accentColor)
+                            .bounce(on: query.isEmpty)
                         Text(query.isEmpty ? "Type to filter" : query).foregroundStyle(query.isEmpty ? .secondary : .primary)
                         Spacer()
-                        Text("\(m.visible.count) windows").font(.caption.weight(.medium)).monospacedDigit().foregroundStyle(.secondary)
+                        Text("\(m.visible.count) windows").font(.caption.weight(.medium)).monospacedDigit().foregroundStyle(.secondary).numericTransition()
                     }
                     .font(.callout).padding(.horizontal, 12).padding(.vertical, 7)
-                    .deskSurface(Capsule())
+                    .glassSurface(Capsule())
+                    .motionTransition(.move(edge: .top).combined(with: .opacity))
                 }
                 if m.visible.isEmpty {
-                    ContentUnavailableView.search(text: query).frame(maxHeight: .infinity)
+                    EmptyStateView("No windows match “\(query)”", message: "Keep typing or press ⌫.", symbol: "magnifyingglass").frame(maxHeight: .infinity).transition(.opacity)
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView {
                             LazyVGrid(columns: Array(repeating: GridItem(.fixed(f.tile), spacing: 16), count: max(1, m.columns)), spacing: 12) {
-                                ForEach(m.visible) { tile($0, selected: $0.id == m.selected?.id) }
+                                ForEach(m.visible) { tile($0, selected: $0.id == m.selected?.id).motionTransition(.opacity.combined(with: .scale(scale: 0.92))) }
                             }.padding(4)
-                            .deskGroup(spacing: 16)
-                            .deskAnimation(m.selectedID)
+                            .glassGroup(spacing: 16)
+                            .springAnimation(value: m.selectedID, Motion.snappy)
+                            .springAnimation(value: m.visible.map(\.id))
                         }.scrollIndicators(.never)
                         .onChange(of: m.selectedID) { _, id in if let id { proxy.scrollTo(id) } }
                     }
@@ -225,7 +229,8 @@ struct SwitcherView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .deskCard(radius: f.cornerRadius)
+        .glassCard(radius: f.cornerRadius)
+        .springAnimation(value: f.model?.filter.isEmpty)
     }
     private func tile(_ i: WindowItem, selected: Bool) -> some View {
         VStack(spacing: 6) {
@@ -240,8 +245,9 @@ struct SwitcherView: View {
             }
         }
         .padding(6)
-        .selectionGlass(selected, tint: f.selectionColor.with(alpha: 1).color, radius: GlassStyle.card - 4)
+        .selectionGlass(selected, tint: f.selectionColor.with(alpha: 1).color, radius: GlassStyle.card - 4, in: ns)
         .scaleEffect(selected ? 1.03 : 1)
+        .hoverLift()
         .contentShape(.rect)
         .onTapGesture { f.model?.select(i.id); f.commit() }
         .id(i.id)
@@ -254,30 +260,46 @@ struct SwitcherSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsGroup("Windows", footer: "The current window always stays first, so a quick tap goes back to the previous one.") {
+                ChoiceRow("Order", value: $f.order, options: SwitcherOrder.allCases, label: \.title)
                 ToggleRow("Minimized windows", isOn: $f.showMinimized)
                 ToggleRow("Windows on other Spaces", isOn: $f.showOtherSpaces)
                 ToggleRow("Windows of hidden apps", isOn: $f.showHidden)
-                ChoiceRow("Order", value: $f.order, options: SwitcherOrder.allCases, label: \.title)
                 ToggleRow("Start on the current window", detail: "Otherwise the next window is selected when the switcher opens.", isOn: $f.startOnCurrent)
+            }
+            SettingsGroup("Keys", footer: "To search for something starting with W, Q or M while holding the shortcut, type / first.") {
+                SettingsRow("Move") { KeyCaps(["⇥", "⇧⇥", "←", "→"]) }
+                SettingsRow("Close, minimize, quit") { KeyCaps(["W", "M", "Q"]) }
+                SettingsRow("Filter") { Text("Just type").foregroundStyle(.secondary) }
             }
             SettingsGroup("Appearance") {
                 ToggleRow("Window pictures", detail: "Off shows app icons only and needs no screen recording.", isOn: $f.showThumbnails)
-                if f.showThumbnails { SliderRow("Picture size", value: $f.tile, in: 140...320) { "\(Int($0)) pt" } }
+                if f.showThumbnails { DetailSlider("Picture size", value: $f.tile, in: 140...320) { "\(Int($0)) pt" }.rowTransition() }
                 ToggleRow("Window titles", isOn: $f.showTitles)
                 ToggleRow("Search field", detail: "Typing still filters when it is hidden.", isOn: $f.showSearch)
                 ToggleRow("Key hints", isOn: $f.showHints)
                 ColorRow("Selection colour", value: $f.selectionColor, supportsOpacity: false)
-                SliderRow("Corner radius", value: $f.cornerRadius, in: 0...30) { "\(Int($0)) pt" }
-                SliderRow("Widest", value: $f.maxWidth, in: 0.4...0.98) { "\(Int($0 * 100))%" }
+                DetailSlider("Corner radius", value: $f.cornerRadius, in: 0...30) { "\(Int($0)) pt" }
+                DetailSlider("Widest", value: $f.maxWidth, in: 0.4...0.98) { "\(Int($0 * 100))%" }
                 ChoiceRow("Show on", value: $f.display, options: DisplayChoice.allCases, label: \.title)
             }
-            SettingsGroup("Keys", footer: "To search for something starting with W, Q or M while holding the shortcut, type / first.") {
-                SettingsRow("Move") { Text("⇥  ⇧⇥  arrows") }
-                SettingsRow("Close, minimize, quit") { Text("W  M  Q") }
-                SettingsRow("Filter") { Text("just type") }
-            }
-            SettingsGroup("Feedback") { ToggleRow("Show messages", isOn: $f.toasts) }
+            .springAnimation(value: f.showThumbnails)
             AppListEditor("Ignored apps", apps: $f.ignored)
+            SettingsGroup("Feedback") { ToggleRow("Show messages", isOn: $f.toasts) }
         }
+    }
+}
+
+/// Keys drawn as small glass caps.
+struct KeyCaps: View {
+    let keys: [String]
+    init(_ keys: [String]) { self.keys = keys }
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(keys, id: \.self) { k in
+                Text(k).font(.callout.monospaced().weight(.medium)).frame(minWidth: 18).padding(.horizontal, 6).padding(.vertical, 2)
+                    .glassSurface(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+        }
+        .accessibilityElement(children: .ignore).accessibilityLabel(keys.joined(separator: ", "))
     }
 }

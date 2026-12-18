@@ -386,14 +386,30 @@ struct MessagingView: View {
     @ObservedObject var f: MessagingDownloads
     @ObservedObject private var perms = Permissions.shared
     var body: some View {
-        SettingsGroup("Apps", footer: "Sizes are for the files found, before the filters below. Nothing is looked at until you click Scan.") {
+        MainActionCard(f.review.scanned ? "Scan chat apps again" : "Find files saved by chat apps",
+                       detail: "Photos, videos and documents from WhatsApp, Telegram, Messages and others. Nothing is looked at until you scan.",
+                       symbol: "bubble.left.and.text.bubble.right", color: .green, busy: f.scanning) {
+            if f.scanning { Button("Cancel") { f.cancelScan() } }
+            Button(f.review.scanned ? "Scan Again" : "Scan", systemImage: "magnifyingglass") { f.scan() }.primaryAction().disabled(!f.isRunning || f.scanning)
+        }
+        SettingsGroup("Files", footer: "Move to Trash can be undone from the Trash. Move to Folder keeps the files and can be undone here.") {
+            HStack {
+                Button("Select Older Than \(f.retentionDays) Days", systemImage: "calendar.badge.clock") { Motion.animate { f.selectRetention() } }.disabled(f.review.items.isEmpty)
+                Spacer()
+                Button("Move to Folder…", systemImage: "folder") { f.organise() }.disabled(f.review.selectedItems.isEmpty || f.review.busy != nil)
+                Button("Undo Move", systemImage: "arrow.uturn.backward") { f.undoOrganise() }.disabled(f.lastMoves.isEmpty)
+            }
+            if let m = f.message { StatusStrip(m, symbol: "info.circle.fill", color: .blue).streamIn() }
+            ReviewList(model: f.review, empty: "No files from messaging apps match.", confirmTitle: "Move these messaging files to the Trash?", maxHeight: 360)
+        }.springAnimation(value: f.message)
+        SettingsGroup("Apps", footer: "Sizes are for the files found, before the filters below.") {
             let t = MessagingFilter.totals(f.files)
             ForEach(MessagingApp.allCases) { a in
                 let folders = f.folders.filter { $0.app == a }
                 HStack(alignment: .top) {
                     KindToggle(title: a.title, isOn: Binding(get: { f.filter.apps.contains(a) }, set: { on in var x = f.filter; if on { x.apps.insert(a) } else { x.apps.remove(a) }; f.filter = x; f.applyFilter() })).frame(width: 140, alignment: .leading)
                     VStack(alignment: .leading, spacing: 2) {
-                        if let v = t[a] { Text("\(v.count) files · \(v.bytes.fileSize)").monospacedDigit() }
+                        if let v = t[a] { Text("\(v.count) files · \(v.bytes.fileSize)").monospacedDigit().numericTransition() }
                         ForEach(folders) { d in
                             if d.blocked { Text("macOS did not allow looking in \((d.url.path as NSString).abbreviatingWithTildeInPath).").font(.caption).foregroundStyle(.orange) }
                             else if let ro = d.readOnly { Text("\(d.files) files · \(d.bytes.fileSize), not moved here: \(ro)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
@@ -404,7 +420,7 @@ struct MessagingView: View {
                 }
             }
             if f.folders.contains(where: \.blocked) || (f.filter.apps.contains(.messages) && !f.hasFullDiskAccess) {
-                HStack { Label("Messages and some apps' folders need Full Disk Access for this app. Without it they are skipped.", systemImage: "lock").font(.caption).fixedSize(horizontal: false, vertical: true); Spacer(); Button("Open Settings") { Permissions.shared.request(.fullDiskAccess) } }
+                StatusStrip("Messages and some apps' folders need Full Disk Access for this app. Without it they are skipped.", symbol: "lock.fill", color: .orange) { Button("Open Settings") { Permissions.shared.request(.fullDiskAccess) }.glassButtonStyle() }
             }
         }
         SettingsGroup("Filter") {
@@ -413,22 +429,10 @@ struct MessagingView: View {
             }
             SettingsRow("Older than") { Picker("Older than", selection: Binding(get: { f.filter.olderThanDays }, set: { var x = f.filter; x.olderThanDays = $0; f.filter = x; f.applyFilter() })) { ForEach([0, 7, 30, 90, 180, 365], id: \.self) { Text($0 == 0 ? "Any age" : "\($0) days").tag($0) } }.fixedSize() }
             SettingsRow("At least") { Picker("At least", selection: Binding(get: { f.filter.minBytes }, set: { var x = f.filter; x.minBytes = $0; f.filter = x; f.applyFilter() })) { ForEach([0, 1, 10, 50, 100, 500].map { Int64($0) * 1_000_000 }, id: \.self) { Text($0 == 0 ? "Any size" : "\($0 / 1_000_000) MB").tag($0) } }.fixedSize() }
-            SettingsRow("Sort by") { Picker("Sort by", selection: Binding(get: { f.sort }, set: { f.sort = $0; f.applyFilter() })) { ForEach(MessagingFilter.Sort.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).fixedSize() }
-        }
-        SettingsGroup("Files", footer: "Move to Trash can be undone from the Trash. Move to Folder keeps the files and can be undone here.") {
-            HStack {
-                Button(f.review.scanned ? "Scan Again" : "Scan", systemImage: "magnifyingglass") { f.scan() }.primaryAction().disabled(!f.isRunning || f.scanning)
-                if f.scanning { ProgressView().controlSize(.small); Button("Cancel") { f.cancelScan() } }
-                Button("Select Older Than \(f.retentionDays) Days") { f.selectRetention() }.disabled(f.review.items.isEmpty)
-                Spacer()
-                Button("Move to Folder…") { f.organise() }.disabled(f.review.selectedItems.isEmpty || f.review.busy != nil)
-                Button("Undo Move") { f.undoOrganise() }.disabled(f.lastMoves.isEmpty)
-            }
-            if let m = f.message { Text(m).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-            ReviewList(model: f.review, empty: "No files from messaging apps match.", confirmTitle: "Move these messaging files to the Trash?", maxHeight: 360)
+            SettingsRow("Sort by") { GlassTabs(selection: Binding(get: { f.sort }, set: { f.sort = $0; f.applyFilter() }), items: MessagingFilter.Sort.allCases.map { ($0, $0.rawValue, nil) }) }
         }
         SettingsGroup("Retention", footer: "The check only tells you how much could go; you review and confirm every move.") {
-            SettingsRow("Older than", detail: "Used by Select Older Than and by the reminder.") { Stepper("\(f.retentionDays) days", value: $f.retentionDays, in: 1...3650, step: f.retentionDays < 30 ? 1 : 30).fixedSize() }
+            SettingsRow("Older than", detail: "Used by Select Older Than and by the reminder.") { ValueStepper("\(f.retentionDays) days", value: $f.retentionDays, in: 1...3650, step: f.retentionDays < 30 ? 1 : 30).fixedSize() }
             SettingsRow("Remind me", detail: f.lastCheck == .distantPast ? nil : "Last looked \(f.lastCheck.formatted(.relative(presentation: .named))).") {
                 Picker("Remind me", selection: Binding(get: { f.schedule }, set: f.setSchedule)) { ForEach(MessagingSchedule.allCases) { Text($0.title).tag($0) } }.fixedSize()
             }

@@ -95,7 +95,7 @@ struct BatteryTile: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if f.readings.isEmpty { Text("No batteries found").font(.caption).foregroundStyle(.secondary) }
-            ForEach(f.readings.prefix(max(1, Int(f.tileCount)))) { r in HStack(spacing: 4) { Text(r.name).lineLimit(1); Spacer(minLength: 2); if r.charging { Image(systemName: "bolt.fill").accessibilityLabel("Charging") }; Text("\(r.percent)%").monospacedDigit().foregroundStyle(r.percent <= Int(f.low) ? Color.red : .secondary) }.font(.caption) }
+            ForEach(f.readings.prefix(max(1, Int(f.tileCount)))) { r in HStack(spacing: 4) { Text(r.name).lineLimit(1); Spacer(minLength: 2); if r.charging { Image(systemName: "bolt.fill").accessibilityLabel("Charging") }; Text("\(r.percent)%").monospacedDigit().numericTransition().foregroundStyle(r.percent <= Int(f.low) ? Color.red : .secondary) }.font(.caption).springAnimation(value: r.percent) }
         }.padding(10).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -108,16 +108,20 @@ struct BatteryView: View {
     }
     var body: some View {
         SettingsGroup("Now") {
-            if f.readings.isEmpty { Text(f.isRunning ? "No batteries found yet." : "Turn the feature on to see readings.").foregroundStyle(.secondary) }
+            if f.readings.isEmpty {
+                EmptyStateView(f.isRunning ? "No batteries found yet" : "Nothing measured yet", message: f.isRunning ? "Devices appear here as soon as macOS reports them." : "Turn the feature on to see readings.", symbol: "battery.0percent")
+            }
             ForEach(f.readings) { r in
                 HStack(spacing: 10) {
                     IconTile(Self.symbol(r), color: r.percent <= Int(f.low) ? .red : r.charging ? .green : .blue, size: 30)
-                    SettingsRow(r.name, detail: [r.charging ? "Charging" : nil, r.health.map { "Health \($0)%" }, r.cycles.map { "\($0) cycles" }, r.temperature.map { String(format: "%.0f °C", $0) }].compactMap { $0 }.joined(separator: " · ")) { HStack { LevelBar(value: Double(r.percent) / 100, color: r.percent <= Int(f.low) ? .red : .green).frame(width: 120); Text("\(r.percent)%").font(.body.weight(.medium)).monospacedDigit().frame(width: 44, alignment: .trailing)
+                    SettingsRow(r.name, detail: [r.charging ? "Charging" : nil, r.health.map { "Health \($0)%" }, r.cycles.map { "\($0) cycles" }, r.temperature.map { String(format: "%.0f °C", $0) }].compactMap { $0 }.joined(separator: " · ")) { HStack { LevelBar(value: Double(r.percent) / 100, color: r.percent <= Int(f.low) ? .red : .green).frame(width: 120); Text("\(r.percent)%").font(.body.weight(.medium)).monospacedDigit().numericTransition().frame(width: 44, alignment: .trailing)
                         Group { if !r.isMac { Button { f.setHidden(r.name, true) } label: { Image(systemName: "eye.slash") }.buttonStyle(.borderless).foregroundStyle(.secondary).help("Hide this device").accessibilityLabel("Hide \(r.name)") } }.frame(width: 22) } }
                 }
+                .springAnimation(value: r.percent).streamIn()
             }
             HStack { Spacer(); Button("Refresh", systemImage: "arrow.clockwise") { f.refresh() }.disabled(!f.isRunning) }
         }
+        .springAnimation(value: f.readings.map(\.name))
         SettingsGroup("Warnings") {
             SliderRow("Warn below", value: $f.low, in: 5...50) { "\(Int($0))%" }
             SettingsRow("Remind me to unplug", detail: "When the Mac charges above the level below.") { Toggle("Remind me to unplug", isOn: $f.highOn).toggleStyle(.switch) }
@@ -128,7 +132,7 @@ struct BatteryView: View {
         SettingsGroup("What to check", footer: "Hidden devices are neither shown nor warned about.") {
             SettingsRow("Bluetooth devices", detail: "Asks macOS's system profiler, which takes a few seconds. Mice, keyboards and trackpads that report their level directly are always included.") { Toggle("Bluetooth devices", isOn: Binding(get: { f.bluetooth }, set: { f.bluetooth = $0; f.refresh() })).toggleStyle(.switch) }
             SliderRow("Check every", value: Binding(get: { f.interval }, set: f.setInterval), in: 1...60) { "\(Int($0)) min" }
-            if !f.hidden.isEmpty { Text("Hidden devices").font(.caption).foregroundStyle(.secondary) }
+            if !f.hidden.isEmpty { HelpText("Hidden devices") }
             ListEditor(items: $f.hidden, placeholder: "Device name to hide", label: { $0 })
         }
         SettingsGroup("Display") {

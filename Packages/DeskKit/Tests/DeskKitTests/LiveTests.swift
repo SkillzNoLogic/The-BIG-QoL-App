@@ -59,7 +59,7 @@ import QoLCore
     func testRender() throws {
         guard let dir = ProcessInfo.processInfo.environment["QOL_SNAP"] else { throw XCTSkip("QOL_SNAP not set") }
         // Real Liquid Glass is composited by the window server and never reaches an offscreen render: draw the macOS 15 look.
-        DeskGlass.forceFallback = true; defer { DeskGlass.forceFallback = false }
+        GlassStyle.forceFallback = true; defer { GlassStyle.forceFallback = false }
         for f in DeskKit.features() {
             if let v = f.settingsView { try render(v.padding(20), f.id, CGSize(width: 620, height: 640), dir) }
         }

@@ -160,6 +160,7 @@ import QoLCore
 /// A live history graph: Swift Charts area with a soft gradient, newest reading on the right.
 struct Spark: View {
     let values: [Double]; var ceiling: Double = 1; let color: Color; var capacity = SystemStats.length
+    @Environment(\.accessibilityReduceMotion) private var reduce
     var body: some View {
         let top = max(ceiling, values.max() ?? 0, 0.0001), first = max(2, capacity) - values.count
         Chart {
@@ -175,12 +176,14 @@ struct Spark: View {
         .chartXScale(domain: 0...(max(2, capacity) - 1)).chartYScale(domain: 0...top)
         .chartXAxis(.hidden).chartYAxis(.hidden).chartLegend(.hidden)
         .opacity(values.count > 1 ? 1 : 0)
+        .animation(reduce ? nil : .easeOut(duration: 0.35), value: values)
         .accessibilityHidden(true)
     }
 }
 /// Load of each core, performance cores in blue and efficiency cores in teal.
 struct CoreBars: View {
     let cores: [StatsSample.Core]
+    @Environment(\.accessibilityReduceMotion) private var reduce
     var body: some View {
         Chart(Array(cores.enumerated()), id: \.offset) { i, c in
             BarMark(x: .value("Core", "\(i)"), y: .value("Load", min(1, max(0.02, c.load))), width: .ratio(0.62))
@@ -190,6 +193,7 @@ struct CoreBars: View {
         }
         .chartYScale(domain: 0...1).chartYAxis(.hidden)
         .chartXAxis { AxisMarks { v in AxisValueLabel { if let n = v.as(String.self).flatMap(Int.init), cores.indices.contains(n) { Text(cores[n].performance.map { $0 ? "P" : "E" } ?? "\(n + 1)") } } } }
+        .animation(reduce ? nil : Motion.spring, value: cores.map(\.load))
     }
 }
 struct StatsTile: View {
@@ -198,10 +202,10 @@ struct StatsTile: View {
         VStack(alignment: .leading, spacing: 6) {
             bar("CPU", f.now.cpu, .blue); if let g = f.now.gpu { bar("GPU", g, .purple) }
             bar("MEM", f.now.memory.total > 0 ? Double(f.now.memory.used) / Double(f.now.memory.total) : 0, .green)
-            HStack { if let t = f.now.cpuTemp { Text(f.unit.text(t, space: false)) }; Spacer(); if let w = f.now.watts { Text(String(format: "%.0f W", w)) } }.font(.caption).foregroundStyle(.secondary)
+            HStack { if let t = f.now.cpuTemp { Text(f.unit.text(t, space: false)).numericTransition() }; Spacer(); if let w = f.now.watts { Text(String(format: "%.0f W", w)).numericTransition() } }.font(.caption).monospacedDigit().foregroundStyle(.secondary)
         }.padding(10).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    private func bar(_ n: String, _ v: Double, _ c: Color) -> some View { HStack(spacing: 6) { Text(n).font(.caption2.bold()).frame(width: 28, alignment: .leading); LevelBar(value: v, color: c); Text(SystemStats.pct(v)).font(.caption2).monospacedDigit().frame(width: 30, alignment: .trailing) }.accessibilityElement(children: .combine) }
+    private func bar(_ n: String, _ v: Double, _ c: Color) -> some View { HStack(spacing: 6) { Text(n).font(.caption2.bold()).frame(width: 28, alignment: .leading); LevelBar(value: v, color: c); Text(SystemStats.pct(v)).font(.caption2).monospacedDigit().numericTransition().frame(width: 30, alignment: .trailing) }.springAnimation(value: v).accessibilityElement(children: .combine) }
 }
 struct StatsPage: View {
     @ObservedObject var f: SystemStats; let large: Bool
@@ -218,12 +222,16 @@ struct StatsPage: View {
         ]
         let shown = all.filter { f.cards.contains($0.0) }, rows = stride(from: 0, to: shown.count, by: 3).map { Array(shown[$0..<min($0 + 3, shown.count)]) }
         VStack(spacing: 10) {
-            if shown.isEmpty, !(large && f.showCores) { Text("No readings chosen. Choose them under Display.").foregroundStyle(.secondary) }
+            if shown.isEmpty, !(large && f.showCores) {
+                if large { EmptyStateView("No readings chosen", message: "Choose them under Display.", symbol: "gauge.with.dots.needle.0percent") }
+                else { Text("No readings chosen. Choose them under Display.").foregroundStyle(.secondary) }
+            }
             ForEach(Array(rows.enumerated()), id: \.offset) { _, r in HStack(spacing: 10) { ForEach(r, id: \.0) { $0.1 } } }.glassGroup(spacing: 10)
             if large, f.showCores, !s.cores.isEmpty {
-                CoreBars(cores: s.cores).frame(height: 96).padding(12).glassCard(radius: GlassStyle.control + 2)
+                CoreBars(cores: s.cores).frame(height: 96).padding(12).glassCard(radius: GlassStyle.control + 2).streamIn()
             }
         }.padding(large ? 0 : 10)
+        .springAnimation(value: f.cards).springAnimation(value: f.showCores)
     }
     private func card(_ t: String, _ v: String, _ d: [String?], _ h: [Double], _ top: Double, _ c: Color, _ cap: Int) -> AnyView { AnyView(
         VStack(alignment: .leading, spacing: 3) {
@@ -231,7 +239,7 @@ struct StatsPage: View {
                 if large { IconTile(Self.symbol(t), color: c, size: 18) } else { Circle().fill(c).frame(width: 6, height: 6).accessibilityHidden(true) }
                 Text(t).font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 4)
-                Text(v).font(large ? .title3.weight(.semibold) : .callout.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).contentTransition(.numericText())
+                Text(v).font(large ? .title3.weight(.semibold) : .callout.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).numericTransition().springAnimation(value: v)
             }
             Text(d.compactMap { $0 }.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
             Spark(values: h, ceiling: top, color: c, capacity: cap).frame(minHeight: large ? 34 : 24)
@@ -244,22 +252,24 @@ struct StatsPage: View {
 struct StatsSettings: View {
     @ObservedObject var f: SystemStats
     var body: some View {
-        SettingsGroup("Now") { if f.isRunning { StatsPage(f: f, large: true) } else { Text("Turn the feature on to see readings.").foregroundStyle(.secondary) } }
+        SettingsGroup("Now") {
+            if f.isRunning { StatsPage(f: f, large: true) } else { EmptyStateView("Nothing measured yet", message: "Turn the feature on to see live readings.", symbol: "gauge.with.dots.needle.50percent") }
+        }
+        SettingsGroup("Display", footer: "Choices here apply to this page, the notch and the menu bar. Alerts still use °C internally; they are shown in your unit.") {
+            SettingsRow("Temperature in") { GlassTabs(selection: Binding(get: { f.unit }, set: { f.unit = $0; f.sync() }), items: TempUnit.allCases.map { ($0, $0.rawValue, nil) }).fixedSize() }
+            SettingsRow("Network speed in", detail: "Bits are what internet plans are sold in; bytes are what file sizes use.") { GlassTabs(selection: Binding(get: { f.bits }, set: { f.bits = $0; f.sync() }), items: [(false, "Bytes/s", nil), (true, "Bits/s", nil)]).fixedSize() }
+            SliderRow("Graph history", value: Binding(get: { f.historyLength }, set: { f.setHistoryLength(($0 / 10).rounded() * 10) }), in: 30...600) { v in let t = v * max(1, f.interval); return t < 120 ? "\(Int(t)) s" : "\(Int(t / 60)) min" }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), alignment: .leading)], alignment: .leading) {
+                ForEach(SystemStats.Card.allCases, id: \.self) { c in Toggle(c.rawValue, isOn: Binding(get: { f.cards.contains(c) }, set: { on in f.cards = SystemStats.Card.allCases.filter { $0 == c ? on : f.cards.contains($0) } })) }
+                Toggle("Per-core bars", isOn: $f.showCores)
+            }
+        }
         SettingsGroup("Menu bar") {
             SettingsRow("Show in the menu bar") { Toggle("Show in the menu bar", isOn: Binding(get: { f.menuBar }, set: { f.menuBar = $0; f.sync() })).toggleStyle(.switch) }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), alignment: .leading)], alignment: .leading) { ForEach(SystemStats.BarItem.allCases, id: \.self) { b in Toggle(b.rawValue, isOn: Binding(get: { f.barItems.contains(b) }, set: { on in f.barItems = SystemStats.BarItem.allCases.filter { $0 == b ? on : f.barItems.contains($0) }; f.sync() })) } }.disabled(!f.menuBar)
             SettingsRow("Show as", detail: "Mini bars for readings with a natural scale; network and power stay as text. A reading this Mac does not have is left out.") { Picker("Show as", selection: Binding(get: { f.barStyle }, set: { f.barStyle = $0; f.sync() })) { ForEach(SystemStats.BarStyle.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.fixedSize() }.disabled(!f.menuBar)
             SettingsRow("Compact text", detail: "One-letter labels (C, G, M, F, B) take less room in the menu bar.") { Toggle("Compact text", isOn: Binding(get: { f.compact }, set: { f.compact = $0; f.sync() })).toggleStyle(.switch) }.disabled(!f.menuBar)
             SliderRow("Update every", value: Binding(get: { f.interval }, set: { f.interval = $0.rounded(); f.sync() }), in: 1...10) { "\(Int($0)) s" }
-        }
-        SettingsGroup("Display", footer: "Choices here apply to this page, the notch and the menu bar. Alerts still use °C internally; they are shown in your unit.") {
-            SettingsRow("Temperature in") { Picker("Temperature in", selection: Binding(get: { f.unit }, set: { f.unit = $0; f.sync() })) { ForEach(TempUnit.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).fixedSize() }
-            SettingsRow("Network speed in", detail: "Bits are what internet plans are sold in; bytes are what file sizes use.") { Picker("Network speed in", selection: Binding(get: { f.bits }, set: { f.bits = $0; f.sync() })) { Text("Bytes/s").tag(false); Text("Bits/s").tag(true) }.pickerStyle(.segmented).fixedSize() }
-            SliderRow("Graph history", value: Binding(get: { f.historyLength }, set: { f.setHistoryLength(($0 / 10).rounded() * 10) }), in: 30...600) { v in let t = v * max(1, f.interval); return t < 120 ? "\(Int(t)) s" : "\(Int(t / 60)) min" }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), alignment: .leading)], alignment: .leading) {
-                ForEach(SystemStats.Card.allCases, id: \.self) { c in Toggle(c.rawValue, isOn: Binding(get: { f.cards.contains(c) }, set: { on in f.cards = SystemStats.Card.allCases.filter { $0 == c ? on : f.cards.contains($0) } })) }
-                Toggle("Per-core bars", isOn: $f.showCores)
-            }
         }
         AlertSettings(f: f)
     }

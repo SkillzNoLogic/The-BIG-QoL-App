@@ -169,19 +169,19 @@ struct MediaToolsSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             SettingsGroup("Window", footer: "Commands in the launcher work on the files selected in Finder; the window also accepts dropped files.") {
-                Button("Open Media Tools") { f.show() }.disabled(!f.isRunning)
+                Button("Open Media Tools", systemImage: "photo.stack") { f.show() }.glassButtonStyle(prominent: true).disabled(!f.isRunning)
                 SettingsRow("Opens on") { Picker("", selection: $f.defaultTab) { ForEach(MediaTab.allCases, id: \.self) { Text($0.rawValue) } }.frame(width: 130) }
                 SliderRow("Width", value: $f.width, in: 520...1200) { "\(Int($0)) pt" }
                 SliderRow("Height", value: $f.height, in: 520...1200) { "\(Int($0)) pt" }
             }
-            SettingsGroup("When jobs finish") {
-                SettingsRow("Show a message", detail: "Only while the window is closed.") { Toggle("", isOn: $f.notify) }
-                Toggle("Show the results in Finder", isOn: $f.reveal)
-            }
             SettingsGroup("Output", footer: "Originals are never changed. Existing files are never replaced: a number is added instead.") {
                 OutputFolderRow(f: f)
                 Toggle("Keep metadata (camera, date, location) in pictures", isOn: $f.keepMetadata)
-                SettingsRow("Jobs at once", detail: "Videos use at most two at a time.") { Stepper("\(f.parallel)", value: $f.parallel, in: 1...8).frame(width: 90) }
+                SettingsRow("Jobs at once", detail: "Videos use at most two at a time.") { CountStepper("\(f.parallel)", value: $f.parallel, in: 1...8).frame(width: 90) }
+            }
+            SettingsGroup("When jobs finish") {
+                SettingsRow("Show a message", detail: "Only while the window is closed.") { Toggle("", isOn: $f.notify) }
+                Toggle("Show the results in Finder", isOn: $f.reveal)
             }
         }
     }
@@ -191,7 +191,7 @@ struct OutputFolderRow: View {
     @ObservedObject var f: MediaToolsFeature
     var body: some View {
         SettingsRow("Save to", detail: f.folder.isEmpty ? "Next to the originals" : f.folder) {
-            HStack { Button("Choose…") { f.chooseFolder() }; if !f.folder.isEmpty { Button("Next to Originals") { f.folder = "" } } }
+            HStack { Button("Choose…", systemImage: "folder") { f.chooseFolder() }.glassButtonStyle(); if !f.folder.isEmpty { Button("Next to Originals") { f.folder = "" }.glassButtonStyle() } }.glassGroup()
         }
     }
 }
@@ -202,10 +202,10 @@ struct MediaToolsPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             PanelHeader(title: "Media Tools", symbol: "photo.stack.fill", color: .pink) { CloseButton(action: close).keyboardShortcut(.cancelAction) }
-            GlassTabs(items: MediaTab.allCases, selection: $f.tab, title: \.rawValue, icon: \.symbol, fill: true).accessibilityLabel("Tool")
+            GlassTabs(items: MediaTab.allCases, selection: $f.tab, title: \.rawValue, icon: \.symbol).accessibilityLabel("Tool").frame(maxWidth: .infinity)
             inputArea
-            ScrollView { options.frame(maxWidth: .infinity, alignment: .leading).padding(14) }.frame(height: 300).glassCard(radius: GlassStyle.card)
-                .id(f.tab).transition(.opacity).animation(Motion.spring, value: f.tab)
+            ScrollView { options.frame(maxWidth: .infinity, alignment: .leading).padding(14).id(f.tab).transition(.opacity.combined(with: .offset(y: 6))) }.frame(height: 300).glassCard(radius: GlassStyle.card)
+                .springAnimation(value: f.tab)
             MediaJobList(f: f)
         }.padding(16)
     }
@@ -220,8 +220,10 @@ struct MediaToolsPanel: View {
                     HStack { Button("Add…", systemImage: "plus") { add(pickFiles()) }.glassButtonStyle(); Button("Clear", systemImage: "xmark") { f.inputs = [] }.glassButtonStyle() }.glassGroup().controlSize(.small)
                 }.padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .glassCard(radius: GlassStyle.card, tint: over ? .accentColor : nil)
+                    .transition(.opacity)
             }
         }.frame(height: 64).onFileDrop($over, add)
+            .springAnimation(value: f.inputs.isEmpty)
             .overlay(alignment: .topTrailing) {
                 Button("Finder Selection", systemImage: "folder") { Task { do { add(try await TextBridge.finderSelection()) } catch { Toast.show(error.localizedDescription, icon: "exclamationmark.triangle") } } }
                     .glassButtonStyle().controlSize(.small).padding(8)
@@ -251,7 +253,7 @@ struct MediaToolsPanel: View {
                 GlassTabs(items: [WatermarkOptions.Kind.text, .image], selection: $f.watermark.kind, title: { $0 == .text ? "Text" : "Picture" }, icon: { $0 == .text ? "textformat" : "photo" }).accessibilityLabel("Kind")
                 if f.watermark.kind == .text { TextField("Watermark text", text: $f.watermark.text).textFieldStyle(.roundedBorder) }
                 else {
-                    HStack { Button("Choose Picture…") { if let u = pickFiles(multiple: false).first { f.watermark.imagePath = u.path } }; Text(f.watermark.imagePath.isEmpty ? "None" : URL(fileURLWithPath: f.watermark.imagePath).lastPathComponent).foregroundStyle(.secondary).lineLimit(1) }
+                    HStack { Button("Choose Picture…", systemImage: "photo") { if let u = pickFiles(multiple: false).first { f.watermark.imagePath = u.path } }.glassButtonStyle(); Text(f.watermark.imagePath.isEmpty ? "None" : URL(fileURLWithPath: f.watermark.imagePath).lastPathComponent).foregroundStyle(.secondary).lineLimit(1) }
                 }
                 SettingsRow("Position") {
                     Picker("Position", selection: $f.watermark.position) { ForEach(WatermarkPosition.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 150)
@@ -259,7 +261,7 @@ struct MediaToolsPanel: View {
                 SliderRow("Opacity", value: $f.watermark.opacity, in: 0.05...1) { "\(Int($0 * 100)) %" }
                 SliderRow("Size", value: $f.watermark.scale, in: 0.05...1) { "\(Int($0 * 100)) %" }
                 go(.watermark)
-            }
+            }.springAnimation(value: f.watermark.kind)
         case .shrink:
             VStack(alignment: .leading, spacing: 8) {
                 SliderRow("Picture quality", value: $f.shrink.quality, in: 0.2...0.95) { "\(Int($0 * 100)) %" }
@@ -284,7 +286,7 @@ struct MediaToolsPanel: View {
 
     private var videoOptions: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Compress").font(.subheadline.bold())
+            SectionHeader("Compress", symbol: "film.stack")
             HStack {
                 Picker("Quality", selection: $f.compress.quality) { ForEach(VideoCompressOptions.Quality.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.frame(width: 170)
                 if f.compress.quality == .target { TextField("MB", value: $f.compress.targetMB, format: .number).frame(width: 60); Text("MB") }
@@ -292,8 +294,7 @@ struct MediaToolsPanel: View {
                 Picker("Max", selection: $f.compress.maxShortSide) { Text("Original").tag(0); ForEach([2160, 1080, 720, 480], id: \.self) { Text("\($0)p").tag($0) } }.frame(width: 130)
             }
             go(.compress)
-            Divider()
-            Text("Edit, audio and GIF").font(.subheadline.bold())
+            SectionHeader("Edit, audio and GIF", symbol: "scissors").padding(.top, 10)
             HStack {
                 Text("From"); TextField("s", value: $f.edit.range.start, format: .number).frame(width: 60)
                 Text("to"); TextField("end", value: $f.edit.range.end, format: .number).frame(width: 60)
@@ -304,8 +305,8 @@ struct MediaToolsPanel: View {
                 Picker("Save as", selection: $f.edit.container) { ForEach(VideoEditOptions.Container.allCases, id: \.self) { Text($0 == .same ? "Same format" : $0.rawValue).tag($0) } }.frame(width: 170)
             }
             HStack {
-                Stepper("GIF \(Int(f.gif.fps)) fps", value: $f.gif.fps, in: 2...30)
-                Stepper("width \(f.gif.width) px", value: $f.gif.width, in: 120...1280, step: 40)
+                ValueStepper("GIF \(Int(f.gif.fps)) fps", value: $f.gif.fps, in: 2...30)
+                ValueStepper("width \(f.gif.width) px", value: $f.gif.width, in: 120...1280, step: 40)
             }
             HStack { go(.edit); go(.extractAudio); Button("Make GIF") { f.gif.range = f.edit.range; f.run(.gif, f.inputs) }.disabled(f.inputs.isEmpty).glassButtonStyle(prominent: true) }.glassGroup()
         }
@@ -321,13 +322,14 @@ struct ResizeRow: View {
     var body: some View {
         HStack {
             Text("Resize")
-            Picker("Resize", selection: mode) { Text("Keep size").tag(0); Text("Longest side").tag(1); Text("Percent").tag(2) }.labelsHidden().frame(width: 130)
+            GlassTabs(items: [0, 1, 2], selection: mode, title: { ["Keep size", "Longest side", "Percent"][$0] }).accessibilityLabel("Resize")
             switch spec {
             case .longest(let l): TextField("px", value: Binding(get: { l }, set: { spec = .longest(max(1, $0)) }), format: .number).frame(width: 70); Text("px")
             case .percent(let p): TextField("%", value: Binding(get: { p }, set: { spec = .percent(min(max(1, $0), 100)) }), format: .number).frame(width: 60); Text("%")
             case .none: EmptyView()
             }
         }
+        .springAnimation(value: mode.wrappedValue)
     }
 }
 
@@ -339,24 +341,33 @@ struct MediaJobList: View {
                 Label("Jobs", systemImage: "square.stack.3d.up.fill").symbolRenderingMode(.hierarchical).font(.subheadline.bold()); Spacer()
                 OutputFolderRow(f: f).controlSize(.small).font(.caption)
             }
-            if f.jobs.isEmpty { EmptyState("Results appear here", "square.stack.3d.up") }
+            if f.jobs.isEmpty { EmptyStateView("No jobs yet", message: "Results appear here.", symbol: "square.stack.3d.up").frame(maxHeight: .infinity).transition(.opacity) }
             else {
                 ScrollView {
-                    VStack(spacing: 6) { ForEach(f.jobs) { j in row(j).transition(.move(edge: .top).combined(with: .opacity)) } }.glassGroup(spacing: 6)
-                        .animation(Motion.spring, value: f.jobs.map(\.id))
+                    VStack(spacing: 6) { ForEach(f.jobs) { j in row(j).transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity), removal: .opacity.combined(with: .scale(scale: 0.96)))) } }.glassGroup(spacing: 6)
+                        // New jobs slide in from the top; progress and status changes animate.
+                        .springAnimation(value: f.jobs.map(\.id))
+                        .springAnimation(value: f.jobs.map(\.status.phase))
                 }
-                HStack { Spacer(); if f.hasActiveJobs { Button("Cancel All") { f.cancelAll() }.glassButtonStyle() }; Button("Clear Finished") { f.clearFinished() }.glassButtonStyle() }.glassGroup().controlSize(.small)
+                HStack { Spacer(); if f.hasActiveJobs { Button("Cancel All") { f.cancelAll() }.glassButtonStyle().transition(.opacity) }; Button("Clear Finished") { f.clearFinished() }.glassButtonStyle() }.glassGroup().controlSize(.small)
             }
-        }.frame(maxHeight: .infinity)
+        }.frame(maxHeight: .infinity).springAnimation(value: f.jobs.isEmpty).springAnimation(value: f.hasActiveJobs)
     }
     @ViewBuilder private func row(_ j: MediaJob) -> some View {
         HStack(spacing: 10) {
-            IconTile(j.action.symbol, color: j.status.tint, size: 28)
+            // The tile turns green and bounces once when the job is done.
+            IconTile(j.status.isDone ? "checkmark" : j.action.symbol, color: j.status.tint, size: 28)
+                .symbolEffect(.bounce, value: j.status.isDone)
+                .contentTransition(.symbolEffect(.replace))
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(j.action.title): \(j.name)").lineLimit(1).font(.callout)
                 switch j.status {
                 case .queued: Text("Waiting…").font(.caption).foregroundStyle(.secondary)
-                case .running: ProgressView(value: j.progress).controlSize(.small)
+                case .running:
+                    HStack(spacing: 8) {
+                        ProgressView(value: j.progress).controlSize(.small).springAnimation(value: j.progress, .easeOut(duration: 0.3))
+                        Text(j.progress, format: .percent.precision(.fractionLength(0))).font(.caption2).monospacedDigit().foregroundStyle(.secondary).numericTransition().springAnimation(value: j.progress)
+                    }
                 case .done(let u, let note): Text(u.map { "\($0.lastPathComponent) — \(note)" } ?? note).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 case .failed(let m): ErrorLine(m)
                 case .cancelled: Text("Cancelled").font(.caption).foregroundStyle(.secondary)
@@ -378,5 +389,8 @@ extension MediaAction {
     }
 }
 extension MediaJob.Status {
+    var isDone: Bool { if case .done = self { true } else { false } }
+    /// Which state the job is in, for animating changes between states.
+    var phase: Int { switch self { case .queued: 0; case .running: 1; case .done: 2; case .failed: 3; case .cancelled: 4 } }
     var tint: Color { switch self { case .queued: .gray; case .running: .blue; case .done: .green; case .failed: .orange; case .cancelled: .gray } }
 }

@@ -115,6 +115,7 @@ final class MusicBlocker: Feature {
 private struct MusicBlockerView: View {
     @ObservedObject var f: MusicBlocker
     var body: some View {
+        if f.isRunning { SummaryTile("Launches stopped since this was turned on", value: "\(f.blocked)", symbol: "music.note.slash", color: .pink) }
         SettingsGroup {
             SettingsRow("Instead, play in", detail: "Spotify starts playing; any other app is opened.") {
                 Menu(f.forwardTo.map { AppNames.name($0) } ?? "Nothing") {
@@ -123,15 +124,14 @@ private struct MusicBlockerView: View {
                     Button("Other App…") { if let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier, id != MusicLaunchGuard.musicID { f.forwardTo = id } }
                 }.frame(width: 160)
             }
-            if f.isRunning { Text("Launches stopped since this was turned on: \(f.blocked)").font(.caption).foregroundStyle(.secondary) }
-        }
-        SettingsGroup("Behaviour", footer: "A launch counts as caused by Play when it happens this soon after the press, with no click or key in between.") {
-            SliderRow("Play press counts for", value: $f.window, in: 0.5...6) { String(format: "%.1f s", $0) }
             ToggleRow(title: "Never let Music open", detail: "Also quits Music when you open it yourself.", isOn: $f.always)
         }
         SettingsGroup("Feedback") {
-            SettingsRow("Tell me when it happens") { Toggle("Notify", isOn: $f.notify).toggleStyle(.switch).labelsHidden() }
+            ToggleRow(title: "Tell me when it happens", isOn: $f.notify)
             SoundRow(title: "Sound", sound: $f.sound)
+        }
+        SettingsGroup("Advanced", footer: "A launch counts as caused by Play when it happens this soon after the press, with no click or key in between.") {
+            SliderRow("Play press counts for", value: $f.window, in: 0.5...6) { String(format: "%.1f s", $0) }
         }
     }
 }

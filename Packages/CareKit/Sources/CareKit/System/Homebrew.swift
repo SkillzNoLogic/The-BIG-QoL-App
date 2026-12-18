@@ -314,16 +314,21 @@ struct BrewView: View {
     var body: some View {
         SettingsGroup("Search", footer: "Finds formulae (command-line tools) and casks (apps) with brew search, and describes them with brew info.") {
             HStack {
-                GlassSearchField(prompt: "Name, e.g. wget or firefox", text: $f.query, onSubmit: { f.search() })
+                GlassSearchField("Name, e.g. wget or firefox", text: $f.query).onSubmit { f.search() }
                 if f.searching { ProgressView().controlSize(.small); Button("Cancel") { f.cancelSearch() } } else { Button("Search") { f.search() }.primaryAction().disabled(!f.isRunning) }
             }
-            if let q = f.searched, f.results.isEmpty, !f.searching { Text("Nothing found for “\(q)”.").foregroundStyle(.secondary) }
+            if let q = f.searched, f.results.isEmpty, !f.searching { EmptyStateView("Nothing found", message: "Homebrew has no package called “\(q)”.", symbol: "magnifyingglass").streamIn() }
             if !f.results.isEmpty {
-                ScrollView { LazyVStack(alignment: .leading, spacing: 6) { ForEach(f.results) { p in result(p) } }.padding(.trailing, 8) }.frame(height: min(320, CGFloat(f.results.count) * 50))
+                ScrollView { LazyVStack(alignment: .leading, spacing: 6) { ForEach(f.results) { p in result(p).streamIn() } }.padding(.trailing, 8) }.frame(height: min(320, CGFloat(f.results.count) * 50))
             }
-        }
+        }.springAnimation(value: f.results.map(\.id)).springAnimation(value: f.searching)
+        if f.busy != nil || f.message != nil || !f.log.isEmpty { activity.streamIn() }
+        outdated
+        options
+    }
+    private var activity: some View {
         SettingsGroup("Activity") {
-            if let b = f.busy { StatusStrip(text: f.progress ?? b, busy: true) { if f.canCancel { Button("Cancel") { f.cancel() } } } }
+            if let b = f.busy { StatusStrip(f.progress ?? b, busy: true) { if f.canCancel { Button("Cancel") { f.cancel() } } } }
             if let m = f.message { Text(m).fixedSize(horizontal: false, vertical: true) }
             if !f.log.isEmpty {
                 ScrollViewReader { r in
@@ -331,14 +336,15 @@ struct BrewView: View {
                         .frame(height: 140).glassCard(radius: GlassStyle.control).onChange(of: f.log.count) { _, n in r.scrollTo(n - 1, anchor: .bottom) }
                 }
             }
-            if f.busy == nil, f.message == nil, f.log.isEmpty { Text("Nothing running.").foregroundStyle(.secondary) }
-        }
+        }.springAnimation(value: f.busy).springAnimation(value: f.message)
+    }
+    private var outdated: some View {
         SettingsGroup("Outdated", footer: f.all.count > f.items.count ? "\(f.all.count - f.items.count) more left out by your settings below." : nil) {
-            if f.loaded, f.items.isEmpty { Text("Everything is up to date.").foregroundStyle(.secondary) }
-            if !f.items.isEmpty { ScrollView { LazyVStack(spacing: 4) { ForEach(f.items) { i in HStack { Toggle("Select \(i.name)", isOn: Binding(get: { f.selected.contains(i.id) }, set: { if $0 { f.selected.insert(i.id) } else { f.selected.remove(i.id) } })).labelsHidden().disabled(i.pinned); IconTile(i.cask ? "app.fill" : "terminal.fill", color: i.cask ? .blue : .brown, size: 20); Text(i.name); if i.cask { GlassBadge("app", color: .blue) }; if i.pinned { GlassBadge("pinned", color: .orange) }; Spacer(); Text("\(i.installed) → \(i.current)").font(.callout).foregroundStyle(.secondary).lineLimit(1) }.padding(.trailing, 8) } } }.frame(height: min(320, CGFloat(f.items.count) * 30)) }
-            HStack { Button("Check", systemImage: "arrow.clockwise") { f.check() }; if f.lastCheck != .distantPast { Text("Last checked \(f.lastCheck.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary) }; Spacer(); Button("Select All") { f.selected = Set(f.items.filter { !$0.pinned }.map(\.id)) }.disabled(f.items.isEmpty); Button("Update Selected…") { f.upgrade() }.primaryAction().disabled(f.selected.isEmpty) }.disabled(f.busy != nil || !f.isRunning)
-        }
-        options
+            if f.loaded, f.items.isEmpty { EmptyStateView("Everything is up to date", symbol: "checkmark.seal").bounceOnAppear().streamIn() }
+            if !f.loaded, f.items.isEmpty, f.busy == nil { HelpText("Check to see which packages have newer versions. Nothing is updated until you choose.") }
+            if !f.items.isEmpty { ScrollView { LazyVStack(spacing: 4) { ForEach(f.items) { i in HStack { Toggle("Select \(i.name)", isOn: Binding(get: { f.selected.contains(i.id) }, set: { if $0 { f.selected.insert(i.id) } else { f.selected.remove(i.id) } })).labelsHidden().disabled(i.pinned); IconTile(i.cask ? "app.fill" : "terminal.fill", color: i.cask ? .blue : .brown, size: 20); Text(i.name); if i.cask { GlassBadge("app", color: .blue) }; if i.pinned { GlassBadge("pinned", color: .orange) }; Spacer(); Text("\(i.installed) → \(i.current)").font(.callout).foregroundStyle(.secondary).lineLimit(1) }.padding(.trailing, 8).streamIn() } } }.frame(height: min(320, CGFloat(f.items.count) * 30)) }
+            HStack { Button("Check", systemImage: "arrow.clockwise") { f.check() }; if f.lastCheck != .distantPast { Text("Last checked \(f.lastCheck.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary) }; Spacer(); Button("Select All") { Motion.animate { f.selected = Set(f.items.filter { !$0.pinned }.map(\.id)) } }.disabled(f.items.isEmpty); Button(f.selected.isEmpty ? "Update Selected…" : "Update \(f.selected.count)…", systemImage: "arrow.down.circle") { f.upgrade() }.primaryAction().disabled(f.selected.isEmpty) }.disabled(f.busy != nil || !f.isRunning)
+        }.springAnimation(value: f.items.map(\.id)).springAnimation(value: f.selected)
     }
     @ViewBuilder var options: some View {
         SettingsGroup("Checking for updates", footer: "Homebrew contacts its own servers. The automatic check only tells you; nothing is updated until you choose.") {
@@ -348,7 +354,7 @@ struct BrewView: View {
             SettingsRow("Skip “brew update” first", detail: "Faster, but only finds what Homebrew already knew about.") { Toggle("Skip brew update first", isOn: $f.skipUpdate).toggleStyle(.switch) }
         }
         SettingsGroup("What to list", footer: "Ignored packages are never offered for updating. Use a name such as wget, or cask/firefox for one kind only.") {
-            SettingsRow("Show") { Picker("Show", selection: $f.kinds) { ForEach(Brew.Kinds.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }
+            SettingsRow("Show") { GlassTabs(selection: $f.kinds, items: Brew.Kinds.allCases.map { ($0, $0.rawValue, nil) }).fixedSize() }
             ListEditor(items: $f.ignored, placeholder: "Package to ignore", label: { $0 })
             SliderRow("Search results per kind", value: Binding(get: { f.searchLimit }, set: { f.searchLimit = ($0 / 5).rounded() * 5 }), in: 5...100) { "\(Int($0))" }
         }

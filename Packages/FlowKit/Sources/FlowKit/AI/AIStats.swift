@@ -142,35 +142,41 @@ struct UsageSummary: Equatable {
 struct AIStatsWidget: View {
     @ObservedObject var f: AIStatsFeature
     var body: some View {
-        if !f.loaded { EmptyState("Counting…", "gauge.with.dots.needle.50percent") }
+        if !f.loaded { EmptyStateView("Counting…", symbol: "gauge.with.dots.needle.50percent").frame(maxHeight: .infinity) }
         else { VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) { Text(UsageSummary.tokens(f.summary.today.total)).font(.title3.weight(.semibold)); Text("tokens today").font(.caption).foregroundStyle(.secondary); Spacer(); if f.showCost, f.summary.todayCost > 0 { Text("≈ \(f.summary.todayCost.formatted(.currency(code: "USD")))").font(.caption) } }
+            HStack(alignment: .firstTextBaseline) { Text(UsageSummary.tokens(f.summary.today.total)).font(.title3.weight(.semibold)).numericTransition(); Text("tokens today").font(.caption).foregroundStyle(.secondary); Spacer(); if f.showCost, f.summary.todayCost > 0 { Text("≈ \(f.summary.todayCost.formatted(.currency(code: "USD")))").font(.caption) } }
             Bars(values: f.summary.days).frame(height: 30)
             HStack { Text(f.summary.rows.first.map { "Most used: \($0.model)" } ?? "No use in \(f.days) days").lineLimit(1); Spacer(); if let c = f.credits { Text("OpenRouter \(c.left.formatted(.currency(code: "USD"))) left") } }.font(.caption2).foregroundStyle(.secondary)
-        }.padding(8) }
+        }.padding(8).springAnimation(value: f.summary.today.total) }
     }
 }
 struct AIStatsView: View {
     @ObservedObject var f: AIStatsFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-        SettingsGroup("Usage", footer: "Cost at Anthropic's API list prices\(f.summary.unpriced ? "; models marked “–” have no known price" : "").") {
-            GlassTabs(items: [1, 7, 30], selection: $f.days, title: { $0 == 1 ? "Today" : "\($0) Days" }, fill: true).accessibilityLabel("Period")
-            if f.summary.rows.isEmpty { Text(!f.isRunning ? "Turn on to count tokens." : f.loaded ? "No use in this period." : "Counting…").foregroundStyle(.secondary) }
-            ForEach(f.summary.rows) { r in HStack { VStack(alignment: .leading) { Text(r.model); Text("\(r.tool) · \(UsageSummary.tokens(r.use.input + r.use.cacheWrite5m + r.use.cacheWrite1h)) in, \(UsageSummary.tokens(r.use.cacheRead)) cached, \(UsageSummary.tokens(r.use.output)) out").font(.caption).foregroundStyle(.secondary) }; Spacer(); if f.showCost { Text(r.cost.map { $0.formatted(.currency(code: "USD")) } ?? "–").monospacedDigit() } } }
-            if f.showCost, f.summary.cost > 0 { Divider(); HStack { Text("Total").fontWeight(.semibold); Spacer(); Text(f.summary.cost.formatted(.currency(code: "USD"))).monospacedDigit() } }
-            if let c = f.credits { SettingsRow("OpenRouter credit", detail: "\(c.used.formatted(.currency(code: "USD"))) used in total") { Text(c.left.formatted(.currency(code: "USD"))) } }
-            if let e = f.creditError { ErrorLine(e) }
-        }
-        SettingsGroup("Counting", footer: "A new interval applies the next time the feature starts.") {
-            ForEach(AIStatsFeature.tools, id: \.self) { t in Toggle("Count \(t)", isOn: Binding(get: { !f.ignored.contains(t) }, set: { on in f.ignored.removeAll { $0 == t }; if !on { f.ignored.append(t) } })) }
-            SettingsRow("Check every") { Picker("", selection: $f.interval) { Text("1 minute").tag(60.0); Text("2 minutes").tag(120.0); Text("5 minutes").tag(300.0); Text("15 minutes").tag(900.0) }.frame(width: 120) }
-            SettingsRow("Ask OpenRouter for the credit left", detail: "Contacts openrouter.ai with your key from AI Chat.") { Toggle("", isOn: $f.checkCredits) }
-        }
-        SettingsGroup("Cost") {
-            Toggle("Show estimated cost", isOn: $f.showCost)
-            SliderRow("Message when a day costs over", value: $f.costAlert, in: 0...200) { $0 < 1 ? "Off" : "$\(Int($0))" }
-        }
+            if f.summary.cost > 0 || !f.summary.rows.isEmpty {
+                HStack(spacing: 10) {
+                    SummaryTile("Tokens today", value: UsageSummary.tokens(f.summary.today.total), symbol: "text.word.spacing", color: .purple)
+                    if f.showCost { SummaryTile(f.days == 1 ? "Cost today" : "Cost, \(f.days) days", value: f.summary.cost.formatted(.currency(code: "USD")), symbol: "dollarsign", color: .green) }
+                }
+            }
+            SettingsGroup("Usage", footer: "Cost at Anthropic's API list prices\(f.summary.unpriced ? "; models marked “–” have no known price" : "").") {
+                GlassTabs(items: [1, 7, 30], selection: $f.days, title: { $0 == 1 ? "Today" : "\($0) Days" }).accessibilityLabel("Period").frame(maxWidth: .infinity)
+                if f.summary.rows.isEmpty { Text(!f.isRunning ? "Turn on to count tokens." : f.loaded ? "No use in this period." : "Counting…").foregroundStyle(.secondary) }
+                ForEach(f.summary.rows) { r in HStack { VStack(alignment: .leading) { Text(r.model); Text("\(r.tool) · \(UsageSummary.tokens(r.use.input + r.use.cacheWrite5m + r.use.cacheWrite1h)) in, \(UsageSummary.tokens(r.use.cacheRead)) cached, \(UsageSummary.tokens(r.use.output)) out").font(.caption).foregroundStyle(.secondary) }; Spacer(); if f.showCost { Text(r.cost.map { $0.formatted(.currency(code: "USD")) } ?? "–").monospacedDigit().numericTransition() } }.transition(.opacity) }
+                if f.showCost, f.summary.cost > 0 { HStack { Text("Total").fontWeight(.semibold); Spacer(); Text(f.summary.cost.formatted(.currency(code: "USD"))).fontWeight(.semibold).monospacedDigit().numericTransition() }.padding(.top, 4) }
+                if let c = f.credits { SettingsRow("OpenRouter credit", detail: "\(c.used.formatted(.currency(code: "USD"))) used in total") { Text(c.left.formatted(.currency(code: "USD"))) } }
+                if let e = f.creditError { ErrorLine(e) }
+            }.springAnimation(value: f.days)
+            SettingsGroup("Cost", footer: "Estimates only; your provider's bill is what counts.") {
+                Toggle("Show estimated cost", isOn: $f.showCost)
+                SliderRow("Message when a day costs over", value: $f.costAlert, in: 0...200) { $0 < 1 ? "Off" : "$\(Int($0))" }
+            }
+            SettingsGroup("Counting", footer: "A new interval applies the next time the feature starts.") {
+                ForEach(AIStatsFeature.tools, id: \.self) { t in Toggle("Count \(t)", isOn: Binding(get: { !f.ignored.contains(t) }, set: { on in f.ignored.removeAll { $0 == t }; if !on { f.ignored.append(t) } })) }
+                SettingsRow("Check every") { Picker("", selection: $f.interval) { Text("1 minute").tag(60.0); Text("2 minutes").tag(120.0); Text("5 minutes").tag(300.0); Text("15 minutes").tag(900.0) }.frame(width: 120) }
+                SettingsRow("Ask OpenRouter for the credit left", detail: "Contacts openrouter.ai with your key from AI Chat.") { Toggle("", isOn: $f.checkCredits) }
+            }
         }
     }
 }

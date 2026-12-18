@@ -128,15 +128,15 @@ struct ImageToolsSettings: View {
             SettingsGroup("Background") {
                 Toggle("Crop to the subject", isOn: $f.crop)
                 SettingsRow("Behind the subject") { Picker("", selection: $f.fill) { ForEach(CutoutFill.allCases, id: \.self) { Text($0.rawValue) } }.frame(width: 130) }
-                Button("Open Window") { f.show() }.disabled(!f.isRunning)
+                Button("Open Window", systemImage: "macwindow") { f.show() }.glassButtonStyle(prominent: true).disabled(!f.isRunning)
             }
             SettingsGroup("Saving", footer: "Originals are never changed. Existing files are never replaced.") {
                 SettingsRow("Save to", detail: f.outputFolder.isEmpty ? "Next to the original" : f.outputFolder.replacingOccurrences(of: NSHomeDirectory(), with: "~")) {
-                    HStack { Button("Choose…") { if let u = pickFiles(folders: true, multiple: false).first { f.outputFolder = u.path } }; if !f.outputFolder.isEmpty { Button("Next to Original") { f.outputFolder = "" } } }
+                    HStack { Button("Choose…", systemImage: "folder") { if let u = pickFiles(folders: true, multiple: false).first { f.outputFolder = u.path } }.glassButtonStyle(); if !f.outputFolder.isEmpty { Button("Next to Original") { f.outputFolder = "" }.glassButtonStyle() } }.glassGroup()
                 }
                 SettingsRow("Name ending", detail: "“Photo (\(f.suffix)).png”") { TextField("no background", text: $f.suffix).textFieldStyle(.roundedBorder).frame(width: 150) }
                 Toggle("Show results in Finder", isOn: $f.reveal)
-                SettingsRow("Window opens on") { Picker("", selection: $f.startInConvert) { Text("Remove Background").tag(false); Text("Convert").tag(true) }.frame(width: 170) }
+                SettingsRow("Window opens on") { GlassTabs(items: [false, true], selection: $f.startInConvert, title: { $0 ? "Convert" : "Remove Background" }).accessibilityLabel("Window opens on") }
             }
             SettingsGroup("Convert") {
                 SettingsRow("Format") { Picker("Format", selection: $f.format) { ForEach(ImageTools.Format.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) } }.frame(width: 110) }
@@ -158,14 +158,14 @@ struct ImageToolsPanel: View {
             ZStack {
                 if let r = f.result { Image(nsImage: r).resizable().scaledToFit().padding(8).frame(maxWidth: .infinity, maxHeight: .infinity).background(Checkerboard().clipShape(.rect(cornerRadius: GlassStyle.card, style: .continuous))).transition(.scale(scale: 0.96).combined(with: .opacity)).onDrag { NSItemProvider(object: r) } }
                 else { DropZone(text: "Drop pictures here or click to choose", icon: "photo.badge.arrow.down", over: over).onTapGesture { go(pickFiles()) } }
-                if f.busy { ProgressView().padding().glassCard(radius: GlassStyle.control) }
-            }.animation(Motion.spring, value: f.result).onFileDrop($over, go)
-            if let m = f.message { Text(m).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                if f.busy { ProgressView().padding().glassCard(radius: GlassStyle.control).transition(.scale(scale: 0.9).combined(with: .opacity)) }
+            }.springAnimation(value: f.result).springAnimation(value: f.busy).onFileDrop($over, go)
+            if let m = f.message { Text(m).font(.caption).foregroundStyle(.secondary).lineLimit(2).transition(.opacity) }
             HStack {
                 HStack { Button("Choose…", systemImage: "folder") { go(pickFiles()) }.glassButtonStyle(); Button("From Clipboard", systemImage: "doc.on.clipboard") { f.fromClipboard() }.glassButtonStyle() }.glassGroup()
                 Spacer(); Button("Copy", systemImage: "doc.on.doc") { f.copy() }.glassButtonStyle(prominent: true).disabled(f.result == nil)
             }
-        }.padding(16)
+        }.padding(16).springAnimation(value: f.message)
     }
 }
 enum CutoutFill: String, Codable, CaseIterable { case transparent = "Transparent", white = "White", black = "Black", grey = "Light grey"

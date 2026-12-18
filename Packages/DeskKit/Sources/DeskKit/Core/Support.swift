@@ -172,64 +172,74 @@ extension FloatingPanel {
     }
 }
 
-// MARK: - Liquid Glass helpers (DeskKit-local, built on the QoLCore glass helpers)
+// MARK: - Glass and motion helpers (built on QoLCore's GlassStyle and Motion)
 
-/// DeskKit draws glass only through the `desk…` modifiers below, which forward to the QoLCore helpers.
-@MainActor enum DeskGlass {
-    /// Tests only: draw the macOS 15 look, because offscreen renders cannot capture real Liquid Glass.
-    static var forceFallback = false
+/// Any transition that moves or scales becomes a plain fade with Reduce Motion.
+private struct MotionTransition: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    let transition: AnyTransition
+    func body(content: Content) -> some View { content.transition(reduce ? .opacity : transition) }
 }
 
-extension View {
-    @ViewBuilder func deskSurface<S: Shape>(_ shape: S, tint: Color? = nil, interactive: Bool = false) -> some View {
-        if DeskGlass.forceFallback {
-            background { ZStack { shape.fill(.ultraThinMaterial); if let tint { shape.fill(tint.opacity(0.18)) }; shape.stroke(.white.opacity(0.14), lineWidth: 0.6) } }
-        } else { glassSurface(shape, tint: tint, interactive: interactive) }
+/// A highlight that slides from item to item with `matchedGeometryEffect`; with Reduce Motion it appears in place.
+private struct SlidingSelection: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    let id: String, ns: Namespace.ID?
+    func body(content: Content) -> some View {
+        if let ns, !reduce { content.matchedGeometryEffect(id: id, in: ns) } else { content }
     }
-    func deskCard(radius: CGFloat = GlassStyle.card, tint: Color? = nil, interactive: Bool = false) -> some View {
-        deskSurface(RoundedRectangle(cornerRadius: radius, style: .continuous), tint: tint, interactive: interactive)
-    }
-    @ViewBuilder func deskButtonStyle(prominent: Bool = false) -> some View {
-        if DeskGlass.forceFallback { if prominent { buttonStyle(.borderedProminent) } else { buttonStyle(.bordered) } }
-        else { glassButtonStyle(prominent: prominent) }
-    }
-    @ViewBuilder func deskGroup(spacing: CGFloat = 12) -> some View {
-        if DeskGlass.forceFallback { self } else { glassGroup(spacing: spacing) }
-    }
-}
-
-extension Animation {
-    /// The one motion used for DeskKit's panels and highlights: a short, well-damped spring.
-    static let desk = Animation.spring(response: 0.32, dampingFraction: 0.82)
-}
-
-/// Animates `value` changes with the DeskKit spring, or not at all with Reduce Motion on.
-private struct DeskAnimation<V: Equatable>: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let value: V
-    func body(content: Content) -> some View { content.animation(reduceMotion ? nil : .desk, value: value) }
 }
 
 /// Tinted glass behind a selected or hovered item, with a hairline in the tint. Nothing when `on` is false.
+/// Given a namespace, the highlight slides between the items that share it.
 private struct SelectionGlass<S: InsettableShape>: ViewModifier {
-    let on: Bool, shape: S, tint: Color, stroke: Bool
+    let on: Bool, shape: S, tint: Color, stroke: Bool, ns: Namespace.ID?, id: String
     func body(content: Content) -> some View {
-        if on {
-            content
-                .deskSurface(shape, tint: tint.opacity(0.55))
-                .overlay { if stroke { shape.strokeBorder(tint, lineWidth: 1.5) } }
-        } else { content }
+        content.background {
+            if on {
+                shape.fill(tint.opacity(0.12))
+                    .glassSurface(shape, tint: tint.opacity(0.55))
+                    .overlay { if stroke { shape.strokeBorder(tint, lineWidth: 1.5) } }
+                    .modifier(SlidingSelection(id: id, ns: ns))
+            }
+        }
+    }
+}
+
+/// A symbol that bounces once when `value` changes, unless Reduce Motion is on.
+private struct BounceOnChange<V: Equatable>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    let value: V
+    func body(content: Content) -> some View {
+        if reduce { content } else { content.symbolEffect(.bounce, value: value) }
     }
 }
 
 extension View {
-    func deskAnimation<V: Equatable>(_ value: V) -> some View { modifier(DeskAnimation(value: value)) }
-    /// Tinted glass behind a selected item (continuous rounded rectangle by default).
-    func selectionGlass(_ on: Bool, tint: Color, radius: CGFloat = GlassStyle.control, stroke: Bool = true) -> some View {
-        modifier(SelectionGlass(on: on, shape: RoundedRectangle(cornerRadius: radius, style: .continuous), tint: tint, stroke: stroke))
+    /// `transition`, or only a fade with Reduce Motion.
+    func motionTransition(_ transition: AnyTransition) -> some View { modifier(MotionTransition(transition: transition)) }
+    /// Insertion and removal of a row in an editable list: slides in from above, shrinks away; fades with Reduce Motion.
+    func rowTransition() -> some View {
+        motionTransition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity), removal: .scale(scale: 0.94, anchor: .top).combined(with: .opacity)))
     }
+    /// Tinted glass behind a selected item (continuous rounded rectangle by default). Pass `in:` to make it slide.
+    func selectionGlass(_ on: Bool, tint: Color, radius: CGFloat = GlassStyle.control, stroke: Bool = true, in ns: Namespace.ID? = nil, id: String = "selection") -> some View {
+        modifier(SelectionGlass(on: on, shape: RoundedRectangle(cornerRadius: radius, style: .continuous), tint: tint, stroke: stroke, ns: ns, id: id))
+    }
+    /// Bounces an SF Symbol when `value` changes (nothing with Reduce Motion).
+    func bounce<V: Equatable>(on value: V) -> some View { modifier(BounceOnChange(value: value)) }
     /// Root style of every DeskKit settings page: glass buttons and hierarchical symbols, unless a control says otherwise.
-    func deskSettings() -> some View { deskButtonStyle().symbolRenderingMode(.hierarchical) }
+    func deskSettings() -> some View { glassButtonStyle().symbolRenderingMode(.hierarchical) }
+}
+
+/// A short "nothing here" line for small lists inside a settings card, where `EmptyStateView` would be too tall.
+struct EmptyRow: View {
+    let text: String, symbol: String
+    init(_ text: String, symbol: String = "tray") { self.text = text; self.symbol = symbol }
+    var body: some View {
+        Label(text, systemImage: symbol).foregroundStyle(.secondary).symbolRenderingMode(.hierarchical)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 2).rowTransition()
+    }
 }
 
 /// Small round glass button with an SF Symbol, for list rows (move, remove, edit) and floating controls.
@@ -246,7 +256,7 @@ struct GlassIconButton: View {
             Image(systemName: symbol).symbolRenderingMode(.hierarchical).foregroundStyle(tint ?? Color.primary)
                 .fontWeight(.semibold).frame(width: 14, height: 14)
         }
-        .deskButtonStyle().buttonBorderShape(.circle).controlSize(size)
+        .glassButtonStyle().buttonBorderShape(.circle).controlSize(size)
         .accessibilityLabel(label).help(label)
     }
 }
@@ -274,6 +284,15 @@ struct AppIcon: View {
     }
 }
 
+/// The red minus button that takes a row out of a list.
+struct RemoveButton: View {
+    let label: String
+    var size: ControlSize = .small
+    let action: () -> Void
+    init(_ label: String, size: ControlSize = .small, action: @escaping () -> Void) { self.label = label; self.size = size; self.action = action }
+    var body: some View { GlassIconButton("minus", label, tint: .red, size: size, action: action) }
+}
+
 /// Editable list of apps by bundle identifier.
 struct AppListEditor: View {
     let title: String, footer: String?, empty: String
@@ -282,18 +301,26 @@ struct AppListEditor: View {
         self.title = title; _apps = apps; self.empty = empty; self.footer = footer
     }
     var body: some View {
+        // Built-in lists name popular apps; the ones that are not installed only add noise.
+        let shown = apps.filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
         SettingsGroup(title, footer: footer) {
-            if apps.isEmpty { Text(empty).foregroundStyle(.secondary) }
-            // Built-in lists name popular apps; the ones that are not installed only add noise.
-            ForEach(apps.filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }, id: \.self) { id in
-                HStack {
-                    AppIcon(bundleID: id); Text(AppNames.name(id)); Spacer()
-                    GlassIconButton("minus", "Remove \(AppNames.name(id))", tint: .red) { apps.removeAll { $0 == id } }
+            if shown.isEmpty {
+                EmptyStateView(empty, symbol: "app.dashed", action: ("Add App…", { add(pick()) })).padding(-12).transition(.opacity)
+            } else {
+                ForEach(shown, id: \.self) { id in
+                    HStack {
+                        AppIcon(bundleID: id); Text(AppNames.name(id)); Spacer()
+                        RemoveButton("Remove \(AppNames.name(id))") { apps.removeAll { $0 == id } }
+                    }
+                    .rowTransition()
                 }
+                AddAppButton { add($0) }
             }
-            AddAppButton { if !apps.contains($0) { apps.append($0) } }
         }
+        .springAnimation(value: shown)
     }
+    private func add(_ id: String?) { if let id, !apps.contains(id) { apps.append(id) } }
+    private func pick() -> String? { pickApplication().flatMap { Bundle(url: $0)?.bundleIdentifier } }
 }
 
 struct AddAppButton: View {
@@ -301,7 +328,7 @@ struct AddAppButton: View {
     let add: (String) -> Void
     var body: some View {
         Button { if let u = pickApplication(), let id = Bundle(url: u)?.bundleIdentifier { add(id) } } label: { Label(title, systemImage: "plus").labelStyle(.titleAndIcon) }
-            .deskButtonStyle()
+            .glassButtonStyle()
     }
 }
 

@@ -182,6 +182,7 @@ struct DockPreviewView: View {
     @ObservedObject var thumbs: Thumbnails
     let columns: Int
     @State private var hovered: CGWindowID?
+    @Namespace private var ns
     var body: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.fixed(f.size), spacing: 12), count: max(1, columns)), spacing: 8) {
             ForEach(f.items) { i in
@@ -194,23 +195,25 @@ struct DockPreviewView: View {
                                     GlassIconButton("xmark", "Close window", tint: .red, size: .mini) { f.close(i) }
                                     GlassIconButton(i.minimized ? "plus" : "minus", i.minimized ? "Restore window" : "Minimize window", tint: .orange, size: .mini) { f.minimize(i) }
                                 }
-                                .deskGroup(spacing: 6)
+                                .glassGroup(spacing: 6)
                                 .padding(6)
-                                .transition(.scale(scale: 0.8, anchor: .topLeading).combined(with: .opacity))
+                                .motionTransition(.scale(scale: 0.8, anchor: .topLeading).combined(with: .opacity))
                             }
                         }
                 }
                 .padding(4)
-                .selectionGlass(hovered == i.id, tint: f.highlight.with(alpha: 1).color, radius: GlassStyle.control, stroke: false)
+                .selectionGlass(hovered == i.id, tint: f.highlight.with(alpha: 1).color, radius: GlassStyle.control, stroke: false, in: ns)
+                .hoverLift()
                 .contentShape(.rect)
                 .onHover { hovered = $0 ? i.id : (hovered == i.id ? nil : hovered) }
                 .onTapGesture { f.focus(i) }
                 .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
             }
         }
-        .deskAnimation(hovered)
+        .springAnimation(value: hovered, Motion.snappy)
+        .springAnimation(value: f.items.map(\.id))
         .padding(10).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .deskCard(radius: GlassStyle.card)
+        .glassCard(radius: GlassStyle.card)
     }
 }
 
@@ -218,25 +221,25 @@ struct DockPreviewSettings: View {
     @ObservedObject var f: DockPreviewsFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SettingsGroup("Timing") {
-                SliderRow("Delay", value: $f.delay, in: 0...1.5) { String(format: "%.2f s", $0) }
-                SliderRow("Close after leaving", value: $f.closeDelay, in: 0.05...1.5) { String(format: "%.2f s", $0) }
+            SettingsGroup("Showing") {
+                DetailSlider("Delay", value: $f.delay, in: 0...1.5) { String(format: "%.2f s", $0) }
                 ChoiceRow("Only while holding", detail: "Show previews only while this key is held.", value: $f.requireKey, options: HoldKey.allCases, label: \.title)
+                DetailSlider("Close after leaving", value: $f.closeDelay, in: 0.05...1.5) { String(format: "%.2f s", $0) }
             }
             SettingsGroup("Content") {
-                ToggleRow("Minimized windows", isOn: $f.showMinimized)
-                ToggleRow("Windows on other Spaces", isOn: $f.showOtherSpaces)
                 ToggleRow("Window titles", isOn: $f.showTitles)
                 ToggleRow("Close and minimize buttons", isOn: $f.showControls)
+                ToggleRow("Minimized windows", isOn: $f.showMinimized)
+                ToggleRow("Windows on other Spaces", isOn: $f.showOtherSpaces)
                 DetailSlider("Most windows", value: .double($f.maxWindows), in: 1...30, step: 1) { "\(Int($0))" }
             }
             SettingsGroup("Appearance") {
-                SliderRow("Picture size", value: $f.size, in: 140...320) { "\(Int($0)) pt" }
-                SliderRow("Distance from the Dock", value: $f.distance, in: 0...60) { "\(Int($0)) pt" }
+                DetailSlider("Picture size", value: $f.size, in: 140...320) { "\(Int($0)) pt" }
+                DetailSlider("Distance from the Dock", value: $f.distance, in: 0...60) { "\(Int($0)) pt" }
                 ColorRow("Highlight", value: $f.highlight, supportsOpacity: false)
             }
-            SettingsGroup("Feedback") { ToggleRow("Show messages", isOn: $f.toasts) }
             AppListEditor("Apps without previews", apps: $f.ignored)
+            SettingsGroup("Feedback") { ToggleRow("Show messages", isOn: $f.toasts) }
         }
     }
 }

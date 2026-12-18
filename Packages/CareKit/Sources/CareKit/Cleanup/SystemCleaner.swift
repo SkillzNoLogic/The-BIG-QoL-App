@@ -75,25 +75,20 @@ struct CleanerView: View {
     init(f: SystemCleaner) { self.f = f; review = f.review }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SettingsGroup("What to look for", footer: "Only things that rebuild themselves are ticked after a scan. Everything else is listed for you to decide.") {
+            MainActionCard(review.scanned ? "Scan again for junk" : "Find caches, logs and leftovers",
+                           detail: "Only things that rebuild themselves are ticked after a scan. You review everything before it moves to the Trash.",
+                           symbol: "sparkles.rectangle.stack", color: .purple, busy: review.isScanning) {
+                Button(review.scanned ? "Scan Again" : "Scan", systemImage: "sparkle.magnifyingglass") { f.scan() }.primaryAction().disabled(review.busy != nil || f.enabled.isEmpty || !f.isRunning)
+            }
+            SettingsGroup("Results") {
+                ReviewList(model: review, empty: "Nothing worth removing was found.", confirmTitle: "Move these files to the Trash?", maxHeight: 420)
+            }
+            SettingsGroup("What to look for", footer: f.enabled.isEmpty ? "Tick at least one kind to scan." : nil) {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), alignment: .leading)], alignment: .leading, spacing: 8) {
                     ForEach(CleanerRules.categories, id: \.self) { c in
                         KindToggle(title: c, isOn: Binding(get: { f.enabled.contains(c) }, set: { on in f.enabled = CleanerRules.categories.filter { $0 == c ? on : f.enabled.contains($0) } }))
                     }
                 }
-                HStack { Spacer(); Button(review.scanned ? "Scan Again" : "Scan", systemImage: "sparkle.magnifyingglass") { f.scan() }.primaryAction().disabled(review.busy != nil || f.enabled.isEmpty || !f.isRunning) }
-            }
-            SettingsGroup("Results") {
-                ReviewList(model: review, empty: "Nothing worth removing was found.", confirmTitle: "Move these files to the Trash?", maxHeight: 420)
-            }
-            SettingsGroup("Rules", footer: "Apply to the next scan.") {
-                SliderRow("Only items of at least", value: $f.minMegabytes, in: 0...1000) { $0 < 1 ? "any size" : "\(Int($0)) MB" }
-                SliderRow("Untouched for at least", value: $f.minDays, in: 0...180) { $0 < 1 ? "rule default" : "\(Int($0)) d" }
-                SettingsRow("Tick after a scan", detail: "“Nothing” lets you choose every item yourself.") { Picker("Tick after a scan", selection: $f.preselect) { ForEach(SystemCleaner.Preselect.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }
-                SettingsRow("Sort results by") { Picker("Sort results by", selection: $f.sort) { ForEach(SystemCleaner.Sort.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).fixedSize() }
-            }
-            SettingsGroup("Never list", footer: "A path such as ~/Library/Caches/com.vendor.app keeps it and everything inside; a pattern such as *.log or Steam is matched against names.") {
-                ListEditor(items: $f.excluded, placeholder: "Path or pattern", folders: true)
             }
             SettingsGroup("Reminder", footer: "Measures in the background and tells you when a lot has piled up. Leaves out Mail downloads and device backups, so macOS never asks for access. Nothing is removed.") {
                 SettingsRow("Check", detail: f.lastCheck == .distantPast ? nil : "Last checked \(f.lastCheck.formatted(.relative(presentation: .named))).") {
@@ -104,6 +99,15 @@ struct CleanerView: View {
                     SettingsRow("Show as") { Picker("Show as", selection: $f.reminderStyle) { ForEach(NoticeStyle.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }
                 }
             }
-        }
+            SettingsGroup("Advanced rules", footer: "Apply to the next scan.") {
+                SliderRow("Only items of at least", value: $f.minMegabytes, in: 0...1000) { $0 < 1 ? "any size" : "\(Int($0)) MB" }
+                SliderRow("Untouched for at least", value: $f.minDays, in: 0...180) { $0 < 1 ? "rule default" : "\(Int($0)) d" }
+                SettingsRow("Tick after a scan", detail: "“Nothing” lets you choose every item yourself.") { Picker("Tick after a scan", selection: $f.preselect) { ForEach(SystemCleaner.Preselect.allCases) { Text($0.rawValue).tag($0) } }.fixedSize() }
+                SettingsRow("Sort results by") { GlassTabs(selection: $f.sort, items: SystemCleaner.Sort.allCases.map { ($0, $0.rawValue, nil) }) }
+            }
+            SettingsGroup("Never list", footer: "A path such as ~/Library/Caches/com.vendor.app keeps it and everything inside; a pattern such as *.log or Steam is matched against names.") {
+                ListEditor(items: $f.excluded, placeholder: "Path or pattern", folders: true)
+            }
+        }.springAnimation(value: f.reminder)
     }
 }

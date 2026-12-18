@@ -120,14 +120,15 @@ struct CleanURLSettings: View {
             SettingsGroup("Try it") {
                 TextField("Link", text: $sample).textFieldStyle(.roundedBorder)
                 let c = URLCleaner.clean(sample.trimmed, rules: f.rules, options: f.options)
-                Text(c == sample.trimmed ? "Nothing to remove" : c).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(4)
+                Label { Text(c == sample.trimmed ? "Nothing to remove" : c).font(.caption.monospaced()).textSelection(.enabled).lineLimit(4).contentTransition(.opacity) } icon: { Image(systemName: c == sample.trimmed ? "checkmark.circle" : "sparkles").symbolRenderingMode(.hierarchical).contentTransition(.symbolEffect(.replace)) }
+                    .foregroundStyle(.secondary).springAnimation(value: c)
             }
             SettingsGroup("Rules", footer: "Sites: empty means every site; “example.com” includes its subdomains; “amazon.*” covers amazon.de, amazon.co.uk and so on. Parameters are separated by commas; a trailing * matches the start of a name, as in utm_*.") {
-                ForEach($f.rules) { $r in RuleRow(rule: $r) { f.rules.removeAll { $0.id == r.id } } ; Divider() }
+                ForEach($f.rules) { $r in RuleRow(rule: $r) { let id = r.id; Motion.animate { f.rules.removeAll { $0.id == id } } }.padding(10).glassWell().rowTransition() }
                 HStack {
-                    Button("Add Rule", systemImage: "plus") { f.rules.append(URLRule(name: "New rule")) }
+                    Button("Add Rule", systemImage: "plus") { Motion.animate { f.rules.append(URLRule(name: "New rule")) } }
                     Spacer()
-                    Button("Restore Default Rules") { if confirm("Restore the default rules?", "Your own rules and changes are replaced by the built-in list.", button: "Restore") { f.resetRules() } }
+                    Button("Restore Default Rules", systemImage: "arrow.uturn.backward") { if confirm("Restore the default rules?", "Your own rules and changes are replaced by the built-in list.", button: "Restore") { f.resetRules() } }.glassButtonStyle()
                 }
             }
         }

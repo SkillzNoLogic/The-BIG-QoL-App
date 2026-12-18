@@ -185,7 +185,7 @@ struct TextToolsPanel: View {
         let result = Result { try f.tool.run(f.input, options: f.options) }
         HStack(spacing: 0) {
             ScrollView { VStack(spacing: 2) { ForEach(f.visibleTools) { t in
-                Button { Motion.animate { f.tool = t } } label: { Text(t.rawValue).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 5).glassSelection(t == f.tool, radius: 9, in: toolSpace).contentShape(.rect) }
+                Button { withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : Motion.snappy) { f.tool = t } } label: { Text(t.rawValue).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 5).glassSelection(t == f.tool, radius: 9, in: toolSpace).contentShape(.rect) }
                     .buttonStyle(.plain).accessibilityAddTraits(t == f.tool ? .isSelected : [])
             } }.padding(10) }.frame(width: 200)
             .glassCard(radius: GlassStyle.card).padding([.vertical, .leading], 10)
@@ -197,9 +197,10 @@ struct TextToolsPanel: View {
                 HStack { Text("Result").font(.headline); Spacer(); if case .success(let s) = result { HStack { Button("Use as Input", systemImage: "arrow.uturn.up") { f.input = s }.glassButtonStyle(); Button("Copy", systemImage: "doc.on.doc") { LauncherSources.copy(s) }.glassButtonStyle(prominent: true) }.glassGroup() } }
                 switch result {
                 case .success(let s): ScrollView { Text(s).font(.system(size: f.fontSize, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(8) }.frame(maxHeight: .infinity).glassWell()
-                case .failure(let e): Group { if f.input.isEmpty { Color.clear } else { ErrorLine(e.localizedDescription) } }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                case .failure(let e): Group { if f.input.isEmpty { Color.clear } else { ErrorLine(e.localizedDescription).transition(.opacity) } }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             }.padding(16)
+            .springAnimation(value: f.tool)
         }
     }
     private func editor(_ t: Binding<String>) -> some View { TextEditor(text: t).font(.system(size: f.fontSize, design: .monospaced)).scrollContentBackground(.hidden).padding(6).glassWell().frame(maxHeight: .infinity) }
@@ -217,9 +218,9 @@ struct TextToolsSettings: View {
                 SettingsRow("Start with the clipboard's text", detail: "Fills the input when the window opens.") { Toggle("", isOn: $f.pasteOnOpen) }
             }
             SettingsGroup("Formats") {
-                SettingsRow("JSON indentation") { Picker("", selection: $f.indent) { Text("2 spaces").tag(2); Text("4 spaces").tag(4); Text("Tab").tag(0) }.frame(width: 120) }
-                SettingsRow("Reading speed", detail: "Used for “min to read” in Count Words.") { Stepper("\(Int(f.wordsPerMinute)) words/min", value: $f.wordsPerMinute, in: 100...500, step: 10) }
-                SettingsRow("Lorem ipsum paragraphs", detail: "When no number is typed.") { Stepper("\(f.loremParagraphs)", value: $f.loremParagraphs, in: 1...20) }
+                SettingsRow("JSON indentation") { GlassTabs(items: [2, 4, 0], selection: $f.indent, title: { $0 == 0 ? "Tab" : "\($0) spaces" }).accessibilityLabel("JSON indentation") }
+                SettingsRow("Reading speed", detail: "Used for “min to read” in Count Words.") { CountStepper("\(Int(f.wordsPerMinute)) words/min", value: $f.wordsPerMinute, in: 100...500, step: 10) }
+                SettingsRow("Lorem ipsum paragraphs", detail: "When no number is typed.") { CountStepper("\(f.loremParagraphs)", value: $f.loremParagraphs, in: 1...20) }
             }
             SettingsGroup("Tools in the list", footer: "Hidden tools stay available through their commands.") {
                 ForEach(TextTool.allCases) { t in Toggle(t.rawValue, isOn: Binding(get: { !f.hiddenTools.contains(t) }, set: { on in f.hiddenTools.removeAll { $0 == t }; if !on { f.hiddenTools.append(t) } })) }

@@ -135,23 +135,27 @@ struct MCPSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             SettingsGroup("Use BigQoL from AI apps", footer: "Add this to the MCP settings of Claude, Cursor or another app. BigQoL must be open.") {
-                Text(f.clientConfig).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading); Button("Copy Configuration") { LauncherSources.copy(f.clientConfig) }
+                Text(f.clientConfig).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(10).glassWell()
+                Button("Copy Configuration", systemImage: "doc.on.doc") { LauncherSources.copy(f.clientConfig); Toast.show("Copied") }.glassButtonStyle(prominent: true)
             }
             SettingsGroup("What AI apps may do", footer: "Turning sharing off takes effect when the feature restarts. Destructive commands are never shared.") {
                 SettingsRow("Share BigQoL commands", detail: "Off keeps only the agent's external tools below.") { Toggle("", isOn: $f.serve) }
                 Toggle("Ask me before each command an AI app runs", isOn: $f.confirmRuns)
                 Toggle("Show a message when an AI app runs a command", isOn: $f.notify)
-                let features = FeatureRegistry.shared.features.filter { x in !x.commands.isEmpty && x.id != f.id }
-                if !features.isEmpty { Text("Commands shared from").font(.callout) }
-                ForEach(features, id: \.id) { x in Toggle(x.info.title, isOn: Binding(get: { !f.blockedFeatures.contains(x.id) }, set: { on in f.blockedFeatures.removeAll { $0 == x.id }; if !on { f.blockedFeatures.append(x.id) } })) }
             }
             SettingsGroup("Tools for the AI Agent", footer: "The agent asks before each use of an external tool.") {
                 if f.servers.isEmpty { Text("No servers added.").foregroundStyle(.secondary) }
                 ForEach($f.servers) { $s in VStack(alignment: .leading, spacing: 5) {
                     HStack { Toggle("On", isOn: $s.enabled).labelsHidden(); TextField("Name", text: $s.name).frame(width: 120); TextField("Command, for example npx -y some-server", text: $s.line) }.textFieldStyle(.roundedBorder)
-                    HStack { Text(f.status[s.id] ?? "Not connected").font(.caption).foregroundStyle(.secondary).lineLimit(2); Spacer(); Button("Test") { let x = s; Task { await f.connect(x) } }.disabled(!f.isRunning); Button("Remove") { let id = s.id; f.servers.removeAll { $0.id == id } } }.controlSize(.small)
+                    HStack { Text(f.status[s.id] ?? "Not connected").font(.caption).foregroundStyle(.secondary).lineLimit(2); Spacer(); Button("Test", systemImage: "bolt.horizontal") { let x = s; Task { await f.connect(x) } }.glassButtonStyle().disabled(!f.isRunning); Button { let id = s.id; f.servers.removeAll { $0.id == id } } label: { RemoveIcon() }.buttonStyle(.plain).help("Remove this server").accessibilityLabel("Remove \(s.name)") }.controlSize(.small)
                 } }
                 Button("Add Server", systemImage: "plus") { f.servers.append(MCPServerConfig(name: "server\(f.servers.count + 1)", line: "")) }
+            }
+            let features = FeatureRegistry.shared.features.filter { x in !x.commands.isEmpty && x.id != f.id }
+            if !features.isEmpty {
+                SettingsGroup("Commands shared from", footer: "Advanced. Turn off features whose commands AI apps should not see.") {
+                    ForEach(features, id: \.id) { x in Toggle(x.info.title, isOn: Binding(get: { !f.blockedFeatures.contains(x.id) }, set: { on in f.blockedFeatures.removeAll { $0 == x.id }; if !on { f.blockedFeatures.append(x.id) } })) }
+                }.disabled(!f.serve)
             }
         }
     }

@@ -57,7 +57,7 @@ struct PreviewCard: View {
                 .accessibilityLabel("Screenshot. Drag it into an app.")
             HStack(spacing: 6) {
                 button("Copy", "doc.on.doc", copy)
-                button(item.saved == nil ? "Save" : "Saved", item.saved == nil ? "square.and.arrow.down" : "checkmark", save).disabled(item.saved != nil)
+                button(item.saved == nil ? "Save" : "Saved", item.saved == nil ? "square.and.arrow.down" : "checkmark", save, bounce: item.saved != nil).disabled(item.saved != nil)
                 button("Mark up", "pencil.tip.crop.circle", annotate, prominent: true)
                 button("Pin to screen", "pin", pin)
                 Spacer(minLength: 0)
@@ -69,8 +69,9 @@ struct PreviewCard: View {
         .padding(10).glassCard(radius: GlassStyle.card)
         .onHover(perform: hover)
     }
-    private func button(_ t: String, _ i: String, _ f: @escaping () -> Void, prominent: Bool = false) -> some View {
-        Button(action: f) { Image(systemName: i).font(.system(size: 12, weight: .medium)).frame(width: 16, height: 16).contentTransition(.symbolEffect(.replace)) }
+    /// `bounce` makes the symbol bounce when it turns true, for a success such as Saved.
+    private func button(_ t: String, _ i: String, _ f: @escaping () -> Void, prominent: Bool = false, bounce: Bool = false) -> some View {
+        Button(action: f) { Image(systemName: i).font(.system(size: 12, weight: .medium)).frame(width: 16, height: 16).contentTransition(.symbolEffect(.replace)).bounceOn(bounce) }
             .glassButtonStyle(prominent: prominent).buttonBorderShape(.circle).help(t).accessibilityLabel(t)
     }
 }

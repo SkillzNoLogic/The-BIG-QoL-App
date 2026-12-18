@@ -90,7 +90,8 @@ struct FolderRow: View {
         SettingsRow(title, detail: (path as NSString).abbreviatingWithTildeInPath) {
             HStack {
                 Button("Choose…") { if let u = pickFolder(URL(fileURLWithPath: path)) { path = u.path } }
-                Button { NSWorkspace.shared.open(URL(fileURLWithPath: path)) } label: { Image(systemName: "folder").symbolRenderingMode(.hierarchical) }.help("Open folder").accessibilityLabel("Open folder")
+                Button { NSWorkspace.shared.open(URL(fileURLWithPath: path)) } label: { Image(systemName: "folder").symbolRenderingMode(.hierarchical) }
+                    .buttonBorderShape(.circle).help("Open folder").accessibilityLabel("Open folder")
             }
             .glassButtonStyle().glassGroup(spacing: 6)
         }
@@ -100,16 +101,16 @@ private struct InstantScreenshotsView: View {
     @ObservedObject var f: InstantScreenshots
     var body: some View {
         SettingsGroup("Files") {
-            SettingsRow("Send to") { Picker("Send to", selection: $f.target) { ForEach(InstantScreenshots.targets, id: \.0) { Text($0.1).tag($0.0) } }.frame(width: 130) }
+            TabsRow(title: "Send to", selection: $f.target, items: InstantScreenshots.targets.map { ($0.0, $0.1, nil) })
             FolderRow(title: "Save to", path: $f.folder)
-            SettingsRow("Format") { Picker("Format", selection: $f.format) { Text("PNG").tag("png"); Text("JPEG").tag("jpg"); Text("HEIC").tag("heic"); Text("PDF").tag("pdf"); Text("TIFF").tag("tiff") }.frame(width: 110) }
+            TabsRow(title: "Format", selection: $f.format, items: [("png", "PNG", nil), ("jpg", "JPEG", nil), ("heic", "HEIC", nil), ("pdf", "PDF", nil), ("tiff", "TIFF", nil)])
             SettingsRow("Name", detail: "Leave empty for “Screenshot”.") { TextField("Name", text: $f.name, prompt: Text("Screenshot")).textFieldStyle(.roundedBorder).frame(width: 170) }
-            SettingsRow("Date in the name") { Toggle("Date in the name", isOn: $f.includeDate).toggleStyle(.switch) }
+            ToggleRow(title: "Date in the name", isOn: $f.includeDate)
         }
         SettingsGroup("Picture", footer: "These change Apple's own screenshot settings while this is on, and are put back when it is turned off.") {
-            SettingsRow("Window shadow") { Toggle("Window shadow", isOn: $f.shadow).toggleStyle(.switch) }
-            ToggleRow(title: "Include the pointer", isOn: $f.cursor)
             ToggleRow(title: "Floating thumbnail", detail: "Off saves at once, without waiting.", isOn: $f.thumbnail)
+            ToggleRow(title: "Window shadow", isOn: $f.shadow)
+            ToggleRow(title: "Include the pointer", isOn: $f.cursor)
         }
     }
 }

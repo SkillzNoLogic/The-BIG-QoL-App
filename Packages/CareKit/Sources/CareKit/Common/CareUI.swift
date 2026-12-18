@@ -48,80 +48,76 @@ enum CareIcon {
     }
 }
 
-/// A summary number on a glass card: what was found, what is ticked, what is free.
-struct SummaryTile: View {
-    let symbol: String, color: Color, title: String, value: String
-    var detail: String? = nil
-    var body: some View {
-        HStack(spacing: 10) {
-            IconTile(symbol, color: color, size: 30)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                Text(value).font(.title3.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).contentTransition(.numericText())
-                if let detail { Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12).padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassCard(radius: GlassStyle.control + 2)
-        .accessibilityElement(children: .combine)
+// SummaryTile, GlassSearchField, GlassBadge and StatusStrip come from QoLCore, so CareKit looks and moves like every other module.
+
+
+/// A symbol that bounces once each time `trigger` changes (a scan or clean-up finished). Still with Reduce Motion.
+private struct BounceOn<V: Equatable>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    let trigger: V
+    func body(content: Content) -> some View {
+        if reduce { content } else { content.symbolEffect(.bounce, value: trigger) }
     }
 }
 
-/// A search field in a glass capsule, as in Apple's own toolbars.
-struct GlassSearchField: View {
-    let prompt: String
-    @Binding var text: String
-    var onSubmit: () -> Void = {}
+
+extension View {
+    /// Bounces an SF Symbol once whenever `trigger` changes.
+    func bounce<V: Equatable>(on trigger: V) -> some View { modifier(BounceOn(trigger: trigger)) }
+    /// A card that acts as a button: dips when pressed, lifts under the pointer.
+    func pressableCard() -> some View { buttonStyle(.pressable).hoverLift() }
+}
+
+/// A disclosure chevron that turns with the app spring.
+struct Chevron: View {
+    let expanded: Bool
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-            TextField(prompt, text: $text).textFieldStyle(.plain).onSubmit(onSubmit)
-            if !text.isEmpty {
-                Button { text = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                    .buttonStyle(.plain).accessibilityLabel("Clear search")
-            }
-        }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .glassSurface(Capsule(), interactive: true)
+        Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            .rotationEffect(.degrees(expanded ? 90 : 0)).springAnimation(value: expanded).accessibilityHidden(true)
     }
 }
 
-/// A small coloured label ("Apple", "pinned", "in use") on tinted glass.
-struct GlassBadge: View {
-    let text: String
-    var color: Color = .secondary
-    init(_ text: String, color: Color = .secondary) { self.text = text; self.color = color }
+/// The red minus that removes one entry from a list the user made.
+struct RemoveButton: View {
+    let label: String
+    let action: () -> Void
+    init(_ label: String, action: @escaping () -> Void) { self.label = label; self.action = action }
     var body: some View {
-        Text(text).font(.caption2.weight(.medium)).foregroundStyle(color == .secondary ? Color.secondary : color)
-            .padding(.horizontal, 7).padding(.vertical, 2)
-            .glassSurface(Capsule(), tint: color == .secondary ? nil : color.opacity(0.35))
+        Button(action: action) { Image(systemName: "minus.circle.fill").symbolRenderingMode(.palette).foregroundStyle(.white, .red).imageScale(.large) }
+            .buttonStyle(.pressable).accessibilityLabel("Remove \(label)").help("Remove")
     }
 }
 
-/// A one-line status (busy, done, warning) on a soft glass strip.
-struct StatusStrip<Trailing: View>: View {
-    let text: String
-    var symbol: String? = nil
-    var color: Color = .accentColor
+/// The one obvious thing to do on a page: icon, a short line of help and the main button, on a glass card.
+struct MainActionCard<Actions: View>: View {
+    let title: String, detail: String?, symbol: String, color: Color
     var busy = false
-    @ViewBuilder var trailing: () -> Trailing
+    @ViewBuilder var actions: () -> Actions
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    init(_ title: String, detail: String? = nil, symbol: String, color: Color = .accentColor, busy: Bool = false, @ViewBuilder actions: @escaping () -> Actions) {
+        self.title = title; self.detail = detail; self.symbol = symbol; self.color = color; self.busy = busy; self.actions = actions
+    }
     var body: some View {
-        HStack(spacing: 8) {
-            if busy { ProgressView().controlSize(.small) } else if let symbol { Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true) }
-            Text(text).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            trailing()
+        HStack(spacing: 14) {
+            IconTile(symbol, color: color, size: 40).symbolEffect(.pulse, isActive: busy && !reduce)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline)
+                if let detail { Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            }
+            Spacer(minLength: 12)
+            HStack(spacing: 8) { actions() }.fixedSize()
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .glassCard(radius: GlassStyle.control, tint: busy ? nil : color.opacity(0.25))
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(radius: GlassStyle.card, tint: color.opacity(0.12))
     }
 }
-extension StatusStrip where Trailing == EmptyView {
-    init(_ text: String, symbol: String? = nil, color: Color = .accentColor, busy: Bool = false) {
-        self.init(text: text, symbol: symbol, color: color, busy: busy) { EmptyView() }
-    }
+
+/// A short line of help under a control or at the top of a card.
+struct HelpText: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View { Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
 }
 
 /// A coloured level bar for percentages (batteries, fans, processor), in the system's capacity style.

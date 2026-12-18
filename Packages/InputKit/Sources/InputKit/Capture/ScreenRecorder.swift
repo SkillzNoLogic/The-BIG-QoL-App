@@ -232,16 +232,16 @@ final class ScreenRecorder: Feature {
 
 struct RecordingBar: View {
     @ObservedObject var f: ScreenRecorder
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var live: Bool { f.phase == .recording || f.phase == .paused }
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: f.phase == .paused ? "pause.circle.fill" : "record.circle.fill")
                 .symbolRenderingMode(.palette).foregroundStyle(.white, f.phase == .recording ? Color.red : Color.orange)
-                .font(.system(size: 15)).symbolEffect(.pulse, options: .repeating, isActive: f.phase == .recording && !reduceMotion)
+                .font(.system(size: 15)).pulsing(f.phase == .recording)
                 .contentTransition(.symbolEffect(.replace)).accessibilityHidden(true)
             Text(f.phase == .starting ? "Starting…" : f.phase == .finishing ? "Saving…" : VideoMath.clock(f.elapsed))
-                .font(.system(.body, design: .rounded).weight(.medium)).monospacedDigit().frame(minWidth: 56, alignment: .leading)
+                .font(.system(.body, design: .rounded).weight(.medium)).monospacedDigit().numericTransition().frame(minWidth: 56, alignment: .leading)
+                .springAnimation(value: f.elapsed)
             Spacer(minLength: 0)
             Button { f.togglePause() } label: { Image(systemName: f.phase == .paused ? "play.fill" : "pause.fill").frame(width: 14, height: 14).contentTransition(.symbolEffect(.replace)) }
                 .glassButtonStyle().accessibilityLabel(f.phase == .paused ? "Resume" : "Pause").disabled(!live)
@@ -257,10 +257,11 @@ struct RecordingBar: View {
 struct RecordingResult: View {
     @ObservedObject var f: ScreenRecorder
     let url: URL, close: () -> Void
+    @State private var shown = false
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.palette).foregroundStyle(.white, .green).font(.title3).accessibilityHidden(true)
+                Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.palette).foregroundStyle(.white, .green).font(.title3).bounceOn(shown).accessibilityHidden(true)
                 Text("Recording saved").font(.headline)
                 Spacer()
                 Button(action: close) { Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).frame(width: 12, height: 12) }
@@ -275,6 +276,7 @@ struct RecordingResult: View {
             .controlSize(.small).glassGroup(spacing: 6)
         }
         .padding(14).frame(maxWidth: .infinity, maxHeight: .infinity).glassCard(radius: GlassStyle.card)
+        .onAppear { shown = true }
     }
 }
 private struct ScreenRecorderView: View {
@@ -283,49 +285,56 @@ private struct ScreenRecorderView: View {
         SettingsGroup("Record") {
             HStack {
                 if f.phase == .idle {
-                    Button { f.begin(.screen) } label: { Label("Screen", systemImage: "display") }
-                    Button { f.begin(.area) } label: { Label("Area", systemImage: "rectangle.dashed") }
-                    Button { f.begin(.window) } label: { Label("Window", systemImage: "macwindow") }
+                    Button { f.begin(.screen) } label: { Label("Screen", systemImage: "display") }.glassButtonStyle(prominent: true)
+                    Button { f.begin(.area) } label: { Label("Area", systemImage: "rectangle.dashed") }.glassButtonStyle()
+                    Button { f.begin(.window) } label: { Label("Window", systemImage: "macwindow") }.glassButtonStyle()
                 } else {
-                    Image(systemName: "record.circle.fill").symbolRenderingMode(.palette).foregroundStyle(.white, .red).accessibilityHidden(true)
-                    Text(VideoMath.clock(f.elapsed)).monospacedDigit()
+                    Image(systemName: "record.circle.fill").symbolRenderingMode(.palette).foregroundStyle(.white, .red).pulsing(f.phase == .recording).accessibilityHidden(true)
+                    Text(VideoMath.clock(f.elapsed)).monospacedDigit().numericTransition().springAnimation(value: f.elapsed)
+                    Spacer()
                     Button { f.stopRecording() } label: { Label("Stop", systemImage: "stop.fill") }.glassButtonStyle(prominent: true).tint(.red).disabled(f.phase != .recording && f.phase != .paused)
                 }
-            }.glassButtonStyle().glassGroup(spacing: 8).disabled(!f.isRunning)
+            }
+            .glassGroup(spacing: 8).disabled(!f.isRunning)
             if let u = f.lastFile {
                 SettingsRow("Last recording", detail: u.lastPathComponent) {
-                    HStack { Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([u]) }; Button("Edit") { f.edit(u) }; Button(f.exportingGIF ? "Exporting…" : "Export GIF") { f.exportGIF(u) }.disabled(f.exportingGIF) }.glassButtonStyle()
+                    HStack { Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([u]) }; Button("Edit") { f.edit(u) }; Button(f.exportingGIF ? "Exporting…" : "Export GIF") { f.exportGIF(u) }.disabled(f.exportingGIF) }
+                        .glassButtonStyle().glassGroup(spacing: 6)
                 }
+                .insetRow().listRowTransition()
             }
         }
+        .springAnimation(value: f.phase == .idle).springAnimation(value: f.lastFile)
         SettingsGroup("Recording", footer: "Without the control bar, stop with “Stop Recording” from the menu bar, the launcher or its shortcut.") {
-            SettingsRow("Countdown") { Picker("Countdown", selection: $f.countdown) { ForEach([0, 3, 5, 10], id: \.self) { Text($0 == 0 ? "None" : "\($0) s").tag($0) } }.frame(width: 90) }
+            TabsRow(title: "Countdown", selection: $f.countdown, items: [0, 3, 5, 10].map { ($0, $0 == 0 ? "None" : "\($0) s", nil) })
             SettingsRow("Stop after") { Picker("Stop after", selection: $f.maxMinutes) { ForEach([0, 1, 5, 10, 30, 60], id: \.self) { Text($0 == 0 ? "No limit" : "\($0) min").tag($0) } }.frame(width: 110) }
-            ToggleRow(title: "Show the control bar", isOn: $f.showBar)
-            if f.showBar { SpotRow(title: "Control bar", spot: $f.barSpot) }
             SettingsRow("When it is saved") { Picker("When it is saved", selection: $f.after) { ForEach(ScreenRecorder.After.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 170) }
-            SoundRow(title: "Sound on start and save", sound: $f.sound)
+            ToggleRow(title: "Show the control bar", isOn: $f.showBar)
+            if f.showBar { SpotRow(title: "Control bar", spot: $f.barSpot).listRowTransition() }
         }
+        .springAnimation(value: f.showBar)
         SettingsGroup("Sound") {
-            SettingsRow("System sound") { Toggle("System sound", isOn: $f.systemAudio).toggleStyle(.switch) }
-            SettingsRow("Microphone") { Toggle("Microphone", isOn: $f.microphone).toggleStyle(.switch) }
+            ToggleRow(title: "System sound", isOn: $f.systemAudio)
+            ToggleRow(title: "Microphone", isOn: $f.microphone)
+            SoundRow(title: "Sound on start and save", sound: $f.sound)
         }
         SettingsGroup("Video") {
             FolderRow(title: "Folder", path: $f.folder)
-            SettingsRow("Frames per second") { Picker("Frames per second", selection: $f.fps) { Text("30").tag(30); Text("60").tag(60) }.pickerStyle(.segmented).frame(width: 110) }
-            SettingsRow("Smaller files (HEVC)", detail: "Off uses H.264, which plays everywhere.") { Toggle("HEVC", isOn: $f.hevc).toggleStyle(.switch) }
-            SettingsRow("Show the pointer") { Toggle("Show the pointer", isOn: $f.cursor).toggleStyle(.switch) }
-            if f.cursor { ToggleRow(title: "Highlight clicks", detail: "macOS draws a circle around each click in the video.", isOn: $f.showClicks) }
             SettingsRow("File name", detail: "The date and time follow it.") { TextField("File name", text: $f.prefix, prompt: Text("Recording")).textFieldStyle(.roundedBorder).frame(width: 170) }
+            ToggleRow(title: "Show the pointer", isOn: $f.cursor)
+            if f.cursor { ToggleRow(title: "Highlight clicks", detail: "macOS draws a circle around each click in the video.", isOn: $f.showClicks).listRowTransition() }
         }
+        .springAnimation(value: f.cursor)
         SettingsGroup("Editing", footer: "Trim, cut, blur, zoom towards clicks, and export as MP4 or GIF. Clicks are stored with the recording file.") {
-            SettingsRow("Note clicks for automatic zoom") { Toggle("Note clicks", isOn: $f.trackClicks).toggleStyle(.switch) }
-            SettingsRow("MP4 export size") { Picker("MP4 export size", selection: $f.exportQuality) { ForEach(EditExport.Quality.allCases, id: \.self) { Text($0.title).tag($0) } }.frame(width: 140) }
             Button { f.editRecording() } label: { Label("Edit a Recording…", systemImage: "film") }.glassButtonStyle().disabled(!f.isRunning)
+            ToggleRow(title: "Note clicks for automatic zoom", isOn: $f.trackClicks)
+            TabsRow(title: "MP4 export size", selection: $f.exportQuality, items: EditExport.Quality.allCases.map { ($0, $0.title, nil) })
         }
-        SettingsGroup("GIF") {
-            SettingsRow("Frames per second") { Picker("GIF frames per second", selection: $f.gifFPS) { ForEach([8, 12, 15, 20, 25], id: \.self) { Text("\($0)").tag($0) } }.frame(width: 80) }
-            SettingsRow("Width") { Picker("GIF width", selection: $f.gifWidth) { ForEach([480, 640, 800, 1200], id: \.self) { Text("\($0) px").tag($0) } }.frame(width: 110) }
+        SettingsGroup("Advanced") {
+            TabsRow(title: "Frames per second", selection: $f.fps, items: [30, 60].map { ($0, "\($0)", nil) })
+            ToggleRow(title: "Smaller files (HEVC)", detail: "Off uses H.264, which plays everywhere.", isOn: $f.hevc)
+            TabsRow(title: "GIF frames per second", selection: $f.gifFPS, items: [8, 12, 15, 20, 25].map { ($0, "\($0)", nil) })
+            TabsRow(title: "GIF width", detail: "In pixels.", selection: $f.gifWidth, items: [480, 640, 800, 1200].map { ($0, "\($0)", nil) })
         }
     }
 }

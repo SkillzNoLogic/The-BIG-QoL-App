@@ -53,25 +53,38 @@ struct TileAllSettings: View {
     @ObservedObject var f: TileAllFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SettingsGroup("Arrange now", footer: "Also available as commands in the launcher and as shortcuts.") {
-                HStack { ForEach(TileLayout.allCases, id: \.self) { l in Button(l.title) { f.tile(l, appOnly: false) } } }.disabled(!f.isRunning)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Arrange now").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.leading, 6)
+                HStack(spacing: 10) {
+                    ForEach(TileLayout.allCases, id: \.self) { l in
+                        ActionTile(title: l.title, symbol: l.tileSymbol, color: .blue) { f.tile(l, appOnly: false) }
+                    }
+                }
+                .glassGroup(spacing: 10)
+                .disabled(!f.isRunning)
+                Text("Also available as commands in the launcher and as shortcuts.").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6)
             }
             SettingsGroup("Layout") {
-                SliderRow("Gap", value: $f.gap, in: 0...40) { "\(Int($0)) pt" }
+                DetailSlider("Gap", value: $f.gap, in: 0...40) { "\(Int($0)) pt" }
                 ToggleRow("Different margin at screen edges", isOn: $f.separateMargin)
-                if f.separateMargin { SliderRow("Screen edge margin", value: $f.margin, in: 0...80) { "\(Int($0)) pt" } }
+                if f.separateMargin { DetailSlider("Screen edge margin", value: $f.margin, in: 0...80) { "\(Int($0)) pt" }.rowTransition() }
                 DetailSlider("Most columns", detail: "For grid and columns. Extra windows go to new rows.", value: .double($f.maxColumns), in: 0...8, step: 1) { $0 < 1 ? "Auto" : "\(Int($0))" }
-                SliderRow("Cascade offset", value: $f.cascadeStep, in: 8...80) { "\(Int($0)) pt" }
+                DetailSlider("Cascade offset", value: $f.cascadeStep, in: 8...80) { "\(Int($0)) pt" }
             }
+            .springAnimation(value: f.separateMargin)
             SettingsGroup("Windows") {
                 ChoiceRow("Display", value: $f.display, options: DisplayChoice.allCases, label: \.title)
                 ChoiceRow("Order", value: $f.order, options: TileOrder.allCases, label: \.title)
                 ToggleRow("Bring back minimized windows", isOn: $f.unminimize)
-                ToggleRow("Show messages", isOn: $f.toasts)
             }
             AppListEditor("Left alone", apps: $f.ignored, footer: "Windows of these apps are never arranged.")
+            SettingsGroup("Feedback") { ToggleRow("Show messages", isOn: $f.toasts) }
         }
     }
+}
+
+extension TileLayout {
+    var tileSymbol: String { switch self { case .grid: "square.grid.2x2"; case .columns: "rectangle.split.3x1"; case .rows: "rectangle.split.1x2"; case .cascade: "square.stack.3d.down.right" } }
 }
 
 // MARK: - Tidy commands
@@ -176,17 +189,24 @@ struct WindowTidySettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsGroup("Commands", footer: "Run these from the launcher, or give them a shortcut.") {
-                ForEach(f.commands) { c in HStack { Image(systemName: c.icon).frame(width: 20).foregroundStyle(.secondary); Text(c.title) } }
+                ForEach(f.commands) { c in
+                    HStack(spacing: 10) {
+                        IconTile(c.icon, color: .indigo, size: 24)
+                        Text(c.title)
+                        Spacer()
+                        if let k = HotkeyCenter.shared.binding(for: c)?.display { Text(k).foregroundStyle(.secondary).monospaced() }
+                    }
+                }
             }
             SettingsGroup("Minimizing") {
-                ChoiceRow("Windows on", value: $f.scope, options: TidyScope.allCases, label: \.title)
+                TabsRow("Windows on", value: $f.scope, options: TidyScope.allCases, label: { $0 == .allDisplays ? "Every display" : "Pointer's display" })
                 ToggleRow("“Minimize Others” keeps the whole app", detail: "Leave every window of the focused app, not only the focused window.", isOn: $f.keepWholeApp)
             }
+            AppListEditor("Left alone", apps: $f.ignored, footer: "Never minimized, restored or hidden by these commands.")
             SettingsGroup("Feedback") {
                 ToggleRow("Show how many were changed", isOn: $f.toasts)
                 SoundRow(value: $f.sound)
             }
-            AppListEditor("Left alone", apps: $f.ignored, footer: "Never minimized, restored or hidden by these commands.")
         }
     }
 }
@@ -307,9 +327,13 @@ struct BorderlessSettings: View {
     @ObservedObject var f: BorderlessFeature
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if f.isActive {
+                StatusStrip("A window is borderless now.", symbol: "rectangle.dashed", color: .accentColor) {
+                    Button("Restore Window") { f.restore() }
+                }
+            }
             SettingsGroup(footer: "Run “Toggle Borderless Window” with the window focused; run it again to put the window back.") {
-                SliderRow("Title bar height", value: $f.titleBar, in: 20...60) { "\(Int($0)) pt" }
-                if f.isActive { Button("Restore window") { f.restore() } }
+                DetailSlider("Title bar height", value: $f.titleBar, in: 20...60) { "\(Int($0)) pt" }
             }
             SettingsGroup("Appearance", footer: "Changes apply the next time a window goes borderless.") {
                 ToggleRow("Backdrop", detail: "Covers the wallpaper and other windows behind it.", isOn: $f.backdrop)
@@ -322,5 +346,6 @@ struct BorderlessSettings: View {
                 ToggleRow("Show messages", isOn: $f.toasts)
             }
         }
+        .springAnimation(value: f.isActive)
     }
 }

@@ -214,7 +214,7 @@ struct DropZone: View {
         .glassSurface(shape, tint: over ? .accentColor : nil, interactive: true)
         .overlay(shape.strokeBorder(style: .init(lineWidth: 1.2, dash: [6, 4])).foregroundStyle(over ? Color.accentColor : .secondary.opacity(0.35)).padding(5))
         .scaleEffect(over && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1.02 : 1)
-        .animation(Motion.spring, value: over)
+        .springAnimation(value: over)
         .contentShape(shape)
     }
 }
@@ -226,15 +226,23 @@ struct LocalSendPanel: View {
             PanelHeader(title: "LocalSend", symbol: "paperplane.fill", color: .teal) { CloseButton(action: close).keyboardShortcut(.cancelAction) }
             DropZone(text: f.files.isEmpty ? "Drop files here" : f.files.count == 1 ? f.files[0].lastPathComponent : "\(f.files.count) items", icon: "arrow.up.doc", over: over).frame(height: 90).onFileDrop($over) { f.files = $0 }.onTapGesture { f.files = pickFiles() }
             HStack { Text("Devices").font(.subheadline.weight(.semibold)); Spacer(); Button("Add by Address…", systemImage: "plus") { f.addManually() }.glassButtonStyle().controlSize(.small) }
-            if f.shownPeers.isEmpty { EmptyState(f.peers.isEmpty ? "Looking for devices. Open LocalSend on the other device." : "Only devices without encryption were found.", "wifi") }
+            if f.shownPeers.isEmpty {
+                Group {
+                    if f.peers.isEmpty { EmptyStateView("Looking for devices…", message: "Open LocalSend on the other device.", symbol: "wifi").symbolEffect(.variableColor.iterative, options: .repeating) }
+                    else { EmptyStateView("No encrypted devices", message: "Only unencrypted devices were found. Turn off “Only offer encrypted devices” in settings to see them.", symbol: "lock.slash") }
+                }.frame(maxHeight: .infinity).transition(.opacity)
+            }
             else { ScrollView { VStack(spacing: 6) { ForEach(f.shownPeers) { p in HStack(spacing: 10) {
                 IconTile(p.device.deviceType == "mobile" ? "iphone" : "desktopcomputer", color: p.isHTTPS ? .teal : .orange, size: 28)
                 VStack(alignment: .leading) { Text(p.device.alias); Text("\(p.host)\(p.isHTTPS ? "" : " · not encrypted")").font(.caption).foregroundStyle(.secondary) }; Spacer()
                 Button("Send", systemImage: "paperplane.fill") { f.send(f.files, to: p) }.glassButtonStyle(prominent: true).disabled(f.files.isEmpty || f.isSending)
-            }.padding(.horizontal, 10).padding(.vertical, 7).glassCard(radius: GlassStyle.control) } }.glassGroup(spacing: 6) } }
-            if let p = f.progress { HStack { ProgressView(value: min(1, p)); if f.isSending { Button("Cancel") { f.cancelSending() }.glassButtonStyle().controlSize(.small) } } }
-            if let s = f.status { Text(s).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+            }.padding(.horizontal, 10).padding(.vertical, 7).glassCard(radius: GlassStyle.control).rowTransition() } }.glassGroup(spacing: 6) } }
+            if let p = f.progress { HStack { ProgressView(value: min(1, p)).springAnimation(value: p); if f.isSending { Button("Cancel") { f.cancelSending() }.glassButtonStyle().controlSize(.small) } }.transition(.opacity) }
+            if let s = f.status { Text(s).font(.caption).foregroundStyle(.secondary).lineLimit(2).contentTransition(.opacity) }
         }.padding(16)
+        .springAnimation(value: f.shownPeers.map(\.id))
+        .springAnimation(value: f.progress == nil)
+        .springAnimation(value: f.status)
     }
 }
 struct LocalSendSettings: View {
@@ -244,18 +252,18 @@ struct LocalSendSettings: View {
             SettingsGroup("This Mac", footer: "The PIN is asked from everyone who sends files to this Mac. You are asked before anything is saved.") {
                 SettingsRow("Name shown to others") { TextField("Name", text: $f.alias).textFieldStyle(.roundedBorder).frame(width: 200).onSubmit { f.restart() } }
                 Toggle("Receive files", isOn: $f.receive).onChange(of: f.receive) { f.restart() }
-                SettingsRow("Save to", detail: f.folder.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { Button("Choose…") { if let u = pickFiles(folders: true, multiple: false).first { f.folder = u.path; f.restart() } } }
+                SettingsRow("Save to", detail: f.folder.replacingOccurrences(of: NSHomeDirectory(), with: "~")) { Button("Choose…", systemImage: "folder") { if let u = pickFiles(folders: true, multiple: false).first { f.folder = u.path; f.restart() } }.glassButtonStyle() }
                 KeyField(title: "PIN", key: LocalSendFeature.pinKey, detail: "Optional", prompt: "None") { f.restart() }
-                Button("Open LocalSend Window") { f.show() }.disabled(!f.isRunning)
+                Button("Open LocalSend Window", systemImage: "paperplane") { f.show() }.glassButtonStyle(prominent: true).disabled(!f.isRunning)
+            }
+            SettingsGroup("Sending") {
+                SettingsRow("Only offer encrypted devices", detail: "Hides devices that accept files over plain HTTP.") { Toggle("", isOn: $f.encryptedOnly) }
             }
             SettingsGroup("Receiving") {
                 SliderRow("Decline transfers over", value: $f.maxIncomingMB, in: 0...10000) { $0 < 1 ? "No limit" : Int64($0 * 1_000_000).fileSize }
                 Toggle("Show a message when files arrive", isOn: $f.notify)
                 Toggle("Show received files in Finder", isOn: $f.reveal)
             }.disabled(!f.receive)
-            SettingsGroup("Sending") {
-                SettingsRow("Only offer encrypted devices", detail: "Hides devices that accept files over plain HTTP.") { Toggle("", isOn: $f.encryptedOnly) }
-            }
         }
     }
 }
@@ -320,7 +328,7 @@ struct AirDropSettings: View {
             }
             SettingsGroup("Clipboard") { Toggle("Send a copied web address as a link, not as text", isOn: $f.linksAsLinks) }
             SettingsGroup("Links to files", footer: "Applies to files in iCloud Drive; other files get a link that works only on this Mac.") {
-                SettingsRow("For other files, copy", detail: "“Copy Link to Selected File”") { Picker("", selection: $f.localPaths) { Text("A file:// link").tag(false); Text("The plain path").tag(true) }.frame(width: 140) }
+                SettingsRow("For other files, copy", detail: "“Copy Link to Selected File”") { GlassTabs(items: [false, true], selection: $f.localPaths, title: { $0 ? "Plain path" : "file:// link" }).accessibilityLabel("For other files, copy") }
             }
         }
     }
