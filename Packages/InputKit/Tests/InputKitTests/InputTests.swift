@@ -8,9 +8,10 @@ import Carbon.HIToolbox
     override func setUp() async throws { await MainActor.run { posted = []; Post.sink = { self.posted.append($0) } } }
     override func tearDown() async throws { await MainActor.run { Post.sink = nil } }
 
-    func wheel(_ y: Int32, _ x: Int32 = 0) -> CGEvent { CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0)! }
+    /// Flags cleared: an event made here picks up whatever modifiers are physically held while the tests run.
+    func wheel(_ y: Int32, _ x: Int32 = 0) -> CGEvent { let e = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0)!; e.flags = []; return e }
     func trackpad(_ y: Int32, phase: Int64 = 2, momentum: Int64 = 0) -> CGEvent {
-        let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: y, wheel2: 4, wheel3: 0)!
+        let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: y, wheel2: 4, wheel3: 0)!; e.flags = []
         e.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
         e.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase); e.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
         return e

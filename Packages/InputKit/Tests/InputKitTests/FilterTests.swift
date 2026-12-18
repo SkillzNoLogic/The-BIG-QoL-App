@@ -11,11 +11,11 @@ import Carbon.HIToolbox
 
     func mouse(_ t: CGEventType, _ b: CGMouseButton = .left, n: Int64? = nil) -> CGEvent {
         let e = CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: .zero, mouseButton: b)!
-        if let n { e.setIntegerValueField(.mouseEventButtonNumber, value: n) }; return e
+        e.flags = []; if let n { e.setIntegerValueField(.mouseEventButtonNumber, value: n) }; return e
     }
     func key(_ k: Int, _ down: Bool, repeat r: Bool = false) -> CGEvent {
         let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(k), keyDown: down)!
-        if r { e.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }; return e
+        e.flags = []; if r { e.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }; return e
     }
 
     // MARK: event clock

@@ -21,7 +21,8 @@ import Carbon.HIToolbox
         if let n { e.setIntegerValueField(.mouseEventButtonNumber, value: n) }; e.flags = flags; return e
     }
     func key(_ k: Int, _ down: Bool, flags: CGEventFlags = []) -> CGEvent { let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(k), keyDown: down)!; e.flags = flags; return e }
-    func wheel(_ y: Int32, _ x: Int32 = 0) -> CGEvent { CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0)! }
+    /// Flags cleared: an event made here picks up whatever modifiers are physically held while the tests run.
+    func wheel(_ y: Int32, _ x: Int32 = 0) -> CGEvent { let e = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0)!; e.flags = []; return e }
 
     // MARK: rules every page relies on
 
@@ -156,7 +157,7 @@ import Carbon.HIToolbox
     func testMouseGestureOptions() {
         let f = MouseGestures(); f.unknownSound = .basso; f.minSegment = 100
         XCTAssertEqual(f.handle(.rightMouseDown, mouse(.rightMouseDown, .right, n: 1)), .consume)
-        let drag = CGEvent(mouseEventSource: nil, mouseType: .rightMouseDragged, mouseCursorPosition: CGPoint(x: -60, y: 0), mouseButton: .right)!
+        let drag = CGEvent(mouseEventSource: nil, mouseType: .rightMouseDragged, mouseCursorPosition: CGPoint(x: -60, y: 0), mouseButton: .right)!; drag.flags = []
         drag.setIntegerValueField(.mouseEventButtonNumber, value: 1)
         XCTAssertEqual(f.handle(.rightMouseDragged, drag), .consume)
         _ = f.handle(.rightMouseUp, mouse(.rightMouseUp, .right, n: 1))
