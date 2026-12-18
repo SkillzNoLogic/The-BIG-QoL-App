@@ -31,6 +31,7 @@ final class NowPlayingFeature: Feature {
     let volumeThrottle = Throttle(0.1)
     private let helper = MediaHelper()
     private var tokens: [NSObjectProtocol] = []
+    private var quitToken: NSObjectProtocol?
     private var helperWorks = false
     private var pauseTimer: DispatchWorkItem?
     private var optimisticUntil = Date.distantPast
@@ -60,11 +61,18 @@ final class NowPlayingFeature: Feature {
                 MainActor.assumeIsolated { self?.announced(info, bundle) }
             })
         }
+        // A player that quits mid-song does not always say it stopped (Music and Spotify without the helper never do).
+        quitToken = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            let id = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
+            MainActor.assumeIsolated { if let id { self?.playerQuit(id) } }
+        }
         objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.refreshActivity() }.store(in: &bag)
     }
     override func stop() {
         helper.stop(); helper.onLine = nil; helper.onUnavailable = nil
         tokens.forEach(DistributedNotificationCenter.default().removeObserver); tokens = []
+        if let quitToken { NSWorkspace.shared.notificationCenter.removeObserver(quitToken) }
+        quitToken = nil
         bag = []; pauseTimer?.cancel(); pauseTimer = nil
         media = MediaInfo(); artwork = nil; coverColor = .white; sourceNote = nil; helperWorks = false
         LiveActivities.shared.end("music")
@@ -85,6 +93,14 @@ final class NowPlayingFeature: Feature {
         guard let i = MediaInfo.parse(notification: n, bundleID: bundle), !helperWorks || bundle == media.bundleID else { return }
         if helperWorks, i.trackKey == media.trackKey { return }
         update(i)
+    }
+    /// The app that was playing quit: forget its track instead of showing it as playing forever.
+    func playerQuit(_ bundle: String) {
+        guard !bundle.isEmpty, bundle == media.bundleID else { return }
+        pauseTimer?.cancel(); pauseTimer = nil; pausedAt = nil
+        optimisticUntil = .distantPast
+        media = MediaInfo(); setArtwork(nil); appVolume = nil
+        refreshActivity()
     }
     private func update(_ i: MediaInfo) {
         let newTrack = i.trackKey != media.trackKey

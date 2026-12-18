@@ -64,10 +64,14 @@ final class StocksFeature: Feature {
         super.init(FeatureInfo(id: "stocks", title: "Stocks & Crypto", summary: "Prices with a small chart of the day. Contacts Yahoo Finance for stocks and CoinGecko for crypto.", icon: "chart.line.uptrend.xyaxis", category: .notch, maturity: .beta, keywords: ["shares", "bitcoin", "market", "ticker"],
                                limitations: "Prices can be 15 minutes or more behind and are not for trading. Yahoo's chart address is public but undocumented, so it may stop working."))
     }
-    override func start() throws { refresher.start(every: refreshMinutes.clamped(1...120) * 60) { [weak self] in self?.refresh() } }
-    func setRefresh(_ m: Double) { refreshMinutes = m; if isRunning { try? start() } }
+    /// True from the beginning of `start()` until `stop()`; `isRunning` turns true only after `start()` returns.
+    private var active = false
+    override func start() throws { active = true; restart(runNow: true) }
+    private func restart(runNow: Bool) { refresher.start(every: refreshMinutes.clamped(1...120) * 60, runNow: runNow) { [weak self] in self?.refresh() } }
+    /// Every step of the slider lands here; it must not send a request each time.
+    func setRefresh(_ m: Double) { refreshMinutes = m; if isRunning { restart(runNow: false) } }
     override func settingsDidReset() { quotes = [:]; problems = [:] }
-    override func stop() { refresher.stop(); task?.cancel(); task = nil; quotes = [:]; problems = [:]; updated = nil }
+    override func stop() { active = false; refresher.stop(); task?.cancel(); task = nil; quotes = [:]; problems = [:]; updated = nil }
 
     static func yahooURL(_ symbol: String) -> URL? {
         var ok = CharacterSet.alphanumerics; ok.insert(charactersIn: "-.=")
@@ -79,7 +83,8 @@ final class StocksFeature: Feature {
         return c?.url
     }
     func refresh() {
-        guard !Settings.isTesting else { return }
+        // Settings can change while the feature is off; only a running feature contacts the services.
+        guard active, !Settings.isTesting else { return }
         task?.cancel()
         let list = list, currency = currency
         task = Task {

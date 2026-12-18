@@ -70,7 +70,8 @@ struct Forecast: Equatable {
 final class Refresher {
     private var timer: Timer?, wake: NSObjectProtocol?
     private var last = Date.distantPast
-    func start(every s: Double, _ f: @escaping @MainActor () -> Void) {
+    /// `runNow` false only changes the interval, for example while a slider is dragged; nothing is fetched right away.
+    func start(every s: Double, runNow: Bool = true, _ f: @escaping @MainActor () -> Void) {
         stop()
         let run: @MainActor () -> Void = { [weak self] in self?.last = Date(); f() }
         let t = Timer.scheduledTimer(withTimeInterval: s, repeats: true) { _ in MainActor.assumeIsolated { run() } }
@@ -81,7 +82,7 @@ final class Refresher {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 6) { if let self, self.timer != nil, Date().timeIntervalSince(self.last) > s * 0.5 { run() } }
             }
         }
-        run()
+        if runNow { run() }
     }
     func stop() { timer?.invalidate(); timer = nil; if let wake { NSWorkspace.shared.notificationCenter.removeObserver(wake) }; wake = nil }
 }
@@ -108,12 +109,16 @@ final class WeatherFeature: Feature {
     private var task: Task<Void, Never>?
 
     init() { super.init(FeatureInfo(id: "weather", title: "Weather", summary: "Forecast for a city you choose. Contacts open-meteo.com; your location is not read.", icon: "cloud.sun", category: .notch, keywords: ["forecast", "temperature", "rain"])) }
-    override func start() throws { refresher.start(every: refreshMinutes.clamped(5...180) * 60) { [weak self] in self?.refresh() } }
+    /// True from the beginning of `start()` until `stop()`; `isRunning` turns true only after `start()` returns.
+    private var active = false
+    override func start() throws { active = true; restart(runNow: true) }
+    private func restart(runNow: Bool) { refresher.start(every: refreshMinutes.clamped(5...180) * 60, runNow: runNow) { [weak self] in self?.refresh() } }
     override func settingsDidReset() { forecast = nil }
-    func setRefresh(_ m: Double) { refreshMinutes = m; if isRunning { try? start() } }
+    /// Every step of the slider lands here; it must not send a request each time.
+    func setRefresh(_ m: Double) { refreshMinutes = m; if isRunning { restart(runNow: false) } }
     func setFahrenheit(_ on: Bool) { fahrenheit = on; forecast = nil; refresh() }
     func setWind(_ w: WindUnit) { wind = w; forecast = nil; refresh() }
-    override func stop() { refresher.stop(); task?.cancel(); task = nil; forecast = nil; updated = nil; problem = nil }
+    override func stop() { active = false; refresher.stop(); task?.cancel(); task = nil; forecast = nil; updated = nil; problem = nil }
 
     static func url(_ p: WeatherPlace, fahrenheit: Bool, wind: WindUnit = .automatic) -> URL? {
         var c = URLComponents(string: "https://api.open-meteo.com/v1/forecast")
@@ -124,7 +129,8 @@ final class WeatherFeature: Feature {
         return c?.url
     }
     func refresh() {
-        guard let p = place, let u = Self.url(p, fahrenheit: fahrenheit, wind: wind), !Settings.isTesting else { return }
+        // Settings can change while the feature is off; only a running feature contacts the service.
+        guard active, let p = place, let u = Self.url(p, fahrenheit: fahrenheit, wind: wind), !Settings.isTesting else { return }
         task?.cancel()
         task = Task {
             do { let f = try Forecast.decode(await HTTP.data(u)); guard !Task.isCancelled else { return }; forecast = f; updated = .now; problem = nil }

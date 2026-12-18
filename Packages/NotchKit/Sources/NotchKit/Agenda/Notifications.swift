@@ -122,7 +122,7 @@ final class NotchNotificationsFeature: Feature {
     }
 
     private func appeared(_ window: AXUIElement) {
-        let dismiss = dismissOriginal
+        let dismiss = dismissOriginal, ignoring = ignored
         // The text arrives slightly after the window; AX calls can block, so stay off the main thread.
         queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             AXUIElementSetMessagingTimeout(window, 0.5)
@@ -130,7 +130,8 @@ final class NotchNotificationsFeature: Feature {
             if banners.isEmpty { Thread.sleep(forTimeInterval: 0.25); banners = BannerContent.find(AXNode(el: window)) }
             let found = banners.compactMap { b in BannerContent.read(b).map { (b, $0) } }
             guard let (node, content) = found.first else { return }
-            if dismiss, let el = (node as? AXNode)?.el {
+            // Banners of ignored apps are left alone: not repeated and not closed.
+            if Self.shouldClose(content, dismiss: dismiss, ignoring: ignoring), let el = (node as? AXNode)?.el {
                 var names: CFArray?
                 if AXUIElementCopyActionNames(el, &names) == .success, let a = BannerContent.closeAction(names as? [String] ?? []) { AXUIElementPerformAction(el, a as CFString) }
             }
@@ -148,8 +149,10 @@ final class NotchNotificationsFeature: Feature {
         guard !app.isEmpty else { return nil }
         return NSWorkspace.shared.runningApplications.first { $0.localizedName == app }?.icon
     }
+    /// Whether the macOS banner is closed: only when asked to, and never for an ignored app.
+    nonisolated static func shouldClose(_ c: BannerContent, dismiss: Bool, ignoring: [String]) -> Bool { dismiss && allowed(c, ignoring: ignoring) }
     /// False for banners of apps on the ignore list. Names match without regard to case.
-    static func allowed(_ c: BannerContent, ignoring: [String]) -> Bool {
+    nonisolated static func allowed(_ c: BannerContent, ignoring: [String]) -> Bool {
         let app = c.app.trimmingCharacters(in: .whitespaces)
         guard !app.isEmpty else { return true }
         return !ignoring.contains { $0.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare(app) == .orderedSame }

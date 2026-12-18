@@ -179,7 +179,10 @@ import QoLCore
         f.sort = .title; XCTAssertEqual(f.shown.map(\.id), ["2", "3", "1"])
     }
     func testMeetingOptions() {
-        XCTAssertTrue(MeetingControlsFeature.shouldUnmute(after: true, muted: true)); XCTAssertFalse(MeetingControlsFeature.shouldUnmute(after: false, muted: true)); XCTAssertFalse(MeetingControlsFeature.shouldUnmute(after: true, muted: false))
+        XCTAssertTrue(MeetingControlsFeature.shouldUnmute(after: true, muted: true, mutedHere: true)); XCTAssertFalse(MeetingControlsFeature.shouldUnmute(after: false, muted: true, mutedHere: true)); XCTAssertFalse(MeetingControlsFeature.shouldUnmute(after: true, muted: false, mutedHere: false))
+        // Regression: a microphone the user muted elsewhere must not be switched on when the call ends.
+        XCTAssertFalse(MeetingControlsFeature.shouldUnmute(after: true, muted: true, mutedHere: false))
+        XCTAssertFalse(MeetingControlsFeature().mutedHere, "nothing is muted here to begin with")
         XCTAssertEqual(MeetingControlsFeature().cameraPoll, 5)
     }
     func testIgnoredNotifications() {
@@ -187,6 +190,10 @@ import QoLCore
         XCTAssertTrue(NotchNotificationsFeature.allowed(c, ignoring: []))
         XCTAssertFalse(NotchNotificationsFeature.allowed(c, ignoring: [" mail "]))
         XCTAssertTrue(NotchNotificationsFeature.allowed(BannerContent(title: "No app"), ignoring: ["Mail"]))
+        // Regression: closing the macOS banner must skip ignored apps, or their notifications would vanish unseen.
+        XCTAssertFalse(NotchNotificationsFeature.shouldClose(c, dismiss: true, ignoring: ["mail"]))
+        XCTAssertTrue(NotchNotificationsFeature.shouldClose(c, dismiss: true, ignoring: ["Notes"]))
+        XCTAssertFalse(NotchNotificationsFeature.shouldClose(c, dismiss: false, ignoring: []))
         let f = NotchNotificationsFeature(); f.ignored = ["Mail"]; f.show(c); XCTAssertTrue(f.recent.isEmpty)
         f.limit = 10; for i in 0..<15 { f.show(BannerContent(app: "Finder", title: "\(i)")) }; XCTAssertEqual(f.recent.count, 10)
         f.stop(); Fake.clear()

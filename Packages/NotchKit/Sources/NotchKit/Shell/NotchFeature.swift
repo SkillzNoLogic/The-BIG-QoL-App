@@ -54,6 +54,8 @@ final class NotchFeature: Feature {
     private var bag = Set<AnyCancellable>()
     private var pendingSync: DispatchWorkItem?
     private let bridge = ActivityBridge()
+    /// `hideInFullScreen` as last applied, so that switching it takes effect at once.
+    private var appliedHideInFullScreen = true
 
     init() {
         super.init(FeatureInfo(
@@ -137,6 +139,7 @@ final class NotchFeature: Feature {
         objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in
             guard let self, self.isRunning else { return }
             self.sync()
+            if self.hideInFullScreen != self.appliedHideInFullScreen { self.checkFullScreen() }
         }.store(in: &bag)
         Toast.presenter = { [weak self] text, icon in self?.present(text, icon) ?? false }
         bridge.start()
@@ -177,6 +180,7 @@ final class NotchFeature: Feature {
     }
 
     private func checkFullScreen() {
+        appliedHideInFullScreen = hideInFullScreen
         guard hideInFullScreen else { controllers.values.forEach { $0.setHidden(false) }; return }
         let ids = Array(controllers.keys)
         guard !ids.isEmpty, !Settings.isTesting else { return }

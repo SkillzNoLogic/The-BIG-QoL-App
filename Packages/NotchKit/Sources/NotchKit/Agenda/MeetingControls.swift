@@ -64,6 +64,8 @@ final class MeetingControlsFeature: Feature {
     private let system = AudioWatcher(), device = AudioWatcher()
     private var timer: Timer?
     private var savedInput: Double?
+    /// The microphone was muted by this feature, not by the user elsewhere. Only then is it turned back on.
+    private(set) var mutedHere = false
 
     init() {
         super.init(FeatureInfo(id: "meeting-controls", title: "Meeting Controls", summary: "Notices a call in progress and lets you mute the microphone, leave, or join the next meeting.",
@@ -76,7 +78,8 @@ final class MeetingControlsFeature: Feature {
         watchInput()
     }
     override func stop() {
-        if micMuted { setMuted(false) }
+        if mutedHere, micMuted { setMuted(false) }
+        mutedHere = false
         system.stop(); device.stop(); timer?.invalidate(); timer = nil
         call = nil; LiveActivities.shared.end("meeting")
     }
@@ -88,7 +91,12 @@ final class MeetingControlsFeature: Feature {
         }
         readMute(); check()
     }
-    private func readMute() { let m = SystemAudio.muted(input: true) ?? (savedInput != nil); if m != micMuted { micMuted = m; publish() } }
+    private func readMute() {
+        let m = SystemAudio.muted(input: true) ?? (savedInput != nil)
+        // Unmuted from somewhere else: a later mute from elsewhere must not count as ours.
+        if !m { mutedHere = false }
+        if m != micMuted { micMuted = m; publish() }
+    }
 
     private func check() {
         let recording = SystemAudio.recordingApps().filter { $0 != Bundle.main.bundleIdentifier }
@@ -104,7 +112,7 @@ final class MeetingControlsFeature: Feature {
             timer?.invalidate(); timer = nil
             if call != nil {
                 call = nil; publish()
-                if Self.shouldUnmute(after: unmuteAfter, muted: micMuted) { setMuted(false) }
+                if Self.shouldUnmute(after: unmuteAfter, muted: micMuted, mutedHere: mutedHere) { setMuted(false) }
             }
         }
     }
@@ -113,7 +121,8 @@ final class MeetingControlsFeature: Feature {
         guard let c = call else { LiveActivities.shared.end("meeting"); return }
         LiveActivities.shared.post(Self.activity(c, muted: micMuted, timer: showTimer, camera: showCamera))
     }
-    static func shouldUnmute(after setting: Bool, muted: Bool) -> Bool { setting && muted }
+    /// Only a microphone this feature muted is turned back on; one the user muted elsewhere stays muted.
+    static func shouldUnmute(after setting: Bool, muted: Bool, mutedHere: Bool) -> Bool { setting && muted && mutedHere }
     static func activity(_ c: Call, muted: Bool, timer: Bool = true, camera: Bool = true) -> LiveActivity {
         LiveActivity(id: "meeting", kind: .meeting, title: c.name, subtitle: muted ? "Microphone muted" : "Microphone in use", leadingWidth: 40, trailingWidth: 46, tab: "meeting-controls.page", tint: Ink.green) {
             HStack(spacing: 5) {
@@ -133,7 +142,7 @@ final class MeetingControlsFeature: Feature {
             if on { savedInput = SystemAudio.volume(input: true); ok = savedInput != nil && SystemAudio.setVolume(0, input: true) }
             else { ok = SystemAudio.setVolume(savedInput ?? 0.7, input: true); savedInput = nil }
         }
-        if ok { micMuted = on; publish() } else { savedInput = nil; Toast.show("This microphone cannot be muted by software", icon: "exclamationmark.triangle") }
+        if ok { micMuted = on; mutedHere = on; publish() } else { savedInput = nil; Toast.show("This microphone cannot be muted by software", icon: "exclamationmark.triangle") }
     }
     func showCall() {
         guard let c = call, let a = NSRunningApplication.runningApplications(withBundleIdentifier: c.bundle).first else { return }
