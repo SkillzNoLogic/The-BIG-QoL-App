@@ -15,7 +15,9 @@ app="dist/The BIG QoL App.app"
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version" ]
 out="$(mktemp -d)"; zip="$out/The-BIG-QoL-App-$version.zip"
 ditto -c -k --keepParent --sequesterRsrc "$app" "$zip"
-( cd "$out" && shasum -a 256 "$(basename "$zip")" > "$(basename "$zip").sha256" )
+dmg="$out/The-BIG-QoL-App-$version.dmg"
+scripts/make-dmg.sh "$app" "$dmg"
+( cd "$out" && for f in "$(basename "$zip")" "$(basename "$dmg")"; do shasum -a 256 "$f" > "$f.sha256"; done )
 pre=""; case "$version" in *-*) pre="--prerelease";; esac
-gh release create "$tag" "$zip" "$zip.sha256" --target "$(git rev-parse HEAD)" $pre --title "The BIG QoL App ${version/-beta./ beta }" --notes-file "$notes"
+gh release create "$tag" "$zip" "$zip.sha256" "$dmg" "$dmg.sha256" --target "$(git rev-parse HEAD)" $pre --title "The BIG QoL App ${version/-beta./ beta }" --notes-file "$notes"
 echo "Released $tag"
