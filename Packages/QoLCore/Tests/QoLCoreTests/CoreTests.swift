@@ -47,6 +47,21 @@ import AppKit
         XCTAssertFalse(r.ok); XCTAssertLessThan(Date().timeIntervalSince(t), 3)
         let big = await Shell.run("/usr/bin/seq", ["1", "50000"]); XCTAssertTrue(big.stdout.hasSuffix("50000\n"))
     }
+    func testShellBigInputDoesNotDeadlock() async {
+        let big = String(repeating: "0123456789abcdef\n", count: 64 * 1024) // 1 MiB, far over a pipe buffer
+        let r = await Shell.run("/bin/cat", input: big, timeout: 20)
+        XCTAssertTrue(r.ok); XCTAssertEqual(r.stdout.count, big.count)
+    }
+    func testShellInputToChildThatDoesNotReadIsSafe() async {
+        // Without SIGPIPE protection this kills the whole process.
+        let r = await Shell.run("/usr/bin/true", input: String(repeating: "x", count: 1 << 20), timeout: 20)
+        XCTAssertTrue(r.ok)
+    }
+    func testShellTimeoutKillsChildIgnoringTerm() async {
+        let t = Date()
+        let r = await Shell.run("/bin/sh", ["-c", "trap '' TERM; exec /bin/sleep 30"], timeout: 0.3)
+        XCTAssertFalse(r.ok); XCTAssertLessThan(Date().timeIntervalSince(t), 10)
+    }
     func testEventHub() throws {
         var seen = [String]()
         let a = try EventHub.shared.add([.keyDown], priority: 1) { _, _ in seen.append("a"); return .consume }

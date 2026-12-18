@@ -24,12 +24,16 @@ import QoLCore
     var currentText: String { current.description }
 
     /// Checks shortly after launch, then every six hours, while automatic checks are on.
-    func schedule() {
+    /// `afterAttempt`: an automatic check just ran. If it failed (offline, rate limited) the next try waits an hour,
+    /// instead of retrying every 45 s, which would keep GitHub's rate limit exhausted.
+    func schedule(afterAttempt: Bool = false) {
         timer?.invalidate(); timer = nil
         guard automatic, !Settings.isTesting else { return }
-        let due = (lastCheck.map { Date().timeIntervalSince($0) } ?? .infinity) > 6 * 3600
-        timer = Timer.scheduledTimer(withTimeInterval: due ? 45 : 6 * 3600, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { Task { await self?.check(userInitiated: false); self?.schedule() } }
+        let period: TimeInterval = 6 * 3600
+        let since = lastCheck.map { Date().timeIntervalSince($0) } ?? .infinity
+        let wait: TimeInterval = since > period || since < 0 ? (afterAttempt ? 3600 : 45) : max(60, period - since)
+        timer = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { Task { await self?.check(userInitiated: false); self?.schedule(afterAttempt: true) } }
         }
     }
 
@@ -62,12 +66,17 @@ import QoLCore
     func install(_ r: ReleaseInfo) async {
         guard let zip = r.zip, let sum = r.checksum else { phase = .failed("This release has no checksum, so it was not installed."); return }
         phase = .downloading(0)
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("BigQoL-update-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: work) } // our own temporary download, never the user's files
         do {
-            let work = FileManager.default.temporaryDirectory.appendingPathComponent("BigQoL-update-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
             let (sumData, _) = try await URLSession.shared.data(from: sum.browser_download_url)
             guard let expected = UpdatePicker.parseChecksum(String(decoding: sumData, as: UTF8.self)) else { throw FeatureError("The checksum file is not valid") }
-            let (tmp, _) = try await URLSession.shared.download(from: zip.browser_download_url, delegate: Progress { [weak self] p in Task { @MainActor in self?.phase = .downloading(p) } })
+            let (tmp, _) = try await URLSession.shared.download(from: zip.browser_download_url, delegate: Progress { [weak self] p in
+                // Progress arrives asynchronously and can land after the download ended: never overwrite a later phase,
+                // or a stale `.downloading` would make every future check return early.
+                Task { @MainActor in if let self, case .downloading = self.phase { self.phase = .downloading(p) } }
+            })
             let file = work.appendingPathComponent("update.zip")
             try FileManager.default.moveItem(at: tmp, to: file)
             let actual = try await Task.detached { SHA256.hash(data: try Data(contentsOf: file, options: .mappedIfSafe)).map { String(format: "%02x", $0) }.joined() }.value
@@ -97,10 +106,19 @@ import QoLCore
         if FileManager.default.fileExists(atPath: staging.path) { _ = SafeFiles.trash([staging]) }
         let copy = await Shell.run("/usr/bin/ditto", [app.path, staging.path], timeout: 300)
         guard copy.ok else { throw FeatureError("Could not write to \(folder.path). Move the app to a folder you can change, such as Applications.") }
-        let old = SafeFiles.trash([here])
-        if let f = old.failed.first { _ = SafeFiles.trash([staging]); throw FeatureError("The current copy could not be moved to the Trash: \(f.1)") }
+        // Move the current copy aside first (a rename in the same folder), so a failure can put it straight back.
+        let backup = folder.appendingPathComponent(".\(here.lastPathComponent).old")
+        if FileManager.default.fileExists(atPath: backup.path) { _ = SafeFiles.trash([backup]) }
+        do { try FileManager.default.moveItem(at: here, to: backup) }
+        catch { _ = SafeFiles.trash([staging]); throw FeatureError("The current copy could not be moved aside: \(error.localizedDescription)") }
         do { try FileManager.default.moveItem(at: staging, to: here) }
-        catch { throw FeatureError("The old copy is in the Trash, but the new one could not be put in place: \(error.localizedDescription). Put the old one back from the Trash.") }
+        catch {
+            let restored = (try? FileManager.default.moveItem(at: backup, to: here)) != nil
+            _ = SafeFiles.trash([staging])
+            throw FeatureError(restored ? "The new copy could not be put in place: \(error.localizedDescription). Nothing was changed."
+                                        : "The new copy could not be put in place: \(error.localizedDescription). The old copy is at \(backup.path).")
+        }
+        _ = SafeFiles.trash([backup])
         Settings.defaults.set(true, forKey: "updates.justInstalled")
         Permissions.shared.relaunch()
     }

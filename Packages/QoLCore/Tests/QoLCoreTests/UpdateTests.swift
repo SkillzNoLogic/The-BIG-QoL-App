@@ -32,4 +32,20 @@ final class UpdateTests: XCTestCase {
         XCTAssertEqual(UpdatePicker.parseChecksum(h.uppercased()), h)
         XCTAssertNil(UpdatePicker.parseChecksum("nope"))
     }
+    func testChecksumWindowsLineEndings() {
+        let h = String(repeating: "b", count: 64)
+        XCTAssertEqual(UpdatePicker.parseChecksum("\(h)\r\n"), h, "a CRLF line ending must not break the hash")
+        XCTAssertEqual(UpdatePicker.parseChecksum("\(h) *App.zip\r\n"), h)
+    }
+    func testChecksumBelongsToTheZip() {
+        func a(_ n: String) -> ReleaseInfo.Asset { .init(name: n, browser_download_url: URL(string: "https://x/\(n)")!, size: 1) }
+        let r = ReleaseInfo(tag_name: "v2.0.0", name: nil, body: nil, html_url: URL(string: "https://x")!, draft: false, prerelease: false,
+                            assets: [a("App-dSYMs.zip"), a("App.zip"), a("App.zip.sha256")])
+        XCTAssertEqual(r.zip?.name, "App.zip", "the zip that has a checksum is the one installed")
+        XCTAssertEqual(r.checksum?.name, "App.zip.sha256")
+        let mismatched = ReleaseInfo(tag_name: "v2.0.0", name: nil, body: nil, html_url: URL(string: "https://x")!, draft: false, prerelease: false,
+                                     assets: [a("App.zip"), a("Other.zip.sha256")])
+        XCTAssertNil(mismatched.checksum, "a checksum for another file is not a checksum for this zip")
+        XCTAssertNil(UpdatePicker.newest([mismatched], current: v("1.0.0"), includeBetas: true))
+    }
 }

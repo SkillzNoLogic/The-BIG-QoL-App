@@ -13,6 +13,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let registry = FeatureRegistry.shared
     private var signalSources: [DispatchSourceSignal] = []
     nonisolated(unsafe) private static var lockFD: Int32 = -1
+    /// URLs that arrive before launching finished (a qol:// link that launched the app): features are not started yet.
+    private var launched = false
+    private var pendingURLs: [URL] = []
 
     /// Holds an exclusive lock on a file in the support folder for the life of the process. The system releases it if the app crashes.
     private static func takeInstanceLock() -> Bool {
@@ -66,6 +69,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updatePoll()
 
         if !Settings.defaults.bool(forKey: "app.onboarded") { showWindow() }
+        launched = true
+        if !pendingURLs.isEmpty { let u = pendingURLs; pendingURLs = []; application(NSApp, open: u) }
     }
 
     func applicationDidBecomeActive(_ note: Notification) { Permissions.shared.refresh() }
@@ -96,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// qol://run/<command-id>, qol://settings, qol://feature/<id>
     func application(_ application: NSApplication, open urls: [URL]) {
+        guard launched else { pendingURLs += urls; return }
         for u in urls where u.scheme == "qol" {
             switch u.host {
             case "run":

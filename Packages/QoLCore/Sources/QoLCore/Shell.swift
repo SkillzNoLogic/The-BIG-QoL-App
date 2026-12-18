@@ -22,15 +22,26 @@ public enum Shell {
         let inp = input.map { _ in Pipe() }
         p.standardInput = inp ?? FileHandle.nullDevice
         do { try p.run() } catch { return ShellResult(status: -1, stdout: "", stderr: error.localizedDescription) }
-        if let input, let inp {
-            try? inp.fileHandleForWriting.write(contentsOf: Data(input.utf8)); try? inp.fileHandleForWriting.close()
-        }
+        // Readers and the timeout start before stdin is written: a child that answers while it reads (cat, osascript)
+        // would otherwise fill its stdout pipe and block, while we block writing its stdin.
         let o = Box(), e = Box(), g = DispatchGroup()
         for (pipe, box) in [(out, o), (err, e)] {
             g.enter(); DispatchQueue.global().async { box.d = pipe.fileHandleForReading.readDataToEndOfFile(); g.leave() }
         }
-        let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        let pid = p.processIdentifier
+        let killer = DispatchWorkItem {
+            guard p.isRunning else { return }
+            p.terminate()
+            // A child that ignores SIGTERM would otherwise hang this call forever.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 3) { if p.isRunning { kill(pid, SIGKILL) } }
+        }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
+        if let input, let inp {
+            let w = inp.fileHandleForWriting
+            // A child that exits without reading all of its input must not kill this app with SIGPIPE.
+            _ = fcntl(w.fileDescriptor, F_SETNOSIGPIPE, 1)
+            try? w.write(contentsOf: Data(input.utf8)); try? w.close()
+        }
         p.waitUntilExit(); killer.cancel(); g.wait()
         return ShellResult(status: p.terminationStatus, stdout: String(decoding: o.d, as: UTF8.self), stderr: String(decoding: e.d, as: UTF8.self))
     }

@@ -30,8 +30,11 @@ enum CaskIndex {
     static func parse(_ d: Data) -> [String: Cask] {
         var m: [String: [Cask]] = [:]
         for c in (try? JSONSerialization.jsonObject(with: d)) as? [[String: Any]] ?? [] {
-            guard let t = c["token"] as? String, let v = c["version"] as? String, v != "latest", c["disabled"] as? Bool != true, c["deprecated"] as? Bool != true else { continue }
-            for a in c["artifacts"] as? [[String: Any]] ?? [] { if let n = (a["app"] as? [Any])?.first as? String { m[(n as NSString).lastPathComponent.lowercased(), default: []].append(Cask(token: t, version: String(v.split(separator: ",")[0]), home: c["homepage"] as? String ?? "")) } }
+            // `version` may be "1.2,345" (version,build): only the first part counts. An empty one is skipped, never indexed.
+            guard let t = c["token"] as? String, let full = c["version"] as? String, full != "latest", let first = full.split(separator: ",").first,
+                  c["disabled"] as? Bool != true, c["deprecated"] as? Bool != true else { continue }
+            let v = String(first)
+            for a in c["artifacts"] as? [[String: Any]] ?? [] { if let n = (a["app"] as? [Any])?.first as? String { m[(n as NSString).lastPathComponent.lowercased(), default: []].append(Cask(token: t, version: v, home: c["homepage"] as? String ?? "")) } }
         }
         return m.compactMapValues { l in if l.count == 1 { return l[0] }; let p = l.filter { !$0.token.contains("@") }; return p.count == 1 ? p[0] : nil }
     }

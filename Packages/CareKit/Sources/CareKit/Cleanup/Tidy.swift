@@ -208,9 +208,10 @@ struct TidyView: View {
     let tweaks = TweakEngine([Tweak(id: "trash30", title: "Remove items after 30 days", detail: "Finder's own setting: permanently deletes items that have been in the Trash for 30 days.", domain: "com.apple.finder", key: "FXRemoveOldTrashItems", on: .bool(true), effect: .finder, group: "Automatic emptying")], key: "trash-reminder.originals")
     init() { super.init(FeatureInfo(id: "trash-reminder", title: "Trash Reminder", summary: "Reminds you when the Trash grows large, and can let Finder empty old items by itself.", icon: "trash.circle", category: .cleanup, permissions: [.fullDiskAccess], keywords: ["empty trash", "trash size"],
         limitations: "macOS only shows apps the Trash with Full Disk Access. Trash folders on external disks are not counted.")) }
-    override func start() throws { guard !Settings.isTesting else { return }; check(); sync() }
+    // `start()` runs before the registry marks the feature running, so the timer is started without the `isRunning` check.
+    override func start() throws { guard !Settings.isTesting else { return }; check(); sync(starting: true) }
     override func stop() { ticker.stop() }
-    private func sync() { guard isRunning, !Settings.isTesting else { return }; ticker.start(every: max(1, interval) * 3600) { [weak self] in self?.check() } }
+    private func sync(starting: Bool = false) { guard starting || isRunning, !Settings.isTesting else { return }; ticker.start(every: max(1, interval) * 3600) { [weak self] in self?.check() } }
     func setInterval(_ h: Double) { interval = h.rounded(); sync() }
     override func settingsDidReset() { reminded = .distantPast }
     /// The reminder to show, or nil. Size and count limits are independent; reminders are spaced by `repeatHours`.
@@ -220,7 +221,8 @@ struct TidyView: View {
         guard big || many else { return nil }
         return many && !big ? "The Trash holds \(count) items (\(size.fileSize))" : "The Trash holds \(size.fileSize)"
     }
-    func check() {
+    /// `announce`: show the fresh result (for the command), not whatever was measured last time.
+    func check(announce: Bool = false) {
         Task { [weak self] in
             let r = await Task.detached(priority: .utility) { () -> (Int64, Int)? in
                 let t = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
@@ -228,13 +230,14 @@ struct TidyView: View {
             }.value
             guard let self, self.isRunning || r == nil else { return }
             self.size = r?.0; self.count = r?.1 ?? 0
+            if announce { Toast.show(r.map { "The Trash holds \($0.0.fileSize)" } ?? "The Trash could not be measured: Full Disk Access is needed.", icon: "trash") }
             if let s = r?.0, let m = Self.reminder(size: s, count: self.count, gigabytes: self.gigabytes, countLimit: self.countOn ? Int(self.countLimit) : nil, last: self.reminded, now: Date(), repeatHours: self.repeatHours) {
                 self.reminded = Date(); self.style.post(id: "trash-reminder.full", title: m, body: "Empty it in Finder to free the space.", icon: "trash")
             }
         }
     }
     override var settingsView: AnyView? { AnyView(TrashReminderView(f: self).careControls()) }
-    override var commands: [QoLCommand] { [QoLCommand(id: "trash-reminder.check", title: "Check Trash Size", icon: "trash.circle") { [weak self] in self?.reminded = .distantPast; self?.check(); if let s = self?.size { Toast.show("The Trash holds \(s.fileSize)", icon: "trash") } }] }
+    override var commands: [QoLCommand] { [QoLCommand(id: "trash-reminder.check", title: "Check Trash Size", icon: "trash.circle") { [weak self] in self?.reminded = .distantPast; self?.check(announce: true) }] }
 }
 struct TrashReminderView: View {
     @ObservedObject var f: TrashReminder

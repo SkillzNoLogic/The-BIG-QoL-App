@@ -75,6 +75,8 @@ import FanHelperCore
     override func stop() {
         // Hanging up is enough: the helper returns every fan to automatic when the connection closes. Never blocks.
         client.hangUp(); controlling = false; mode = .automatic; resetControl()
+        // The wake observer goes away below, so a stop during sleep must not leave control blocked for the next start.
+        sleeping = false
         ticker.stop(); observers.forEach(NSWorkspace.shared.notificationCenter.removeObserver); observers = []
         smc = nil; map = nil; chipKeys = []; fans = []; temperatures = []; hottest = nil; sensorTemp = nil; busy = nil
     }

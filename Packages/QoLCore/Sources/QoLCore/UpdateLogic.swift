@@ -51,8 +51,12 @@ public struct ReleaseInfo: Decodable, Sendable, Equatable {
     public let assets: [Asset]
     public var version: AppVersion? { AppVersion(tag_name) }
     /// The app zip and its checksum file. A release without both is never installed.
-    public var zip: Asset? { assets.first { $0.name.hasSuffix(".zip") } }
-    public var checksum: Asset? { assets.first { $0.name.hasSuffix(".zip.sha256") } }
+    /// The first zip that has its own checksum file, so the hash always belongs to the zip that is downloaded.
+    public var zip: Asset? {
+        let zips = assets.filter { $0.name.hasSuffix(".zip") }
+        return zips.first { z in assets.contains { $0.name == z.name + ".sha256" } } ?? zips.first
+    }
+    public var checksum: Asset? { zip.flatMap { z in assets.first { $0.name == z.name + ".sha256" } } }
 }
 
 public enum UpdatePicker {
@@ -66,7 +70,7 @@ public enum UpdatePicker {
     }
     /// Reads "abc123…  file.zip" or a bare hash.
     public static func parseChecksum(_ text: String) -> String? {
-        let h = text.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" }).first.map(String.init)?.lowercased()
+        let h = text.split(whereSeparator: { $0.isWhitespace }).first.map(String.init)?.lowercased()
         guard let h, h.count == 64, h.allSatisfy({ $0.isHexDigit }) else { return nil }
         return h
     }
