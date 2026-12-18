@@ -46,6 +46,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem = item
 
         registry.startEnabled()
+        Updater.shared.schedule()
+        if Settings.defaults.bool(forKey: "updates.justInstalled") {
+            Settings.defaults.removeObject(forKey: "updates.justInstalled")
+            Toast.show("Updated to \(Updater.shared.currentText)", icon: "checkmark.circle")
+        }
         // After an update, or the first time something waits for access, walk through the permissions instead of leaving features silently waiting.
         if Settings.defaults.bool(forKey: "app.onboarded") {
             let missing = Permissions.shared.needed(by: registry.features.filter(registry.isEnabled)).filter { !Permissions.shared.isGranted($0) }
@@ -149,6 +154,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(item)
         }
         menu.addItem(.separator())
+        if let r = Updater.shared.available {
+            add(menu, "Install Update \(r.version?.description ?? r.tag_name)…", "arrow.down.circle") { [weak self] in
+                Navigation.shared.selection = .general; self?.showWindow()
+            }
+        }
+        add(menu, "Check for Updates…", "arrow.triangle.2.circlepath") { [weak self] in
+            Navigation.shared.selection = .general; self?.showWindow(); Task { await Updater.shared.check(userInitiated: true) }
+        }
         add(menu, "Settings…", "gearshape") { [weak self] in self?.showWindow() }
         add(menu, "Quit The BIG QoL App", "power") { NSApp.terminate(nil) }
     }

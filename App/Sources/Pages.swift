@@ -107,6 +107,7 @@ struct GeneralView: View {
                         if confirm("Turn every feature off?", "Your settings are kept.", button: "Turn Off") { registry.features.forEach { registry.setEnabled($0, false) } }
                     }
                 }
+                UpdatesSection()
                 SettingsGroup("About") {
                     Text("The BIG QoL App \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev")")
                     Text("Presented by Falhoo").foregroundStyle(.secondary)
@@ -162,5 +163,45 @@ struct OnboardingView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { chosen = Set(registry.features.filter(registry.isEnabled).map(\.id)).intersection(starters) }
+    }
+}
+
+struct UpdatesSection: View {
+    @ObservedObject private var u = Updater.shared
+    var body: some View {
+        SettingsGroup("Updates", footer: "Updates come from the project's GitHub releases. Each download is checked against its published checksum, and the app inside must be this app, newer, and correctly signed before it replaces this copy. The old copy goes to the Trash.") {
+            SettingsRow("Version", detail: u.lastCheck.map { "Last checked \($0.formatted(.relative(presentation: .named)))" }) {
+                HStack {
+                    status
+                    Button("Check Now") { Task { await u.check(userInitiated: true) } }.disabled(busy)
+                }
+            }
+            if let r = u.available {
+                SettingsRow("Version \(r.version?.description ?? r.tag_name) is available", detail: r.body.map { String($0.prefix(240)) }) {
+                    HStack {
+                        Button("Release Notes") { NSWorkspace.shared.open(r.html_url) }
+                        Button("Skip") { u.skip() }.disabled(busy)
+                        Button("Install and Restart") { Task { await u.install(r) } }.disabled(busy).keyboardShortcut(.defaultAction)
+                    }
+                }
+            }
+            SettingsRow("Check automatically", detail: "Shortly after opening and every six hours. Contacts api.github.com.") { Toggle("Check automatically", isOn: bind(u, \.automatic)).toggleStyle(.switch) }
+            SettingsRow("Include betas") { Toggle("Include betas", isOn: bind(u, \.includeBetas)).toggleStyle(.switch) }
+            SettingsRow("When an update is found", detail: "Install automatically downloads, checks and installs it, then restarts the app.") {
+                Picker("When an update is found", selection: bind(u, \.mode)) { ForEach(Updater.Mode.allCases, id: \.self) { Text($0.title).tag($0) } }.labelsHidden().frame(width: 190)
+            }
+        }
+    }
+    private var busy: Bool { switch u.phase { case .checking, .downloading, .installing: true; default: false } }
+    @ViewBuilder private var status: some View {
+        switch u.phase {
+        case .idle: Text(u.currentText).foregroundStyle(.secondary)
+        case .checking: ProgressView().controlSize(.small)
+        case .upToDate: Label("\(u.currentText) is the newest", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+        case .available(let v): Label("\(v) available", systemImage: "arrow.down.circle.fill").foregroundStyle(.blue)
+        case .downloading(let p): ProgressView(value: p).frame(width: 120)
+        case .installing: Text("Installing…").foregroundStyle(.secondary)
+        case .failed(let m): Text(m).foregroundStyle(.orange).lineLimit(2).frame(maxWidth: 260, alignment: .trailing)
+        }
     }
 }

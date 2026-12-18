@@ -10,6 +10,10 @@ app="dist/The BIG QoL App.app"
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/BigQoL" "$bin/qol-fan-helper" "$app/Contents/MacOS/"
 cp App/Resources/Info.plist "$app/Contents/"
+# The version the updater compares against comes from VERSION; the build number counts commits.
+version="$(tr -d '[:space:]' < VERSION)"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$app/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(git rev-list --count HEAD 2>/dev/null || echo 1)" "$app/Contents/Info.plist"
 find "$bin" -maxdepth 1 -name '*.bundle' -exec cp -R {} "$app/Contents/Resources/" \;
 tmp="$(mktemp -d)"; swift scripts/make-icon.swift "$tmp/AppIcon.iconset"
 iconutil -c icns "$tmp/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"; rm -rf "$tmp"

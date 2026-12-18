@@ -47,9 +47,13 @@ Version 1.0 is new. Logic is covered by automated tests, but many features that 
 - Links: `open "qol://run/stay-awake.toggle"`
 - MCP: turn on the MCP feature, then add the command `"/path/to/The BIG QoL App.app/Contents/MacOS/BigQoL" --mcp` to your AI app.
 
+## Updates
+
+From beta 7 on, the app updates itself from this repository's releases (General → Updates). It checks shortly after opening and every six hours, and either asks or installs automatically. Every download is checked against its published SHA-256, and the app inside must have the same identifier, a newer version and an intact signature before it replaces the running copy; the old copy goes to the Trash. Turn automatic checks off to stop the app contacting api.github.com.
+
 ## Develop
 
-`scripts/test.sh` runs every test and the app self-test. See [ARCHITECTURE.md](ARCHITECTURE.md) for the structure and the rules for new features.
+`scripts/test.sh` runs every test and the app self-test. To publish a build the app can update to, set the version in `VERSION`, commit and push, then run `scripts/release.sh notes.md`: it tests, builds, zips, and uploads the zip with its `.sha256` file. The in-app updater (General → Updates) only installs releases that have that checksum. See [ARCHITECTURE.md](ARCHITECTURE.md) for the structure and the rules for new features.
 
 Inspired by Droppy, Vorssaint, Raycast and Alfred. All code here is original; the project is not affiliated with any of them.
 
