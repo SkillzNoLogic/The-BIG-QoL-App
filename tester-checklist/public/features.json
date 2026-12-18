@@ -1,0 +1,1136 @@
+[
+{
+"title": "Scroll Reverser",
+"summary": "Set the scroll direction for mouse and trackpad separately, with linear and sideways mouse scrolling.",
+"maturity": "Stable",
+"category": "Input & Gestures",
+"id": "scroll-reverser"
+},
+{
+"title": "Smooth Scrolling",
+"summary": "Gives notched mouse wheels a smooth, gliding scroll.",
+"maturity": "Stable",
+"category": "Input & Gestures",
+"id": "smooth-scroll"
+},
+{
+"title": "Trackpad Gestures",
+"summary": "Run commands with 3, 4 or 5 finger taps, swipes and pinches.",
+"maturity": "Experimental",
+"category": "Input & Gestures",
+"id": "gestures"
+},
+{
+"title": "Mouse Gestures",
+"summary": "Hold the right button and draw a direction to run an action.",
+"maturity": "Stable",
+"category": "Input & Gestures",
+"id": "mouse-gestures"
+},
+{
+"title": "Mouse Buttons",
+"summary": "Use the extra mouse buttons for back, forward or any command.",
+"maturity": "Stable",
+"category": "Input & Gestures",
+"id": "mouse-buttons"
+},
+{
+"title": "Middle Click",
+"summary": "Tap or click with three fingers for a middle click.",
+"maturity": "Experimental",
+"category": "Input & Gestures",
+"id": "middle-click"
+},
+{
+"title": "Hot Corners",
+"summary": "Run an action when the pointer rests in a screen corner.",
+"maturity": "Stable",
+"category": "Input & Gestures",
+"id": "hot-corners"
+},
+{
+"title": "App Hotkeys",
+"summary": "Open apps, files and links with your own shortcuts.",
+"maturity": "Stable",
+"category": "Input & Gestures",
+"id": "app-hotkeys"
+},
+{
+"title": "Hyper Key",
+"summary": "Caps Lock becomes \u2303\u2325\u21e7\u2318 when held, and Escape or any key or command when tapped.",
+"maturity": "Beta",
+"category": "Input & Gestures",
+"id": "hyper-key"
+},
+{
+"title": "Click Filter",
+"summary": "Ignores the extra clicks of a worn mouse button, without delaying real ones.",
+"maturity": "Stable",
+"category": "Input & Gestures",
+"id": "click-filter"
+},
+{
+"title": "Key Debounce",
+"summary": "Ignores a key that types twice when pressed once.",
+"maturity": "Stable",
+"category": "Input & Gestures",
+"id": "key-debounce"
+},
+{
+"title": "Trackpad Edge Gestures",
+"summary": "Slide one finger along an edge of the trackpad to change volume, brightness or run commands.",
+"maturity": "Experimental",
+"category": "Input & Gestures",
+"id": "edge-gestures"
+},
+{
+"title": "No Mouse Acceleration",
+"summary": "The pointer moves exactly as far as the mouse does.",
+"maturity": "Beta",
+"category": "Input & Gestures",
+"id": "mouse-accel"
+},
+{
+"title": "Cursor Highlight",
+"summary": "A ring, halo, bar or spotlight that follows the pointer and pulses on clicks.",
+"maturity": "Stable",
+"category": "Input & Gestures",
+"id": "cursor-ring"
+},
+{
+"title": "Magnifier",
+"summary": "A live zoom lens that follows the pointer.",
+"maturity": "Stable",
+"category": "Input & Gestures",
+"id": "magnifier"
+},
+{
+"title": "Show Keys",
+"summary": "Shows the keys you press on screen, for demos and recordings.",
+"maturity": "Stable",
+"category": "Input & Gestures",
+"id": "key-overlay"
+},
+{
+"title": "Keyboard Sounds",
+"summary": "Every key sounds like a mechanical switch.",
+"maturity": "Stable",
+"category": "Input & Gestures",
+"id": "key-sounds"
+},
+{
+"title": "Cleaning Mode",
+"summary": "Locks the keyboard and trackpad for a moment so you can wipe them.",
+"maturity": "Stable",
+"category": "Input & Gestures",
+"id": "cleaning-mode"
+},
+{
+"title": "Quick Menu",
+"summary": "Your own menu anywhere, with a modifier key and a right click.",
+"maturity": "Stable",
+"category": "Input & Gestures",
+"id": "context-menu"
+},
+{
+"title": "Auto Clicker",
+"summary": "Clicks repeatedly where the pointer is.",
+"maturity": "Stable",
+"category": "Input & Gestures",
+"id": "auto-clicker"
+},
+{
+"title": "Stay Active",
+"summary": "Nudges the pointer by a pixel when you are away, so apps keep showing you as active.",
+"maturity": "Stable",
+"category": "Input & Gestures",
+"id": "jiggler"
+},
+{
+"title": "App Volume",
+"summary": "Volume, mute and output device for each app, up to 200%, with favourite apps pinned on top.",
+"maturity": "Beta",
+"category": "Audio",
+"id": "app-volume"
+},
+{
+"title": "Audio Switcher",
+"summary": "Switch speakers and microphones quickly, with favourites that take over when connected.",
+"maturity": "Stable",
+"category": "Audio",
+"id": "audio-switcher"
+},
+{
+"title": "Mute Microphone",
+"summary": "One switch that mutes every microphone, with an indicator on screen.",
+"maturity": "Stable",
+"category": "Audio",
+"id": "mic-mute"
+},
+{
+"title": "Dynamic Sound",
+"summary": "Evens out loud and quiet passages, with optional bass and voice boost.",
+"maturity": "Beta",
+"category": "Audio",
+"id": "dynamic-sound"
+},
+{
+"title": "Music App Blocker",
+"summary": "Stops Music from opening when you press Play and it was not running.",
+"maturity": "Stable",
+"category": "Audio",
+"id": "music-blocker"
+},
+{
+"title": "Instant Screenshots",
+"summary": "\u21e7\u23183 and \u21e7\u23184 save straight to your folder, without the floating thumbnail.",
+"maturity": "Stable",
+"category": "Capture",
+"id": "instant-screenshots"
+},
+{
+"title": "Screenshots",
+"summary": "Capture an area, window or screen, then mark it up, crop it, add a background, and copy, save, pin, drag or share it.",
+"maturity": "Stable",
+"category": "Capture",
+"id": "screenshot-tool"
+},
+{
+"title": "Screen Recorder",
+"summary": "Record a screen, window or area to MP4, with sound and GIF export.",
+"maturity": "Beta",
+"category": "Capture",
+"id": "screen-recorder"
+},
+{
+"title": "Grab Text",
+"summary": "Select part of the screen to copy its text, QR code or barcode.",
+"maturity": "Stable",
+"category": "Capture",
+"id": "ocr-grab"
+},
+{
+"title": "Colour Picker",
+"summary": "Pick any colour on screen and copy its code.",
+"maturity": "Stable",
+"category": "Capture",
+"id": "color-picker"
+},
+{
+"title": "Pixel Ruler",
+"summary": "Drag anywhere on screen to measure a distance.",
+"maturity": "Stable",
+"category": "Capture",
+"id": "pixel-ruler"
+},
+{
+"title": "Window Snapping",
+"summary": "Move windows to halves, thirds and quarters with shortcuts or by dragging to a screen edge.",
+"maturity": "Stable",
+"category": "Windows",
+"id": "window-snap"
+},
+{
+"title": "Grab Windows Anywhere",
+"summary": "Hold a modifier and drag anywhere in a window to move it, or drag with the right button or Shift to resize it.",
+"maturity": "Stable",
+"category": "Windows",
+"id": "window-grab"
+},
+{
+"title": "Window Switcher",
+"summary": "Switch between single windows instead of apps, with live pictures, search and quick actions.",
+"maturity": "Stable",
+"category": "Windows",
+"id": "window-switcher"
+},
+{
+"title": "Dock Previews",
+"summary": "Rest the pointer on a Dock icon to see that app's windows. Click one to open it, or close and minimize it from there.",
+"maturity": "Stable",
+"category": "Windows",
+"id": "dock-previews"
+},
+{
+"title": "Red Button Quits",
+"summary": "Closing an app's last window with the red button quits the app.",
+"maturity": "Stable",
+"category": "Windows",
+"id": "red-quits"
+},
+{
+"title": "Focus Guard",
+"summary": "Stops other apps from pulling you out of a full-screen app. You are told who tried.",
+"maturity": "Beta",
+"category": "Windows",
+"id": "focus-guard"
+},
+{
+"title": "Window Layouts",
+"summary": "Saves where your windows are under a name, opens the apps again and puts everything back, also when displays change.",
+"maturity": "Stable",
+"category": "Windows",
+"id": "workspaces"
+},
+{
+"title": "Pin Window on Top",
+"summary": "Keeps a live, resizable copy of any window floating above everything, with adjustable opacity.",
+"maturity": "Stable",
+"category": "Windows",
+"id": "window-pin"
+},
+{
+"title": "Tile All Windows",
+"summary": "Arranges all windows of a display or app in a grid, columns, rows or a cascade.",
+"maturity": "Stable",
+"category": "Windows",
+"id": "tile-all"
+},
+{
+"title": "Tidy Windows",
+"summary": "Commands to minimize everything else, hide other apps or show the desktop.",
+"maturity": "Stable",
+"category": "Windows",
+"id": "window-tidy"
+},
+{
+"title": "Focus Follows Mouse",
+"summary": "Focuses and raises the window under the pointer after a short pause.",
+"maturity": "Stable",
+"category": "Windows",
+"id": "focus-follows-mouse"
+},
+{
+"title": "Hide Idle Apps",
+"summary": "Hides or quits apps you have not used for a while.",
+"maturity": "Stable",
+"category": "Windows",
+"id": "auto-hide-apps"
+},
+{
+"title": "Borderless Window",
+"summary": "Makes the focused window fill the display with its title bar tucked away, on a black backdrop.",
+"maturity": "Experimental",
+"category": "Windows",
+"id": "borderless"
+},
+{
+"title": "Fill Screen with Green Button",
+"summary": "The green button makes a window fill the screen instead of opening a separate full-screen Space. Option-click does what macOS normally does.",
+"maturity": "Beta",
+"category": "Windows",
+"id": "green-fill"
+},
+{
+"title": "Quit and Close Protection",
+"summary": "Stops an accidental \u2318Q (and optionally \u2318W): hold it, press it twice, or add Option before an app quits.",
+"maturity": "Beta",
+"category": "Windows",
+"id": "quit-guard"
+},
+{
+"title": "Dock Click Actions",
+"summary": "Clicking the Dock icon of the app you are already using minimizes it, hides it or shows its next window.",
+"maturity": "Beta",
+"category": "Windows",
+"id": "dock-click-actions"
+},
+{
+"title": "Radial Menu",
+"summary": "A wheel of actions around the pointer: open apps, files and links, send shortcuts, run commands and Shortcuts. Different wheels per app.",
+"maturity": "Stable",
+"category": "Windows",
+"id": "radial-menu"
+},
+{
+"title": "Display Control",
+"summary": "Real brightness, contrast, volume and input controls for external monitors, dimming below the minimum, your own names for monitors, and brightness keys for the display under the pointer.",
+"maturity": "Experimental",
+"category": "Displays & Power",
+"id": "display-control"
+},
+{
+"title": "Display Modes",
+"summary": "Every resolution and refresh rate your displays offer, including the sharp HiDPI ones System Settings hides. Also rotation, mirroring and the main display.",
+"maturity": "Beta",
+"category": "Displays & Power",
+"id": "display-modes"
+},
+{
+"title": "Stay Awake",
+"summary": "Keeps the Mac awake for a set time, until an app quits, while downloading, or automatically while chosen apps run, on the power adapter or with an external display. Can keep it running with the lid closed, even on battery.",
+"maturity": "Stable",
+"category": "Displays & Power",
+"id": "stay-awake"
+},
+{
+"title": "Video After Wake Fix",
+"summary": "Pauses video before sleep and starts it again only once the sound hardware is really running.",
+"maturity": "Experimental",
+"category": "Displays & Power",
+"id": "video-wake-fix"
+},
+{
+"title": "Run Shortcuts on Sleep and Wake",
+"summary": "Runs one of your Shortcuts when the Mac sleeps, wakes, its lid moves or power changes.",
+"maturity": "Stable",
+"category": "Displays & Power",
+"id": "sleep-hooks"
+},
+{
+"title": "Night Tint",
+"summary": "Warmer, red or grey picture on a schedule, with exceptions for apps where colour matters.",
+"maturity": "Stable",
+"category": "Displays & Power",
+"id": "night-tint"
+},
+{
+"title": "Brightness per App",
+"summary": "Sets your displays to a brightness you choose while an app is in front, then goes back.",
+"maturity": "Experimental",
+"category": "Displays & Power",
+"id": "app-brightness"
+},
+{
+"title": "XDR Brightness",
+"summary": "Uses the HDR headroom of XDR displays to make everything brighter than the normal maximum.",
+"maturity": "Experimental",
+"category": "Displays & Power",
+"id": "xdr-brightness"
+},
+{
+"title": "Turn Off a Display",
+"summary": "Disconnects one display in software without unplugging it, or just covers it in black.",
+"maturity": "Experimental",
+"category": "Displays & Power",
+"id": "display-disconnect"
+},
+{
+"title": "Text Clarity",
+"summary": "Sets how strongly macOS thickens text, and explains what would make each display sharper.",
+"maturity": "Stable",
+"category": "Displays & Power",
+"id": "text-clarity"
+},
+{
+"title": "Bluetooth Off During Sleep",
+"summary": "Turns Bluetooth off when the Mac sleeps and back on when it wakes, but only if it was on before.",
+"maturity": "Experimental",
+"category": "Displays & Power",
+"id": "bluetooth-sleep"
+},
+{
+"title": "Notch",
+"summary": "Turns the notch, or the top centre of any display, into a place for widgets, files and live activities.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "notch"
+},
+{
+"title": "Now Playing",
+"summary": "Shows and controls what is playing in any app, with artwork, scrubber and volume.",
+"maturity": "Experimental",
+"category": "Notch",
+"id": "now-playing"
+},
+{
+"title": "Lyrics",
+"summary": "Shows the line being sung under the notch. Sends title, artist, album and length to lrclib.net.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "lyrics"
+},
+{
+"title": "Floating Player",
+"summary": "A small always-on-top player window with artwork, controls, synced lyrics and what plays next. Lyrics come from the Lyrics feature (lrclib.net); Up Next asks Music on this Mac.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "floating-player"
+},
+{
+"title": "Volume & Brightness in the Notch",
+"summary": "Shows volume, brightness and microphone changes in the notch instead of the macOS overlay.",
+"maturity": "Beta",
+"category": "Notch",
+"id": "notch-hud"
+},
+{
+"title": "File Shelf",
+"summary": "Drop files on the notch, or shake a drag for a floating basket, to hold them; then drag them out, share, AirDrop, zip, unzip or shrink them. Pin working folders and watch folders such as Downloads.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "file-shelf"
+},
+{
+"title": "Calendar",
+"summary": "Your next events in the notch, with a button to join video calls.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "calendar-widget"
+},
+{
+"title": "Reminders",
+"summary": "See, add and complete reminders from the notch.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "reminders-add"
+},
+{
+"title": "Meeting Controls",
+"summary": "Notices a call in progress and lets you mute the microphone, leave, or join the next meeting.",
+"maturity": "Beta",
+"category": "Notch",
+"id": "meeting-controls"
+},
+{
+"title": "Notifications in the Notch",
+"summary": "Repeats notifications from other apps in the notch as they arrive. Nothing is stored on disk or sent anywhere.",
+"maturity": "Beta",
+"category": "Notch",
+"id": "notch-notifications"
+},
+{
+"title": "Pomodoro",
+"summary": "Focus and break timer with a countdown in the notch.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "pomodoro"
+},
+{
+"title": "Timers & Stopwatch",
+"summary": "Several timers at once and a stopwatch with laps.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "notch-timers"
+},
+{
+"title": "Breathing",
+"summary": "Guided breathing with a calm animation and optional interval bells.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "meditation"
+},
+{
+"title": "Break Reminders",
+"summary": "Reminds you to rest your eyes (20-20-20), stand up and drink water. Counts only time you are active.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "break-reminders"
+},
+{
+"title": "Weather",
+"summary": "Forecast for a city you choose. Contacts open-meteo.com; your location is not read.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "weather"
+},
+{
+"title": "Stocks & Crypto",
+"summary": "Prices with a small chart of the day. Contacts Yahoo Finance for stocks and CoinGecko for crypto.",
+"maturity": "Beta",
+"category": "Notch",
+"id": "stocks"
+},
+{
+"title": "Camera Mirror",
+"summary": "Check how you look before a call. The camera runs only while the mirror is visible; nothing is recorded.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "camera-mirror"
+},
+{
+"title": "Teleprompter",
+"summary": "Scrolls your script right below the camera.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "teleprompter"
+},
+{
+"title": "Notch Pet",
+"summary": "A small pixel pet that reacts to typing, music, a busy processor and breaks. Feed it and stroke it.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "notch-pet"
+},
+{
+"title": "Quick Note",
+"summary": "Three scratchpads in the notch, saved as plain text files on this Mac.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "quick-note"
+},
+{
+"title": "Terminal",
+"summary": "A small zsh terminal in the notch. A command runs only when you press Return.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "notch-terminal"
+},
+{
+"title": "Countdowns",
+"summary": "Days until birthdays, trips and deadlines.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "countdowns"
+},
+{
+"title": "World Clock",
+"summary": "The time in other cities.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "world-clock"
+},
+{
+"title": "Year Progress",
+"summary": "How much of the year, month and day has passed.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "year-progress"
+},
+{
+"title": "Quick Launch",
+"summary": "Your favourite apps, files and links as tiles in the notch.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "quick-launch"
+},
+{
+"title": "Quick Toggles",
+"summary": "Dark mode, desktop icons, hidden files and more as buttons in the notch.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "quick-toggles"
+},
+{
+"title": "Edge Glow",
+"summary": "A soft coloured edge around the notch that reacts to music, charging and notifications.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "fringe"
+},
+{
+"title": "Charging Animation",
+"summary": "Shows the battery in the notch when you plug in, unplug or run low.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "battery-live"
+},
+{
+"title": "Headphones in the Notch",
+"summary": "Shows the name and battery of AirPods and other Bluetooth headphones in the notch when they connect.",
+"maturity": "Stable",
+"category": "Notch",
+"id": "device-connect"
+},
+{
+"title": "Launcher",
+"summary": "Open apps, files, settings and every BigQoL command from the keyboard. Also calculates, converts and defines words. Contacts frankfurter.dev only when you type a currency conversion.",
+"maturity": "Stable",
+"category": "Launcher",
+"id": "launcher"
+},
+{
+"title": "Script Commands",
+"summary": "Adds your own scripts from a folder to the launcher. Reads @title and @mode headers, including those of Raycast script commands.",
+"maturity": "Stable",
+"category": "Launcher",
+"id": "extensions"
+},
+{
+"title": "Clipboard History",
+"summary": "Keeps what you copy so that you can search and paste it later. Everything stays on this Mac in a folder only your account can read.",
+"maturity": "Stable",
+"category": "Productivity",
+"id": "clipboard"
+},
+{
+"title": "Clean URL",
+"summary": "Removes tracking parameters such as utm_source, fbclid and YouTube's si from links, using a list of rules you can edit. Clean the link on the clipboard on demand, or have every copied link cleaned automatically.",
+"maturity": "Stable",
+"category": "Productivity",
+"id": "clean-url"
+},
+{
+"title": "Snippets",
+"summary": "Type a short trigger and it turns into the full text, with dates, clipboard contents and cursor position.",
+"maturity": "Stable",
+"category": "Productivity",
+"id": "snippets"
+},
+{
+"title": "Paste as Plain Text",
+"summary": "Pastes the clipboard without fonts, colours or links. Give it a shortcut of your choice.",
+"maturity": "Stable",
+"category": "Productivity",
+"id": "paste-plain"
+},
+{
+"title": "Text Tools",
+"summary": "Change case, format JSON, encode, decode, hash, sort and count text. Works offline.",
+"maturity": "Stable",
+"category": "Productivity",
+"id": "text-tools"
+},
+{
+"title": "Emoji Picker",
+"summary": "Find emoji by name and insert them into any app.",
+"maturity": "Stable",
+"category": "Productivity",
+"id": "emoji-picker"
+},
+{
+"title": "Quick Translate",
+"summary": "Translates selected or typed text with Apple's on-device translation.",
+"maturity": "Stable",
+"category": "Productivity",
+"id": "quick-translate"
+},
+{
+"title": "Dictionary Lookup",
+"summary": "Shows the definition of the selected word from the dictionaries on this Mac.",
+"maturity": "Stable",
+"category": "Productivity",
+"id": "dictionary"
+},
+{
+"title": "Quick Notes",
+"summary": "A floating scratchpad of Markdown notes in tabs, saved as you type, with a preview and export to Markdown, plain text or PDF. Can exchange notes with a \u201cBigQoL\u201d folder in Apple Notes when you press Sync.",
+"maturity": "Stable",
+"category": "Productivity",
+"id": "notes"
+},
+{
+"title": "Finder Shortcuts",
+"summary": "Cut and paste files in Finder with \u2318X and \u2318V, and rename the selection with F2. Only while Finder is in front; keys typed into a name or search field are left alone.",
+"maturity": "Stable",
+"category": "Productivity",
+"id": "finder-shortcuts"
+},
+{
+"title": "Bookmarks & Reading List",
+"summary": "Save links from any app, tag them and keep a list to read later. Loads the page title from the website you save.",
+"maturity": "Stable",
+"category": "Productivity",
+"id": "bookmarks"
+},
+{
+"title": "Focus Session",
+"summary": "A focus timer that hides the apps and websites you choose while it runs.",
+"maturity": "Stable",
+"category": "Productivity",
+"id": "focus-session"
+},
+{
+"title": "Habits",
+"summary": "Tick off daily habits and keep your streak.",
+"maturity": "Stable",
+"category": "Productivity",
+"id": "habit-tracker"
+},
+{
+"title": "Time Tracker",
+"summary": "Shows how long you use each app. The record never leaves this Mac and holds only app names and times.",
+"maturity": "Stable",
+"category": "Productivity",
+"id": "time-tracker"
+},
+{
+"title": "Background Remover",
+"summary": "Cuts out the subject of a picture and saves a transparent PNG, on this Mac. Also converts, shrinks and strips location data from pictures.",
+"maturity": "Stable",
+"category": "Productivity",
+"id": "bg-remove"
+},
+{
+"title": "Media Tools",
+"summary": "Compress and trim videos, make GIFs, convert, watermark and shrink pictures and PDFs, zip and unzip, and pull text out of scans. Everything runs on this Mac; results are saved as new files next to the originals.",
+"maturity": "Beta",
+"category": "Productivity",
+"id": "media-tools"
+},
+{
+"title": "AI Chat",
+"summary": "Chat with Claude, any OpenRouter model, a local model (Ollama, LM Studio) or Apple's on-device model. Sends your messages only to the provider you choose.",
+"maturity": "Stable",
+"category": "AI",
+"id": "ai-chat"
+},
+{
+"title": "AI Text Actions",
+"summary": "Rewrites, corrects, summarises or explains the text you have selected. Uses the provider chosen in AI Chat.",
+"maturity": "Stable",
+"category": "AI",
+"id": "ai-actions"
+},
+{
+"title": "AI Agent",
+"summary": "Gives an AI model a task it can carry out with BigQoL commands, file search and, if you approve each one, scripts. Uses the provider chosen in AI Chat.",
+"maturity": "Beta",
+"category": "AI",
+"id": "ai-agents"
+},
+{
+"title": "Coding Agents",
+"summary": "Shows Claude Code, Codex, GitHub Copilot CLI, Cursor and OpenCode sessions on this Mac and tells you when a long task finishes.",
+"maturity": "Beta",
+"category": "AI",
+"id": "coding-agents"
+},
+{
+"title": "Dictation",
+"summary": "Speak and have the text typed into any app. Also transcribes audio and video files. Speech is recognised on this Mac.",
+"maturity": "Stable",
+"category": "AI",
+"id": "voice-transcribe"
+},
+{
+"title": "MCP",
+"summary": "Lets AI apps such as Claude run your BigQoL commands, and gives the AI Agent tools from other MCP servers.",
+"maturity": "Beta",
+"category": "AI",
+"id": "mcp"
+},
+{
+"title": "AI Usage",
+"summary": "Counts the tokens Claude Code, Codex and OpenCode used on this Mac and shows your OpenRouter credit. Contacts openrouter.ai only if you added its key in AI Chat.",
+"maturity": "Stable",
+"category": "AI",
+"id": "ai-stats"
+},
+{
+"title": "Quick AirDrop",
+"summary": "Send the Finder selection, dropped files or the clipboard with AirDrop.",
+"maturity": "Stable",
+"category": "Integrations",
+"id": "quick-airdrop"
+},
+{
+"title": "LocalSend",
+"summary": "Sends files to and receives files from LocalSend apps on phones and computers in the same network. Every incoming transfer asks first.",
+"maturity": "Beta",
+"category": "Integrations",
+"id": "localsend"
+},
+{
+"title": "Obsidian",
+"summary": "Adds quick thoughts to today's daily note and searches your vault. Works directly on the vault's files.",
+"maturity": "Stable",
+"category": "Integrations",
+"id": "obsidian"
+},
+{
+"title": "Things",
+"summary": "Adds tasks to Things and shows your Today list.",
+"maturity": "Stable",
+"category": "Integrations",
+"id": "things3"
+},
+{
+"title": "Reminders",
+"summary": "Adds reminders in plain words, such as \u201cPay rent 1 feb at 9am\u201d, and shows what is due today.",
+"maturity": "Stable",
+"category": "Integrations",
+"id": "reminders-add"
+},
+{
+"title": "Plane",
+"summary": "Lists, adds and completes work items of a Plane project. Contacts the Plane server you enter.",
+"maturity": "Stable",
+"category": "Integrations",
+"id": "plane-tasks"
+},
+{
+"title": "Linear",
+"summary": "Your assigned issues and unread notifications; adds and completes issues. Contacts api.linear.app.",
+"maturity": "Stable",
+"category": "Integrations",
+"id": "linear"
+},
+{
+"title": "GitHub",
+"summary": "Your pull requests with their checks, review requests, notifications and workflow runs. Contacts api.github.com.",
+"maturity": "Stable",
+"category": "Integrations",
+"id": "github"
+},
+{
+"title": "Xcode Builds",
+"summary": "Shows the result, duration and error count of your latest Xcode builds from the logs on this Mac.",
+"maturity": "Stable",
+"category": "Integrations",
+"id": "xcode-builds"
+},
+{
+"title": "Sales",
+"summary": "Revenue of today, 7 and 30 days from Stripe, Gumroad and Lemon Squeezy. Contacts only the services you add a key for.",
+"maturity": "Stable",
+"category": "Integrations",
+"id": "sales"
+},
+{
+"title": "System Cleaner",
+"summary": "Finds caches, logs and leftovers that can be removed safely, shows every one, and moves what you tick to the Trash.",
+"maturity": "Stable",
+"category": "Cleanup",
+"id": "system-cleaner"
+},
+{
+"title": "App Uninstaller",
+"summary": "Removes an app together with the files it left around the system. You review every file first.",
+"maturity": "Stable",
+"category": "Cleanup",
+"id": "app-uninstaller"
+},
+{
+"title": "Installer Cleanup",
+"summary": "Offers to install the app from a disk image you open. After an app is in Applications, ejects the image it came from and moves the .dmg to the Trash.",
+"maturity": "Stable",
+"category": "Cleanup",
+"id": "dmg-cleaner"
+},
+{
+"title": "Large and Old Files",
+"summary": "Lists your biggest files, and those you have not opened for a long time.",
+"maturity": "Stable",
+"category": "Cleanup",
+"id": "large-files"
+},
+{
+"title": "Duplicate Finder",
+"summary": "Finds files with identical contents. At least one copy is always kept.",
+"maturity": "Stable",
+"category": "Cleanup",
+"id": "duplicate-finder"
+},
+{
+"title": "Disk Map",
+"summary": "Shows what fills a folder as a map. Click a folder to go into it.",
+"maturity": "Stable",
+"category": "Cleanup",
+"id": "disk-map"
+},
+{
+"title": "Tidy Downloads",
+"summary": "Sorts loose files in Downloads or on the Desktop into folders by type and age. Preview first, undo afterwards.",
+"maturity": "Stable",
+"category": "Cleanup",
+"id": "auto-tidy"
+},
+{
+"title": "Trash Reminder",
+"summary": "Reminds you when the Trash grows large, and can let Finder empty old items by itself.",
+"maturity": "Stable",
+"category": "Cleanup",
+"id": "trash-reminder"
+},
+{
+"title": "Empty Folders and .DS_Store",
+"summary": "Cleans a disk or folder of Finder's hidden .DS_Store files, Windows thumbnails and empty folders.",
+"maturity": "Stable",
+"category": "Cleanup",
+"id": "junk-files"
+},
+{
+"title": "Clear Recent Items",
+"summary": "Clears the lists of recently used files, apps and servers. The files themselves stay.",
+"maturity": "Stable",
+"category": "Cleanup",
+"id": "privacy-clean"
+},
+{
+"title": "Apple Intelligence and Siri",
+"summary": "Shows how much space Apple's AI and Siri files take, and helps you turn the features off.",
+"maturity": "Beta",
+"category": "Cleanup",
+"id": "apple-intelligence"
+},
+{
+"title": "Memory and Swap",
+"summary": "Shows memory pressure and swap, which apps cause it, and helps you free it.",
+"maturity": "Stable",
+"category": "Cleanup",
+"id": "swap-cleaner"
+},
+{
+"title": "Messaging Downloads",
+"summary": "Finds files that WhatsApp, Telegram, Signal, Slack, Discord, Messages and WeChat saved, shows how much each takes, and moves the ones you pick into a folder or to the Trash.",
+"maturity": "Stable",
+"category": "Cleanup",
+"id": "messaging-downloads"
+},
+{
+"title": "Menu Bar Organizer",
+"summary": "Hides menu bar icons behind an arrow and changes the space between them.",
+"maturity": "Experimental",
+"category": "System",
+"id": "menu-bar-manager"
+},
+{
+"title": "Dock Tweaks",
+"summary": "Hidden Dock options: hide speed, spacers, recent apps, scroll to open, locked size and single-app mode.",
+"maturity": "Stable",
+"category": "System",
+"id": "dock-tweaks"
+},
+{
+"title": "Dock Widgets",
+"summary": "A small bar beside the Dock with the time, battery and processor load.",
+"maturity": "Stable",
+"category": "System",
+"id": "dock-widgets"
+},
+{
+"title": "Quick Bar",
+"summary": "A second small dock with apps, folders and files you pick, at the pointer or a screen edge.",
+"maturity": "Stable",
+"category": "System",
+"id": "quick-bar"
+},
+{
+"title": "Fold Animation",
+"summary": "The picture folds along the middle like a laptop when displays turn off and unfolds when they wake. Also shows the lid angle.",
+"maturity": "Stable",
+"category": "System",
+"id": "fold-animation"
+},
+{
+"title": "Fixed Space Order",
+"summary": "Stops macOS from rearranging your Spaces by most recent use, so each desktop stays where you put it.",
+"maturity": "Stable",
+"category": "System",
+"id": "fixed-space-order"
+},
+{
+"title": "Startup Manager",
+"summary": "Shows what starts by itself, turns it on or off, and opens your own apps in order after login.",
+"maturity": "Stable",
+"category": "System",
+"id": "startup-manager"
+},
+{
+"title": "Gatekeeper",
+"summary": "Shows the state of macOS's check for downloaded apps, unblocks a single app, and guides you through turning the check off for a while.",
+"maturity": "Stable",
+"category": "System",
+"id": "gatekeeper"
+},
+{
+"title": "Smoother macOS",
+"summary": "Finds out what slows your Mac down, and shortens animations so that it feels faster.",
+"maturity": "Beta",
+"category": "System",
+"id": "smooth-macos"
+},
+{
+"title": "Finder Tweaks",
+"summary": "Switches for Finder that its settings do not show.",
+"maturity": "Beta",
+"category": "System",
+"id": "finder-tweaks"
+},
+{
+"title": "Hidden Settings",
+"summary": "Small useful system switches: crash dialogs, save panels, typing and screenshots.",
+"maturity": "Beta",
+"category": "System",
+"id": "system-tweaks"
+},
+{
+"title": "System Monitor",
+"summary": "Processor, graphics, memory, disk, network, temperatures, fans and battery, in the notch and the menu bar, with alerts when something stays high.",
+"maturity": "Beta",
+"category": "System",
+"id": "system-stats"
+},
+{
+"title": "Fan Control",
+"summary": "Shows fan speeds and temperatures. Optionally sets fan speeds yourself: a fixed speed or a temperature curve, through a small helper.",
+"maturity": "Beta",
+"category": "System",
+"id": "fan-control"
+},
+{
+"title": "Batteries",
+"summary": "Charge of your Mac and Bluetooth devices, battery health, and a warning before one runs out.",
+"maturity": "Stable",
+"category": "System",
+"id": "batteries"
+},
+{
+"title": "Processes",
+"summary": "Lists what is running by processor and memory use, and lets you quit it.",
+"maturity": "Stable",
+"category": "System",
+"id": "process-manager"
+},
+{
+"title": "Ports",
+"summary": "Shows which programs wait for network connections, and lets you stop them.",
+"maturity": "Stable",
+"category": "System",
+"id": "port-manager"
+},
+{
+"title": "Network Tools",
+"summary": "Addresses, Wi-Fi quality, speed test, ping and DNS. Your public address is fetched from ipify.org only when you click; the speed test uses Apple's servers.",
+"maturity": "Stable",
+"category": "System",
+"id": "network-tools"
+},
+{
+"title": "Homebrew",
+"summary": "Searches, installs and removes Homebrew packages and apps, and updates outdated ones. Homebrew contacts its own servers.",
+"maturity": "Stable",
+"category": "System",
+"id": "brew-updates"
+},
+{
+"title": "App Updates",
+"summary": "Checks installed apps for new versions. Asks each app's own update address and the public Homebrew list (formulae.brew.sh), only when you click.",
+"maturity": "Beta",
+"category": "System",
+"id": "app-updates"
+},
+{
+"title": "Quit Apps",
+"summary": "Lists the open apps and quits one, all of them, or all but the one you are using. Finder, this app and apps on your keep-open list stay open.",
+"maturity": "Stable",
+"category": "System",
+"id": "quit-apps"
+},
+{
+"title": "Privacy Check",
+"summary": "Lists which apps may use your camera, microphone, screen, files and so on.",
+"maturity": "Experimental",
+"category": "System",
+"id": "permissions-audit"
+},
+{
+"title": "USB Watch",
+"summary": "Tells you when a USB device connects or disconnects, and ejects all external disks at once.",
+"maturity": "Stable",
+"category": "System",
+"id": "usb-watch"
+},
+{
+"title": "Restart Reminder",
+"summary": "Reminds you to restart after many days. A restart clears swap and stuck processes.",
+"maturity": "Stable",
+"category": "System",
+"id": "uptime-nudge"
+},
+{
+"title": "Spotlight Index",
+"summary": "Shows whether Spotlight is indexing, rebuilds a broken index, and turns indexing off for a disk.",
+"maturity": "Stable",
+"category": "System",
+"id": "spotlight-index"
+},
+{
+"title": "Finder Actions",
+"summary": "Actions for the files selected in Finder: copy path, checksum, convert and resize images, zip, lock, rename many, new file, open in Terminal.",
+"maturity": "Stable",
+"category": "System",
+"id": "finder-services"
+}
+]

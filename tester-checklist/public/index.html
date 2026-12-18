@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The BIG QoL App · Tester checklist</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --panel: #ffffff; --ink: #1c1c1e; --muted: #6b6b70; --line: #e3e3e0;
+    --pass: #1f8a4c; --fail: #c4352b; --blocked: #b7791f; --untested: #8e8e93; --accent: #3a5bd9;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151517; --panel: #1f1f22; --ink: #f2f2f2; --muted: #9a9aa0; --line: #313136;
+      --pass: #3fbf74; --fail: #ef6b60; --blocked: #e0a43c; --untested: #7c7c82; --accent: #7d97ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  header { position: sticky; top: 0; z-index: 5; background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 20px; }
+  .top { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 14px 0 10px; }
+  h1 { font-size: 18px; margin: 0 auto 0 0; }
+  h1 small { color: var(--muted); font-weight: 400; margin-left: 6px; }
+  input, select, button, textarea { font: inherit; color: inherit; }
+  input, select, textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+  button { cursor: pointer; border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 6px 10px; }
+  button:hover { border-color: var(--muted); }
+  .bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--line); margin: 0 0 8px; }
+  .bar span { display: block; height: 100%; }
+  .counts { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: var(--muted); padding-bottom: 10px; }
+  .counts b { color: var(--ink); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: 0; }
+  .filters { display: flex; flex-wrap: wrap; gap: 8px; padding-bottom: 12px; }
+  .filters input[type=search] { flex: 1 1 220px; }
+  main { padding: 18px 0 60px; }
+  section { margin-bottom: 26px; }
+  section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
+  .list { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .row { display: grid; grid-template-columns: 1fr auto; gap: 6px 14px; padding: 12px 14px; border-top: 1px solid var(--line); }
+  .row:first-child { border-top: 0; }
+  .name { font-weight: 600; }
+  .badge { font-size: 11px; font-weight: 500; color: var(--muted); border: 1px solid var(--line); border-radius: 10px; padding: 0 7px; margin-left: 6px; vertical-align: 1px; }
+  .sum { color: var(--muted); font-size: 13px; }
+  .last { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .last .note { color: var(--ink); }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; align-self: start; }
+  .seg button { border: 0; border-radius: 0; border-left: 1px solid var(--line); padding: 5px 10px; font-size: 13px; background: transparent; }
+  .seg button:first-child { border-left: 0; }
+  .seg button[aria-pressed=true] { color: #fff; }
+  .seg button[data-s=pass][aria-pressed=true] { background: var(--pass); }
+  .seg button[data-s=fail][aria-pressed=true] { background: var(--fail); }
+  .seg button[data-s=blocked][aria-pressed=true] { background: var(--blocked); }
+  .seg button[data-s=untested][aria-pressed=true] { background: var(--untested); }
+  .actions { grid-column: 1 / -1; display: flex; gap: 10px; font-size: 13px; }
+  .link { background: none; border: 0; padding: 0; color: var(--accent); font-size: 13px; }
+  .hist { grid-column: 1 / -1; font-size: 13px; border-left: 2px solid var(--line); margin: 4px 0 0 2px; padding-left: 10px; }
+  .hist div { margin: 3px 0; }
+  .muted { color: var(--muted); }
+  #log { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 8px 14px; font-size: 13px; max-height: 420px; overflow: auto; }
+  #log div { padding: 5px 0; border-top: 1px solid var(--line); }
+  #log div:first-child { border-top: 0; }
+  dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--ink); padding: 20px; width: min(420px, 92vw); }
+  dialog::backdrop { background: rgba(0,0,0,.35); }
+  dialog label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+  dialog input, dialog textarea { width: 100%; }
+  .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+  @media (max-width: 640px) { .row { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="top">
+      <h1>The BIG QoL App <small>Tester checklist</small></h1>
+      <label class="muted" for="version">Version</label>
+      <select id="version"></select>
+      <button id="newVersion" title="Start a checklist for a new build">New version…</button>
+      <button id="who"></button>
+    </div>
+    <div class="bar" id="bar"></div>
+    <div class="counts" id="counts"></div>
+    <div class="filters">
+      <input type="search" id="q" placeholder="Search features">
+      <select id="fstatus">
+        <option value="">All statuses</option><option value="untested">Untested</option><option value="pass">Pass</option><option value="fail">Fail</option><option value="blocked">Blocked</option>
+      </select>
+      <select id="fcat"><option value="">All areas</option></select>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <p class="muted" style="margin-top:0">Pick the version you are testing, set each feature to <b>Pass</b>, <b>Fail</b> or <b>Blocked</b>, and add a note. Every change is kept in the history below. Follow <a href="https://github.com/SkillzNoLogic/The-BIG-QoL-App/blob/main/TESTING.md" target="_blank" rel="noopener">TESTING.md</a> for what to check, and file failures as <a href="https://github.com/SkillzNoLogic/The-BIG-QoL-App/issues/new/choose" target="_blank" rel="noopener">GitHub issues</a>.</p>
+  <div id="features"></div>
+  <section>
+    <h2>History for this version</h2>
+    <div id="log"></div>
+  </section>
+</main>
+
+<dialog id="whoDlg">
+  <form method="dialog">
+    <strong>Who is testing?</strong>
+    <label for="name">Your name</label><input id="name" maxlength="40" required>
+    <label for="code">Tester code (from the app's owner)</label><input id="code" autocomplete="off">
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px"><button value="ok">Save</button></div>
+  </form>
+</dialog>
+<dialog id="noteDlg">
+  <form method="dialog">
+    <strong id="noteTitle"></strong>
+    <label for="noteStatus">Result</label>
+    <select id="noteStatus"><option value="pass">Pass</option><option value="fail">Fail</option><option value="blocked">Blocked</option><option value="untested">Untested</option></select>
+    <label for="noteText">Note (what you tried, issue number, setup)</label><textarea id="noteText" rows="4" maxlength="280"></textarea>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px"><button value="cancel" formnovalidate>Cancel</button><button value="ok">Save</button></div>
+  </form>
+</dialog>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const LABEL = { untested: 'Untested', pass: 'Pass', fail: 'Fail', blocked: 'Blocked' };
+const COLOR = (s) => `var(--${s})`;
+const DEFAULT_VERSIONS = ['1.0.0-beta.3', '1.0.0-beta.2', '1.0.0-beta.1'];
+let features = [], evs = [], openHist = new Set();
+const me = () => ({ tester: localStorage.getItem('tester') || '', code: localStorage.getItem('code') || '' });
+
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'class') e.className = v; else if (k === 'style') e.style.cssText = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v);
+  }
+  for (const k of kids) if (k != null) e.append(k);
+  return e;
+}
+function toast(t) { const x = $('#toast'); x.textContent = t; x.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => x.classList.remove('show'), 2200); }
+const when = (at) => new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+function latest() { const m = new Map(); for (const e of evs) m.set(e.feature, e); return m; }
+
+async function loadVersions() {
+  let vs = [];
+  try { vs = (await (await fetch('/api/versions')).json()).versions || []; } catch {}
+  const all = [...new Set([...vs, ...DEFAULT_VERSIONS, ...(JSON.parse(localStorage.getItem('extraVersions') || '[]'))])]
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  const sel = $('#version'); sel.replaceChildren(...all.map((v) => el('option', { value: v }, v)));
+  const want = new URLSearchParams(location.search).get('v') || localStorage.getItem('version');
+  sel.value = all.includes(want) ? want : all[0];
+}
+
+async function loadEvents() {
+  const r = await fetch('/api/events?version=' + encodeURIComponent($('#version').value));
+  const j = await r.json(); evs = j.events || []; render();
+}
+
+function render() {
+  const last = latest(), q = $('#q').value.trim().toLowerCase(), fs = $('#fstatus').value, fc = $('#fcat').value;
+  const counts = { pass: 0, fail: 0, blocked: 0, untested: 0 };
+  for (const f of features) counts[(last.get(f.id) || {}).status || 'untested']++;
+  const n = features.length;
+  $('#bar').replaceChildren(...['pass', 'fail', 'blocked'].map((s) => el('span', { style: `width:${counts[s] / n * 100}%;background:${COLOR(s)}` })));
+  $('#counts').replaceChildren(
+    el('span', {}, el('b', {}, `${n - counts.untested} of ${n}`), ' tested'),
+    ...['pass', 'fail', 'blocked', 'untested'].map((s) => el('span', {}, el('i', { class: 'dot', style: `background:${COLOR(s)}` }), `${LABEL[s]} `, el('b', {}, String(counts[s])))));
+
+  const box = $('#features'); box.replaceChildren();
+  const cats = [...new Set(features.map((f) => f.category))];
+  for (const c of cats) {
+    const rows = features.filter((f) => f.category === c).filter((f) => {
+      const s = (last.get(f.id) || {}).status || 'untested';
+      return (!fs || s === fs) && (!fc || c === fc) && (!q || (f.title + ' ' + f.summary + ' ' + f.id).toLowerCase().includes(q));
+    });
+    if (!rows.length) continue;
+    const list = el('div', { class: 'list' });
+    for (const f of rows) list.append(row(f, last.get(f.id)));
+    box.append(el('section', {}, el('h2', {}, `${c} · ${rows.length}`), list));
+  }
+  if (!box.children.length) box.append(el('p', { class: 'muted' }, 'No features match.'));
+
+  const log = $('#log'); log.replaceChildren();
+  const byId = Object.fromEntries(features.map((f) => [f.id, f.title]));
+  for (const e of [...evs].reverse().slice(0, 300)) log.append(el('div', {}, el('span', { class: 'dot', style: `background:${COLOR(e.status)}` }),
+    el('b', {}, byId[e.feature] || e.feature), ` → ${LABEL[e.status]} by ${e.tester} · `, el('span', { class: 'muted' }, when(e.at)), e.note ? el('div', { class: 'muted', style: 'border:0;padding:2px 0 0 14px' }, e.note) : null));
+  if (!evs.length) log.append(el('div', { class: 'muted' }, 'Nothing recorded for this version yet.'));
+}
+
+function row(f, last) {
+  const s = last?.status || 'untested';
+  const seg = el('div', { class: 'seg', role: 'group', 'aria-label': `Result for ${f.title}` },
+    ...['pass', 'fail', 'blocked', 'untested'].map((k) => el('button', { 'data-s': k, 'aria-pressed': String(k === s), onclick: () => k === 'pass' || k === 'untested' ? save(f, k, '') : askNote(f, k) }, LABEL[k])));
+  const info = el('div', {}, el('span', { class: 'name' }, f.title), f.maturity !== 'Stable' ? el('span', { class: 'badge' }, f.maturity) : null,
+    el('div', { class: 'sum' }, f.summary),
+    last ? el('div', { class: 'last' }, `${LABEL[last.status]} by ${last.tester}, ${when(last.at)}`, last.note ? el('span', { class: 'note' }, ` — ${last.note}`) : null) : null);
+  const hist = evs.filter((e) => e.feature === f.id);
+  const actions = el('div', { class: 'actions' },
+    el('button', { class: 'link', onclick: () => askNote(f, s === 'untested' ? 'pass' : s) }, 'Add note'),
+    hist.length ? el('button', { class: 'link', onclick: () => { openHist.has(f.id) ? openHist.delete(f.id) : openHist.add(f.id); render(); } }, `${openHist.has(f.id) ? 'Hide' : 'Show'} history (${hist.length})`) : null);
+  const r = el('div', { class: 'row', id: 'f-' + f.id }, info, seg, actions);
+  if (openHist.has(f.id)) r.append(el('div', { class: 'hist' }, ...[...hist].reverse().map((e) => el('div', {}, el('span', { class: 'dot', style: `background:${COLOR(e.status)}` }), `${LABEL[e.status]} by ${e.tester} · ${when(e.at)}`, e.note ? ` — ${e.note}` : ''))));
+  return r;
+}
+
+function askNote(f, status) {
+  $('#noteTitle').textContent = f.title; $('#noteStatus').value = status; $('#noteText').value = '';
+  const d = $('#noteDlg'); d.onclose = () => { if (d.returnValue === 'ok') save(f, $('#noteStatus').value, $('#noteText').value); }; d.showModal();
+}
+
+async function save(f, status, note) {
+  if (!me().tester) { await askWho(); if (!me().tester) return; }
+  const body = { version: $('#version').value, feature: f.id, status, note, ...me() };
+  const r = await fetch('/api/events', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(j.error || 'Could not save'); if (r.status === 403) askWho(); return; }
+  evs.push(j.event); render(); toast(`${f.title}: ${LABEL[status]}`);
+}
+
+function askWho() {
+  return new Promise((done) => {
+    $('#name').value = me().tester; $('#code').value = me().code;
+    const d = $('#whoDlg'); d.onclose = () => { localStorage.setItem('tester', $('#name').value.trim()); localStorage.setItem('code', $('#code').value.trim()); showWho(); done(); }; d.showModal();
+  });
+}
+function showWho() { $('#who').textContent = me().tester ? `Testing as ${me().tester}` : 'Set your name'; }
+
+$('#who').onclick = askWho;
+$('#newVersion').onclick = () => {
+  const v = prompt('Version name, for example 1.0.0-beta.4'); if (!v) return;
+  if (!/^[0-9A-Za-z.\-]{1,40}$/.test(v)) return toast('Use letters, numbers, dots and dashes only');
+  const extra = JSON.parse(localStorage.getItem('extraVersions') || '[]'); extra.push(v); localStorage.setItem('extraVersions', JSON.stringify(extra));
+  loadVersions().then(() => { $('#version').value = v; localStorage.setItem('version', v); loadEvents(); });
+};
+$('#version').onchange = () => { localStorage.setItem('version', $('#version').value); history.replaceState(null, '', '?v=' + encodeURIComponent($('#version').value)); loadEvents(); };
+for (const id of ['#q', '#fstatus', '#fcat']) $(id).addEventListener('input', render);
+
+(async () => {
+  features = await (await fetch('/features.json')).json();
+  $('#fcat').append(...[...new Set(features.map((f) => f.category))].map((c) => el('option', { value: c }, c)));
+  showWho(); await loadVersions(); await loadEvents();
+  setInterval(() => { if (!document.hidden && !document.querySelector('dialog[open]')) loadEvents(); }, 20000);
+})();
+</script>
+</body>
+</html>

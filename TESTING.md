@@ -56,7 +56,7 @@ For each feature you test, go through this list. Most bugs hide in steps 3–8, 
 
 ## 4. Reporting
 
-Report each problem as its own [GitHub issue](https://github.com/SkillzNoLogic/The-BIG-QoL-App/issues/new/choose) using the **Bug report** form. When you finish an area, file one **Test report** listing what you tested and what passed, so we know what has been covered.
+Report each problem as its own [GitHub issue](https://github.com/SkillzNoLogic/The-BIG-QoL-App/issues/new/choose) using the **Bug report** form. Tick off each feature you test on the shared checklist at **https://qol-tester-checklist.vercel.app**: pick the version, set Pass, Fail or Blocked, and add a note. You need the tester code from the app's owner. Every change is kept in its history. When you finish an area, you can also file one **Test report** issue.
 
 A good bug report has:
 - **Steps** to make it happen, starting from the app open.
