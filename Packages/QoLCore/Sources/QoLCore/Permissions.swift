@@ -194,9 +194,11 @@ public final class Permissions: ObservableObject {
         let path = Bundle.main.bundlePath, pid = getpid()
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = ["-c", "while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done; /usr/bin/open \"$0\"", path]
+        // Waits for this process to end, lets LaunchServices notice, then opens a fresh copy (-n: never just re-activate the dying one).
+        p.arguments = ["-c", "while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done; sleep 1; /usr/bin/open -n \"$0\"", path]
         try? p.run()
-        NSApp.terminate(nil)
+        // Not directly: quitting waits for main-actor tasks, which cannot run while a task or this call stack holds the main actor.
+        NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
     }
 
     /// Called when the app becomes active and by a slow poll while anything is waiting.

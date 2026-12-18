@@ -21,7 +21,11 @@ struct RootView: View {
     @State private var query = ""
 
     var body: some View {
-        if !onboarded { OnboardingView { onboarded = true } } else { main }
+        // The walkthrough replaces the window's content rather than being a sheet: an open sheet makes macOS refuse to quit,
+        // which would also block restarting after an update.
+        if !onboarded { OnboardingView { onboarded = true } }
+        else if nav.setup { PermissionSetupView { nav.setup = false }.frame(minWidth: 780, minHeight: 540) }
+        else { main }
     }
 
     private var main: some View {
@@ -46,7 +50,6 @@ struct RootView: View {
             detail
         }
         .searchable(text: $query, placement: .sidebar, prompt: "Find a feature")
-        .sheet(isPresented: $nav.setup) { PermissionSetupView { nav.setup = false }.frame(width: 780, height: 540) }
     }
 
     @ViewBuilder private var detail: some View {
