@@ -1241,7 +1241,7 @@
 },
 {
 "title": "App Updates",
-"summary": "Checks installed apps for new versions. Asks each app's own update address and the public Homebrew list (formulae.brew.sh), only when you click.",
+"summary": "Checks installed apps for new versions. Asks each app's own update address and the public Homebrew list (formulae.brew.sh), only when you click or on the schedule you turn on.",
 "maturity": "Beta",
 "category": "System",
 "id": "app-updates",
