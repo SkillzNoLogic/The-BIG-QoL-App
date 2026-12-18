@@ -32,6 +32,12 @@ enum MarkdownHTML {
         var t = html.replacingOccurrences(of: "\r", with: "")
         func sub(_ re: String, _ w: String) { t = t.replacingOccurrences(of: re, with: w, options: [.regularExpression, .caseInsensitive]) }
         sub("(?s)<(script|style|head)\\b.*?</\\1>", "")
+        // Code blocks keep their line breaks and fences: markers stand in for them while the other newlines are dropped.
+        while let r = t.range(of: "(?s)<pre\\b[^>]*>.*?</pre>", options: [.regularExpression, .caseInsensitive]) {
+            var inner = String(t[r]).replacingOccurrences(of: "^<pre\\b[^>]*>", with: "", options: [.regularExpression, .caseInsensitive]).replacingOccurrences(of: "</pre>$", with: "", options: [.regularExpression, .caseInsensitive])
+            if inner.hasSuffix("\n") { inner.removeLast() }
+            t.replaceSubrange(r, with: "\u{3}" + inner.replacingOccurrences(of: "\n", with: "\u{2}") + "\u{4}")
+        }
         sub("\\n+", "")
         // Number ordered lists before the tags go.
         while let r = t.range(of: "(?s)<ol\\b[^>]*>.*?</ol>", options: [.regularExpression, .caseInsensitive]) {
@@ -45,6 +51,7 @@ enum MarkdownHTML {
         sub("<li\\b[^>]*>", "- "); sub("</li>", "\n"); sub("</?(ul|ol)\\b[^>]*>", "")
         sub("<(b|strong)>(.+?)</\\1>", "**$2**"); sub("<(i|em)>(.+?)</\\1>", "*$2*"); sub("<tt>(.+?)</tt>", "`$1`"); sub("<(strike|s)>(.+?)</\\1>", "~~$2~~")
         sub("<a\\b[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>", "[$2]($1)")
+        t = t.replacingOccurrences(of: "\u{2}", with: "\n").replacingOccurrences(of: "\u{3}", with: "```\n").replacingOccurrences(of: "\u{4}", with: "\n```\n")
         sub("<div\\b[^>]*>\\s*<br\\s*/?>\\s*</div>", "\n"); sub("<br\\s*/?>", "\n"); sub("</(div|p|pre)>", "\n"); sub("<[^>]+>", "")
         for (a, b) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&nbsp;", " "), ("&amp;", "&")] { t = t.replacingOccurrences(of: a, with: b) }
         return t.components(separatedBy: "\n").map { $0.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }.joined(separator: "\n").trimmed

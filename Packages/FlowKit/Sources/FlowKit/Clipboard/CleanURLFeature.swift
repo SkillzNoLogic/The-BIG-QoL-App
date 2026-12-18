@@ -39,6 +39,8 @@ import QoLCore
 
     /// One look at the clipboard in automatic mode. Returns what was decided, for tests.
     @discardableResult func tick() -> AutoCleanGuard.Decision {
+        // Compare the counter first: reading the items and their text twice a second would copy the whole clipboard over IPC each time.
+        guard pasteboard.changeCount != autoGuard.seen else { return .skip(.unchanged) }
         let items = pasteboard.pasteboardItems ?? []
         let d = autoGuard.decide(changeCount: pasteboard.changeCount, itemCount: items.count, types: Self.declaredTypes(items),
                                  text: pasteboard.string(forType: .string), rules: rules, options: options, busy: TextBridge.isBorrowing || frontIsIgnored)

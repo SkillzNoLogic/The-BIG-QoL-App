@@ -349,7 +349,8 @@ struct AIAction: Codable, Identifiable, Equatable { var id: String, title: Strin
             panel.show(CGSize(width: width.clamped(to: 360...1200), height: height.clamped(to: 240...1000))) { ActionResult(f: self, close: { [weak self] in self?.panel.close() }) }
             task?.cancel()
             let o = AIOptions(maxTokens: maxTokens, temperature: temperature), st = style, swap = autoReplace
-            task = Task { do { let r = try await AISettings.shared.client(o).ask(Self.prompt(a, s, style: st)) { [weak self] in self?.result += $0 }; if !Task.isCancelled { result = r.trimmed; busy = false; if swap, !result.isEmpty { replace() } } } catch { if !Task.isCancelled { self.error = error.localizedDescription } }; busy = false }
+            // A replaced run must not touch the new one's text or spinner (it used to clear `busy` while the new answer was still streaming).
+            task = Task { do { let r = try await AISettings.shared.client(o).ask(Self.prompt(a, s, style: st)) { [weak self] in if !Task.isCancelled { self?.result += $0 } }; if !Task.isCancelled { result = r.trimmed; busy = false; if swap, !result.isEmpty { replace() } } } catch { if !Task.isCancelled { self.error = error.localizedDescription } }; if !Task.isCancelled { busy = false } }
         }
     }
     func replace() { let r = result; panel.close(); Task { try? await Task.sleep(for: .milliseconds(120)); await TextBridge.insert(r) } }

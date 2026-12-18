@@ -31,6 +31,12 @@ enum TextExtractor {
         r.recognitionLevel = .accurate
         r.usesLanguageCorrection = true
         r.automaticallyDetectsLanguage = true
+        // Vision reads transparent pixels as black, so dark text on a transparent background vanishes: read it on white first.
+        let flat = MediaImage.flattened(image)
+        try VNImageRequestHandler(cgImage: flat).perform([r])
+        let text = (r.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+        // Light text on a transparent background is the other way round.
+        guard text.trimmed.isEmpty, flat !== image else { return text }
         try VNImageRequestHandler(cgImage: image).perform([r])
         return (r.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
     }

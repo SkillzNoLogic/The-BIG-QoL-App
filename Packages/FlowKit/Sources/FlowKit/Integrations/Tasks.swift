@@ -170,7 +170,8 @@ struct ThingsWidget: View { @ObservedObject var f: ThingsFeature; var body: some
                 let d = x.dueDateComponents.flatMap { Calendar.current.date(from: $0) }
                 return TaskRow(id: x.calendarItemIdentifier, title: x.title ?? "", detail: d.map { $0 < today ? "Overdue" : !Calendar.current.isDateInToday($0) ? $0.formatted(.dateTime.weekday(.abbreviated)) : x.dueDateComponents?.hour == nil ? "Today" : $0.formatted(date: .omitted, time: .shortened) } ?? "")
             }
-            Task { @MainActor in self?.rows = out }
+            // A fetch that finishes after stop() must not bring the rows back.
+            Task { @MainActor in guard let self, self.store != nil else { return }; self.rows = out }
         }
     }
     func add(_ s: String) {
@@ -288,10 +289,10 @@ struct PlaneAPI {
             error = nil; loaded = true
         } catch is CancellationError {} catch { self.error = error.localizedDescription }
     }
-    func add(_ s: String) { guard let api, !project.isEmpty else { return }; let p = project; var t = QuickTask(s); if t.priority == nil, !defaultPriority.isEmpty { t.priority = defaultPriority }; let item = t
+    func add(_ s: String) { guard let api, !project.isEmpty else { Toast.show("Plane: add your token and choose a project first; “\(s.prefix(40))” was not added", icon: "exclamationmark.triangle"); return }; let p = project; var t = QuickTask(s); if t.priority == nil, !defaultPriority.isEmpty { t.priority = defaultPriority }; let item = t
         Task { do { try await api.create(p, item); Toast.show("Added to Plane"); await refresh() } catch { self.error = error.localizedDescription } } }
     func complete(_ r: TaskRow) {
-        guard let api, let done = states.first(where: { $0.group == "completed" }) else { return }; let p = project
+        guard let api, let done = states.first(where: { $0.group == "completed" }) else { error = "This project has no “completed” state to move the item to"; return }; let p = project
         Task { do { try await api.setState(p, r.id, done.id); rows.removeAll { $0.id == r.id } } catch { self.error = error.localizedDescription } }
     }
     override var commands: [QoLCommand] { [QoLCommand(id: "plane-tasks.add", title: "Add Work Item to Plane", icon: "airplane") { [weak self] in quickAdd("Plane") { self?.add($0) } }] }

@@ -101,7 +101,19 @@ struct TranscriptText: Equatable { var final = "", volatile = ""
     func cancel() async { mic.stop(); task?.cancel() }
     static func transcribe(_ u: URL, locale: Locale) async throws -> String {
         let r = try recognizer(locale), q = SFSpeechURLRecognitionRequest(url: u); q.requiresOnDeviceRecognition = true; q.addsPunctuation = true; q.shouldReportPartialResults = false
-        return try await withCheckedThrowingContinuation { k in var over = false; r.recognitionTask(with: q) { res, err in guard !over else { return }; if let err { over = true; k.resume(throwing: err) } else if let res, res.isFinal { over = true; k.resume(returning: res.bestTranscription.formattedString) } } }
+        // The recognition task is kept so that Stop (task cancellation) really ends it; otherwise it runs to the end of the file.
+        final class Box: @unchecked Sendable { let lock = NSLock(); var task: SFSpeechRecognitionTask?, cancelled = false }
+        let box = Box()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { k in
+                let once = Once()
+                let t = r.recognitionTask(with: q) { res, err in
+                    if let err { once.run { k.resume(throwing: err) } } else if let res, res.isFinal { once.run { k.resume(returning: res.bestTranscription.formattedString) } }
+                }
+                let stop = box.lock.withLock { box.task = t; return box.cancelled }
+                if stop { t.cancel(); once.run { k.resume(throwing: CancellationError()) } }
+            }
+        } onCancel: { box.lock.withLock { box.cancelled = true; return box.task }?.cancel() }
     }
 }
 

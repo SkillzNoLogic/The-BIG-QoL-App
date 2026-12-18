@@ -191,7 +191,7 @@ import QoLCore
                     self.refresh(keepSelection: self.selection > 0, restartAsync: false)
                 }
             }
-        } else { files.cancel(); fileItems = [] }
+        } else { files.cancel(); fileItems = []; searchingFiles = false }   // a cancelled search never reports back
         if feature.currency, !feature.hiddenKinds.contains(.answer), let r = UnitConverter.currencyRequest(q), UnitConverter.convert(q) == nil, !Settings.isTesting {
             currencyTask = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(250))
@@ -228,7 +228,8 @@ import QoLCore
 
     func move(_ d: Int) {
         if mode == .actions { let n = currentActions.count; if n > 0 { actionSelection = (actionSelection + d + n) % n } }
-        else if query.isEmpty, d < 0, selection == 0 || historyIndex != nil { recall(1) }
+        // Once a search was recalled the field is no longer empty: further ↑ go on to older searches.
+        else if d < 0, historyIndex != nil || (query.isEmpty && selection == 0) { recall(1) }
         else if !results.isEmpty { selection = (selection + d + results.count) % results.count }
     }
     private func recall(_ d: Int) {

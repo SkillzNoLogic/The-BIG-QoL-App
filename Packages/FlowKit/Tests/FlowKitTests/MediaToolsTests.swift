@@ -312,6 +312,25 @@ final class MediaImageTests: XCTestCase {
         let blank = dir.appendingPathComponent("blank.png"); MediaFixtures.write(MediaFixtures.picture(alpha: false), blank, type: .png)
         do { _ = try await mediaRun(.text, [blank]); XCTFail("no text should be an error, not an empty file") } catch { XCTAssertFalse(listing(dir).contains("blank.txt")) }
     }
+
+    /// Regression: dark text on a transparent background (logos, exported text, window shots) read as black on black and gave "No text found".
+    func testExtractTextTransparentBackground() async throws {
+        let c = CGContext(data: nil, width: 1200, height: 300, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        MediaFixtures.draw("HELLO WORLD 42", in: c, at: CGPoint(x: 60, y: 110), size: 110)
+        let img = dir.appendingPathComponent("clear.png"); MediaFixtures.write(c.makeImage()!, img, type: .png)
+        let r = try await mediaRun(.text, [img])
+        XCTAssertEqual(r.output?.lastPathComponent, "clear.txt")
+        XCTAssertTrue(try String(contentsOf: r.output!, encoding: .utf8).uppercased().contains("HELLO"))
+    }
+
+    /// Regression: a job cancelled while it worked still saved its result (the cancel flag was not checked before saving).
+    func testCancelledJobSavesNothing() async throws {
+        let src = dir.appendingPathComponent("p.png"); MediaFixtures.write(MediaFixtures.picture(), src, type: .png)
+        let before = listing(dir), c = Cancel(); c.cancel()
+        do { _ = try await MediaEngine.run(.convert, [src], MediaSettings(), plan: OutputPlan(), cancel: c, progress: { _ in }); XCTFail("should be cancelled") }
+        catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        XCTAssertEqual(listing(dir), before)
+    }
 }
 
 final class MediaArchiveTests: XCTestCase {

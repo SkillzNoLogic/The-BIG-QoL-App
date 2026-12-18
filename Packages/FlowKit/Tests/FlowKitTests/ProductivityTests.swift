@@ -23,6 +23,11 @@ final class NotesTests: XCTestCase {
         let sub = dir.appendingPathComponent("sub"); try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true); try "deep bread".write(to: sub.appendingPathComponent("Deep.md"), atomically: true, encoding: .utf8)
         XCTAssertEqual(Set(NoteStore.list(dir).map(\.title)), ["Shopping", "Cook"]); XCTAssertEqual(NoteStore.search(dir, "BREAD milk", recursive: false).map(\.title), ["Shopping"]); XCTAssertEqual(NoteStore.search(dir, "bread", recursive: true).count, 3); XCTAssertEqual(NoteStore.search(dir, "cook bread", recursive: true).first?.title, "Cook")
     }
+    /// Regression: code blocks came back from Apple Notes as one line without fences ("a\nb" → "ab"), and sync wrote that over the note.
+    func testMarkdownCodeBlockRoundTrip() {
+        let md = "Intro\n```\nlet a = 1 < 2\nprint(a)\n```\nAfter"
+        XCTAssertEqual(MarkdownHTML.markdown(MarkdownHTML.html(md)), md)
+    }
     func testMarkdownRoundTrip() {
         let md = "# Title\n\nSome **bold**, *it* and `code` & <tags>\n- one\n- two\n\n1. first\n2. second\n\n[site](https://x.com/?a=1&b=2)"
         let h = MarkdownHTML.html(md); XCTAssertTrue(h.contains("<ul><li>one</li><li>two</li></ul>")); XCTAssertTrue(h.contains("&lt;tags&gt;")); XCTAssertEqual(MarkdownHTML.markdown(h), md)
@@ -47,6 +52,13 @@ final class NotesTests: XCTestCase {
     @MainActor func testFeatureSaves() async throws {
         let f = NotesFeature(); f.folder = dir.path; try f.start(); f.new(); f.text = "Hello note\nbody"; f.saveNow(); XCTAssertEqual(try String(contentsOf: dir.appendingPathComponent("Hello note.md"), encoding: .utf8), "Hello note\nbody")
         f.text += "!"; f.stop(); XCTAssertTrue(try String(contentsOf: dir.appendingPathComponent("Hello note.md"), encoding: .utf8).hasSuffix("!"), "stop() saves"); f.folder = ""
+    }
+    /// Regression: "Move to Trash" on a note trashed it without asking (rule 4). Under tests confirm() answers No, so the file must stay.
+    @MainActor func testTrashAsksFirst() throws {
+        let f = NotesFeature(); f.folder = dir.path; try f.start(); defer { f.stop(); f.folder = "" }
+        let u = dir.appendingPathComponent("Keep me.md"); try "text".write(to: u, atomically: true, encoding: .utf8)
+        f.trash(NoteFile(url: u, title: "Keep me", preview: "", modified: Date()))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: u.path))
     }
 }
 
@@ -102,6 +114,19 @@ final class SalesTests: XCTestCase {
         XCTAssertEqual(s(0), .focus); XCTAssertEqual(s(1499), .focus); XCTAssertEqual(s(1500), .rest); XCTAssertEqual(s(1800), .focus); XCTAssertEqual(p.state(t.addingTimeInterval(1800)).round, 2); XCTAssertEqual(s(3300), .done); XCTAssertEqual(s(99999), .done); XCTAssertEqual(s(-5), .focus)
         p.pause(t.addingTimeInterval(100)); XCTAssertEqual(p.state(t.addingTimeInterval(5000)).left, 1400); p.resume(t.addingTimeInterval(1100)); XCTAssertEqual(p.state(t.addingTimeInterval(1200)).left, 1300); XCTAssertEqual(FocusPlan.clock(65), "01:05"); XCTAssertEqual(FocusPlan.clock(3661), "1:01:01")
         XCTAssertEqual(FocusPlan(focus: 60, rest: 0, rounds: 1, start: t).state(t.addingTimeInterval(60)).phase, .done)
+    }
+    /// Regression: with no break between rounds only the last round was added to the day's focus minutes.
+    func testFocusRoundsWithoutBreakAreCounted() {
+        let t = Date(timeIntervalSince1970: 0), p = FocusPlan(focus: 600, rest: 0, rounds: 3, start: t)
+        var last: (phase: FocusPlan.Phase, round: Int)? = (.focus, 1), ended = 0
+        for x in stride(from: 0.0, through: 1900, by: 1) {
+            let s = p.state(t.addingTimeInterval(x))
+            if FocusPlan.focusEnded(from: last, to: (s.phase, s.round)) { ended += 1 }
+            last = (s.phase, s.round)
+        }
+        XCTAssertEqual(ended, 3)
+        XCTAssertFalse(FocusPlan.focusEnded(from: (.rest, 1), to: (.focus, 2)))
+        XCTAssertTrue(FocusPlan.focusEnded(from: (.focus, 1), to: (.rest, 1)))
     }
     func testSites() { let s = ["example.com", "https://www.reddit.com/r/all"]; XCTAssertTrue(FocusPlan.blocked("https://www.example.com/x", s)); XCTAssertTrue(FocusPlan.blocked("https://old.reddit.com", s)); XCTAssertFalse(FocusPlan.blocked("https://notexample.com", s)); XCTAssertFalse(FocusPlan.blocked("https://a.com/?u=example.com", s)); XCTAssertFalse(FocusPlan.blocked("", s)); XCTAssertFalse(FocusPlan.blocked("https://a.com", [""])) }
     func testStreak() {

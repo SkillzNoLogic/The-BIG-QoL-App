@@ -72,6 +72,16 @@ import QoLCore
         XCTAssertEqual(Calculator.format(1234.5678, decimals: 2, grouping: false).filter(\.isNumber), "123457")
         XCTAssertEqual(Calculator.format(2.0 / 3, decimals: 0), "1")
     }
+    /// Regression: ↑ recalled only the newest search; the recalled text made the field non-empty, so the next ↑ moved the selection instead.
+    func testLauncherHistoryRecallStepsBack() throws {
+        let f = LauncherFeature(); try f.start(); defer { f.stop(); Settings.reset(prefix: "launcher.") }
+        let item = LauncherSources.answer("t", "t", "", icon: "equal.circle", copy: "")
+        f.record(item, query: "older"); f.record(item, query: "newer")
+        f.model.prepare(); f.model.query = ""; f.model.selection = 0
+        f.model.move(-1); XCTAssertEqual(f.model.query, "newer")
+        f.model.move(-1); XCTAssertEqual(f.model.query, "older")
+        f.model.move(-1); XCTAssertEqual(f.model.query, "older", "stays at the oldest")
+    }
     func testLauncherSourcesAndLimits() throws {
         let f = LauncherFeature(); try f.start(); defer { f.stop(); Settings.reset(prefix: "launcher.") }
         f.model.setApps([.init(path: "/Applications/Safari.app", name: "Safari", alternate: "Safari"), .init(path: "/Applications/Slack.app", name: "Slack", alternate: "Slack")]); f.model.prepare()

@@ -89,14 +89,17 @@ enum MediaTab: String, CaseIterable, Codable { case video = "Video", images = "I
             let relay = ProgressRelay { [weak self] p in Task { @MainActor [weak self] in self?.update(id) { if $0.isActive { $0.progress = p } } } }
             let started: @Sendable () -> Void = { [weak self] in Task { @MainActor [weak self] in self?.update(id) { if case .queued = $0.status { $0.status = .running } } } }
             let task = Task { [weak self] in
-                let r: Result<MediaResult, Error> = await Task.detached(priority: .userInitiated) {
+                let work = Task.detached(priority: .userInitiated) { () -> Result<MediaResult, Error> in
                     do {
                         return .success(try await gate.run {
                             started()
                             return try await MediaEngine.run(action, g, s, plan: plan, cancel: cancel, progress: { relay($0) })
                         })
                     } catch { return .failure(error) }
-                }.value
+                }
+                // A detached task is not cancelled with its parent: forward it, so that queued jobs never start and
+                // zip/unzip discard their result instead of saving it after "Cancelled" is shown.
+                let r = await withTaskCancellationHandler { await work.value } onCancel: { cancel.cancel(); work.cancel() }
                 self?.finish(id, r, cancelled: cancel.isCancelled)
             }
             running[id] = (task, cancel)

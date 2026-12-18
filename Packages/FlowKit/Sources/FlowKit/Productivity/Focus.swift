@@ -18,6 +18,11 @@ struct FocusPlan: Equatable {
         if r >= rounds || (r == rounds - 1 && inside >= focus) { return (.done, 0, rounds) }
         return inside < focus ? (.focus, focus - inside, r + 1) : (.rest, cycle - inside, r + 1)
     }
+    /// A focus block ended: focus turned into rest or done, or (without breaks) the next round began.
+    static func focusEnded(from last: (phase: Phase, round: Int)?, to now: (phase: Phase, round: Int)) -> Bool {
+        guard let last, last.phase == .focus else { return false }
+        return now.phase != .focus || now.round != last.round
+    }
     static func clock(_ s: TimeInterval) -> String { let n = Int(s.rounded(.up)); return n >= 3600 ? String(format: "%d:%02d:%02d", n / 3600, n / 60 % 60, n % 60) : String(format: "%02d:%02d", n / 60, n % 60) }
     /// "example.com" also covers its subdomains but not "notexample.com".
     static func blocked(_ url: String, _ sites: [String]) -> Bool {
@@ -49,12 +54,12 @@ enum BrowserTab {
     @Published private(set) var plan: FocusPlan?
     @Published private(set) var now = Date()
     private var timer: Timer?, observer: NSObjectProtocol?, checking = false, siteError = false
-    private var lastPhase: FocusPlan.Phase?
+    private var lastPhase: FocusPlan.Phase?, lastRound = 1
     init() { super.init(FeatureInfo(id: "focus-session", title: "Focus Session", summary: "A focus timer that hides the apps and websites you choose while it runs.", icon: "timer", category: .productivity, keywords: ["pomodoro", "block", "distraction", "timer"], limitations: "Websites are noticed in Safari, Chrome, Arc, Brave, Edge and Vivaldi, after you allow control of the browser; the browser is then hidden. Real network blocking would need a system extension. This is a helper, not a lock: you can end the session at any time.")) }
     override func stop() { end() }
     var isActive: Bool { plan != nil }
     func begin() {
-        end(); plan = FocusPlan(focus: minutes * 60, rest: restMinutes * 60, rounds: Int(rounds), start: Date()); now = Date(); lastPhase = .focus; siteError = false
+        end(); plan = FocusPlan(focus: minutes * 60, rest: restMinutes * 60, rounds: Int(rounds), start: Date()); now = Date(); lastPhase = .focus; lastRound = 1; siteError = false
         guard !Settings.isTesting else { return }
         observer = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
@@ -70,8 +75,10 @@ enum BrowserTab {
     private func tick() {
         now = Date(); guard let p = plan else { return }
         let s = p.state(now)
+        // Without breaks the phase stays "focus" from round to round, so rounds are compared too.
+        if FocusPlan.focusEnded(from: lastPhase.map { ($0, lastRound) }, to: (s.phase, s.round)) { log[Dates.dayKey(now), default: 0] += p.focus / 60 }
+        lastRound = s.round
         if s.phase != lastPhase {
-            if lastPhase == .focus { log[Dates.dayKey(now), default: 0] += p.focus / 60 }
             lastPhase = s.phase
             if !sound.isEmpty { NSSound(named: sound)?.play() }
             switch s.phase { case .rest: say("Time for a break", "cup.and.saucer"); case .focus: say("Back to focus", "timer"); case .done: say("Focus session finished", "checkmark.circle"); end(); return }

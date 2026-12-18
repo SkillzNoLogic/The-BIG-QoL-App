@@ -102,6 +102,8 @@ import QoLCore
         reload()
     }
     func trash(_ n: NoteFile) {
+        // Rule 4: files go to the Trash only after the user confirmed exactly which one.
+        guard confirm("Move “\(n.title)” to the Trash?", n.url.path, button: "Move to Trash") else { return }
         let wasCurrent = current?.url == n.url
         if wasCurrent { dirty = false; saveWork?.cancel(); loading = true; current = nil; text = ""; loading = false }
         if let e = SafeFiles.trash([n.url]).failed.first { message = e.1; reload(); return }

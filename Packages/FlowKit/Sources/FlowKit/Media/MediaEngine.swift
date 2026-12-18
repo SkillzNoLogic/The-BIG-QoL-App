@@ -59,6 +59,8 @@ enum MediaEngine {
         let scratch = try Scratch(near: plan.directory(for: src))
         defer { scratch.discard() }
         func keep(_ tmp: URL, suffix: String, ext: String, note: String = "") throws -> MediaResult {
+            // A job cancelled while it was working leaves nothing behind.
+            if cancel.isCancelled { throw CancellationError() }
             try Task.checkCancellation()
             let out = try plan.place(tmp, for: src, suffix: suffix, ext: ext)
             return MediaResult(output: out, note: note.isEmpty ? FileSize.of(out).fileSize : note)
