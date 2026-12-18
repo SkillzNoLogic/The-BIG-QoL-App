@@ -106,19 +106,21 @@ open class Feature: ObservableObject, Identifiable {
 
     public var isRunning: Bool { state == .running }
 
+    /// Stored keys that are internal state, not options: "Reset to defaults" leaves them alone. Full keys, e.g. "stay-awake.lidOurs".
+    open var keysKeptOnReset: Set<String> { [] }
     /// Called after the feature's settings were reset to their defaults, before it restarts. Override to clear caches built from settings.
     open func settingsDidReset() {}
     /// Puts every setting of this feature back to its default and restarts it if it is running, so the defaults take effect.
     @MainActor public func resetSettings() {
         let wasRunning = isRunning
         if wasRunning { stop(); state = .off }
-        Settings.reset(prefix: id + ".")
+        Settings.reset(prefix: id + ".", keeping: keysKeptOnReset)
         settingsDidReset()
         objectWillChange.send()
         if wasRunning { FeatureRegistry.shared.activate(self) }
     }
     /// True when any setting of this feature differs from its default.
-    public var hasCustomSettings: Bool { !Settings.customisedKeys(prefix: id + ".").isEmpty }
+    public var hasCustomSettings: Bool { !Settings.customisedKeys(prefix: id + ".", ignoring: keysKeptOnReset).isEmpty }
     /// Call from a running feature when it breaks at runtime.
     public func fail(_ message: String) { stop(); state = .failed(message); Log.error("\(id): \(message)") }
 }

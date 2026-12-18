@@ -23,14 +23,15 @@ public enum Settings {
     nonisolated(unsafe) public static var generation = 0
 
     /// Removes every stored value whose key starts with `prefix` (for example "scroll-reverser."), so they fall back to their defaults.
-    public static func reset(prefix: String) {
+    /// `keeping` lists keys that hold internal state rather than options (for example "I turned sleep off"); they survive.
+    public static func reset(prefix: String, keeping: Set<String> = []) {
         guard !prefix.isEmpty else { return }
-        for k in defaults.dictionaryRepresentation().keys where k.hasPrefix(prefix) { defaults.removeObject(forKey: k) }
+        for k in defaults.dictionaryRepresentation().keys where k.hasPrefix(prefix) && !keeping.contains(k) { defaults.removeObject(forKey: k) }
         generation += 1
     }
     /// Keys a feature has changed from their defaults.
-    public static func customisedKeys(prefix: String) -> [String] {
-        defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix(prefix) }.sorted()
+    public static func customisedKeys(prefix: String, ignoring: Set<String> = []) -> [String] {
+        defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix(prefix) && !ignoring.contains($0) }.sorted()
     }
 
     public static func load<T: Decodable>(_ key: String, as: T.Type = T.self) -> T? {

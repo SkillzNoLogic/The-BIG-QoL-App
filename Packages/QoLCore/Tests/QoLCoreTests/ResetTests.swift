@@ -19,4 +19,12 @@ final class ResetTests: XCTestCase {
         XCTAssertEqual(Thing().speed, 2.0)
         Settings.reset(prefix: "reset-test-other.")
     }
+    func testKeptKeysSurvive() {
+        Settings.save(true, "reset-test.internal"); Settings.save(4, "reset-test.option")
+        Settings.reset(prefix: "reset-test.", keeping: ["reset-test.internal"])
+        XCTAssertEqual(Settings.load("reset-test.internal", as: Bool.self), true)
+        XCTAssertNil(Settings.load("reset-test.option", as: Int.self))
+        XCTAssertTrue(Settings.customisedKeys(prefix: "reset-test.", ignoring: ["reset-test.internal"]).isEmpty)
+        Settings.reset(prefix: "reset-test.")
+    }
 }
